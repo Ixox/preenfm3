@@ -1,5 +1,8 @@
 # PreenFM3 NRPN specification — v2
 
+> **Rolled back:** this v2 design was reverted. The firmware uses the v1 NRPN
+> protocol again; this document is kept for reference only.
+
 Status: **proposal**, clean-slate rewrite. Backward compatibility with the
 current NRPN map is explicitly **not** a goal.
 

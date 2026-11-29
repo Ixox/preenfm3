@@ -1,5 +1,8 @@
 # NRPN v2 — firmware implementation plan
 
+> **Rolled back:** this v2 design was reverted. The firmware uses the v1 NRPN
+> protocol again; this document is kept for reference only.
+
 Status: **firmware complete** — `ParamDesc::step` (§2), `Pfm3Nrpn.h` (§3), the
 async response refactor (§4), mixer/global (§5), preset name (§6), the v2 dump
 iterator (§7) and the v1-NRPN cleanup (§8) are done. Remaining: hardware

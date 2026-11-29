@@ -16,6 +16,7 @@
 #include "Common.h"
 #include "MidiControlChange.h"
 #include "Pfm3ControlChange.h"
+#include "Pfm3Midi.h"
 #include "Pfm3Params.h"
 #include "Pfm3Preset.h"
 #include "SynthState.h"
@@ -191,37 +192,37 @@ const char* midiNoteCurves[] = {"Flat", "+Lin", "+Ln8", "+Exp", "-Lin", "-Ln8", 
  */
 #define PARAM_FLOAT(n, mn, mx, st, off, dt, nv)                                                                                            \
     {                                                                                                                                      \
-        {ParamAccess::Float, (uint16_t)(off), mn, mx, st}, {                                                                               \
+        {ParamAccess::Float, (uint16_t)(off), mn, mx, st, MidiTransform::Float100}, {                                                      \
             n, dt, nv, nullptr, nullptr, nullptr                                                                                           \
         }                                                                                                                                  \
     }
 #define PARAM_ENUM(n, mx, off, nv, names)                                                                                                  \
     {                                                                                                                                      \
-        {ParamAccess::Float, (uint16_t)(off), 0, mx, 1.0f}, {                                                                              \
+        {ParamAccess::Float, (uint16_t)(off), 0, mx, 1.0f, MidiTransform::Raw}, {                                                          \
             n, DISPLAY_TYPE_STRINGS, nv, names, nullptr, nullptr                                                                           \
         }                                                                                                                                  \
     }
 #define PARAM_ENUM_ORDERED(n, mx, off, nv, names, ord, pos)                                                                                \
     {                                                                                                                                      \
-        {ParamAccess::Float, (uint16_t)(off), 0, mx, 1.0f}, {                                                                              \
+        {ParamAccess::Float, (uint16_t)(off), 0, mx, 1.0f, MidiTransform::Raw}, {                                                          \
             n, DISPLAY_TYPE_STRINGS, nv, names, ord, pos                                                                                   \
         }                                                                                                                                  \
     }
 #define PARAM_INTEGER(n, mn, mx, st, off, nv)                                                                                              \
     {                                                                                                                                      \
-        {ParamAccess::Float, (uint16_t)(off), mn, mx, st}, {                                                                               \
+        {ParamAccess::Float, (uint16_t)(off), mn, mx, st, MidiTransform::Raw}, {                                                           \
             n, DISPLAY_TYPE_INT, nv, nullptr, nullptr, nullptr                                                                             \
         }                                                                                                                                  \
     }
 #define PARAM_STEP_BPM(n, mn, mx, st, off, nv)                                                                                             \
     {                                                                                                                                      \
-        {ParamAccess::Float, (uint16_t)(off), mn, mx, st}, {                                                                               \
+        {ParamAccess::Float, (uint16_t)(off), mn, mx, st, MidiTransform::Raw}, {                                                           \
             n, DISPLAY_TYPE_STEP_SEQ_BPM, nv, nullptr, nullptr, nullptr                                                                    \
         }                                                                                                                                  \
     }
 #define PARAM_CUSTOM(n, mn, mx)                                                                                                            \
     {                                                                                                                                      \
-        {ParamAccess::Custom, 0, mn, mx, 0.0f}, {                                                                                          \
+        {ParamAccess::Custom, 0, mn, mx, 0.0f, MidiTransform::Raw}, {                                                                      \
             n, DISPLAY_TYPE_NONE, 0, nullptr, nullptr, nullptr                                                                             \
         }                                                                                                                                  \
     }
@@ -229,13 +230,13 @@ const char* midiNoteCurves[] = {"Flat", "+Lin", "+Ln8", "+Exp", "-Lin", "-Ln8", 
 #define PARAM_ARP_ACTION(n) PARAM_CUSTOM(n, 0, 7)
 #define PARAM_CHAR(n, off)                                                                                                                 \
     {                                                                                                                                      \
-        {ParamAccess::Char, (uint16_t)(off), 0, 127, 0.0f}, {                                                                              \
+        {ParamAccess::Char, (uint16_t)(off), 0, 127, 0.0f, MidiTransform::Raw}, {                                                          \
             n, DISPLAY_TYPE_NONE, 0, nullptr, nullptr, nullptr                                                                             \
         }                                                                                                                                  \
     }
 #define PARAM_STEP(n, off)                                                                                                                 \
     {                                                                                                                                      \
-        {ParamAccess::U8, (uint16_t)(off), 0, 15, 0.0f}, {                                                                                 \
+        {ParamAccess::U8, (uint16_t)(off), 0, 15, 0.0f, MidiTransform::Raw}, {                                                             \
             n, DISPLAY_TYPE_NONE, 0, nullptr, nullptr, nullptr                                                                             \
         }                                                                                                                                  \
     }
@@ -523,6 +524,8 @@ static uint8_t ccToEntry[128];
 static uint16_t flatToEngineParam[260];
 static uint16_t flatToCommonParam[260];
 
+static ParamRef nrpnToParam[256];
+
 static uint16_t blockOrdinalBase[(int)Pfm3Block::Count];
 static uint16_t engineParamCount = 0;
 
@@ -560,6 +563,18 @@ uint16_t pfm3FlatIndex(Pfm3Param id) {
         return 0xFFFF;
     }
     return (uint16_t)(b.flatBase + pfm3ParamElementOf(id) * b.flatStride + pfm3ParamFieldOf(id));
+}
+
+uint16_t pfm3Nrpn(Pfm3Param id) {
+    uint8_t block = pfm3ParamBlockOf(id);
+    if (block == (uint8_t)Pfm3Block::EnvCurve || block == (uint8_t)Pfm3Block::StepSeq) {
+        return 0xFFFF;
+    }
+    uint16_t flat = pfm3FlatIndex(id);
+    if (flat == 0xFFFF) {
+        return 0xFFFF;
+    }
+    return (uint16_t)Pfm3Midi::getMidiIndexFromMemory(flat);
 }
 
 uint16_t pfm3EngineParamCount() {
@@ -677,6 +692,39 @@ uint16_t commonFlatIndex(CommonParamId id) {
         return 0xFFFF;
     }
     return (uint16_t)(b.flatBase + commonElementOf(id) * b.flatStride + commonFieldOf(id));
+}
+
+/*
+ * Legacy v1 NRPN indices for shared parameters. The flat layout changed after
+ * the arpeggiator rework, so these are kept explicit instead of derived.
+ */
+uint16_t commonNrpn(CommonParamId id) {
+    uint8_t block = commonBlockOf(id);
+    uint8_t element = commonElementOf(id);
+    uint8_t field = commonFieldOf(id);
+
+    switch ((CommonBlock)block) {
+    case CommonBlock::Arp1:
+        return (uint16_t)(28 + field);
+    case CommonBlock::Arp2:
+        if (field < 4) {
+            return (uint16_t)(32 + field);
+        }
+        // Appended legacy indices for the new lengths/seed/swing/groove/humanize.
+        return (uint16_t)(248 + (field - 4));
+    case CommonBlock::ArpPattern:
+        // Legacy pattern mask (36..39) is handled as a virtual parameter by the
+        // NRPN layer; the per-step state/action params use their own range.
+        return 0xFFFF;
+    case CommonBlock::Effect1:
+        return (uint16_t)(40 + field);
+    case CommonBlock::Effect2:
+        return (uint16_t)(244 + field);
+    case CommonBlock::PresetName:
+        return (uint16_t)(228 + field);
+    default:
+        return 0xFFFF;
+    }
 }
 
 float commonGetParam(const TimbreSharedParams& shared, CommonParamId id) {
@@ -827,6 +875,10 @@ void commonSetParam(TimbreSharedParams& shared, CommonParamId id, float value) {
     }
 }
 
+const ParamRef& pfm3NrpnToParam(uint16_t nrpn) {
+    return nrpnToParam[nrpn & 0xFF];
+}
+
 Pfm3Param pfm3FlatToParam(uint16_t flat) {
     pfm3InitTables();
     if (flat >= 260) {
@@ -852,6 +904,8 @@ const CcEntry* pfm3CcEntry(uint8_t cc) {
 
 float pfm3ApplyMidiTransform(MidiTransform transform, uint8_t value) {
     switch (transform) {
+    case MidiTransform::Float100:
+        return (float)value * 0.01f;
     case MidiTransform::Float127:
         return (float)value * (1.0f / 127.0f);
     case MidiTransform::Bipolar:
@@ -934,6 +988,40 @@ void pfm3InitTables() {
         ccToEntry[ccEntries[i].cc] = (uint8_t)i;
     }
 
+    for (int i = 0; i < 256; i++) {
+        nrpnToParam[i].id = PFM3_PARAM_NONE;
+        nrpnToParam[i].store = 0;
+        nrpnToParam[i].transform = MidiTransform::Raw;
+    }
+    for (int b = 0; b < (int)Pfm3Block::Count; b++) {
+        const ParamBlock& block = engineBlocks[b];
+        for (int element = 0; element < block.count; element++) {
+            for (int field = 0; field < block.fieldCount; field++) {
+                Pfm3Param id = pfm3Param((Pfm3Block)b, (uint8_t)element, (uint8_t)field);
+                uint16_t nrpn = pfm3Nrpn(id);
+                if (nrpn != 0xFFFF && nrpn < 256) {
+                    nrpnToParam[nrpn].id = (uint16_t)id;
+                    nrpnToParam[nrpn].store = (uint8_t)ParamStore::Engine;
+                    nrpnToParam[nrpn].transform = pfm3Desc(id).midi;
+                }
+            }
+        }
+    }
+    for (int b = 0; b < (int)CommonBlock::Count; b++) {
+        const ParamBlock& block = commonBlocks[b];
+        for (int element = 0; element < block.count; element++) {
+            for (int field = 0; field < block.fieldCount; field++) {
+                CommonParamId id = commonParam((CommonBlock)b, (uint8_t)element, (uint8_t)field);
+                uint16_t nrpn = commonNrpn(id);
+                if (nrpn != 0xFFFF && nrpn < 256) {
+                    nrpnToParam[nrpn].id = (uint16_t)id;
+                    nrpnToParam[nrpn].store = (uint8_t)ParamStore::Shared;
+                    nrpnToParam[nrpn].transform = commonDesc(id).midi;
+                }
+            }
+        }
+    }
+
     int position = 0;
     for (int i = 0; i < DESTINATION_MAX; i++) {
         matrixTargetPosition[matrixTargetOrder[i]] = (unsigned char)position++;
@@ -1010,6 +1098,10 @@ bool pfm3ValidateTables() {
                 if (!accessSizeOk(d.access, pfm3Offset(id), sizeof(Pfm3TimbreParams))) {
                     return false;
                 }
+                uint16_t nrpn = pfm3Nrpn(id);
+                if (nrpn != 0xFFFF && nrpn < 256 && nrpnToParam[nrpn].id != (uint16_t)id) {
+                    return false;
+                }
             }
         }
     }
@@ -1024,6 +1116,10 @@ bool pfm3ValidateTables() {
                     return false;
                 }
                 if (!accessSizeOk(d.access, commonOffset(id), sizeof(TimbreSharedParams))) {
+                    return false;
+                }
+                uint16_t nrpn = commonNrpn(id);
+                if (nrpn != 0xFFFF && nrpn < 256 && nrpnToParam[nrpn].id != (uint16_t)id) {
                     return false;
                 }
             }

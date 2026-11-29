@@ -7,9 +7,10 @@
  * (at your option) any later version.
  */
 
+#include "MidiCapabilities.h"
 #include "MidiControlChange.h"
 #include "Pfm3ControlChange.h"
-#include "Pfm3Nrpn.h"
+#include "Pfm3Midi.h"
 #include "Pfm3Param.h"
 #include "Pfm3Preset.h"
 #include "PreenFMFileType.h"
@@ -249,7 +250,7 @@ bool Preenfm3Engine::applyCommonParam(CommonParamId id, float value) {
 
 // Write one preset-name character; index 11 also propagates the completed name.
 bool Preenfm3Engine::applyPresetNameChar(uint8_t index, float value) {
-    if (index >= Pfm3Nrpn::PRESET_NAME_LENGTH) {
+    if (index >= 12) {
         return false;
     }
     int character = (int)(value + 0.5f);
@@ -260,463 +261,10 @@ bool Preenfm3Engine::applyPresetNameChar(uint8_t index, float value) {
         character = 126;
     }
     timbre_->setPresetNameChar(index, (char)character);
-    if (index == Pfm3Nrpn::PRESET_NAME_LENGTH - 1) {
+    if (index == 12 - 1) {
         synthState_->propagateNewPresetName(timbreNumber_);
     }
     return true;
-}
-
-// ======================================
-// Mixer / global
-// ======================================
-
-// Anonymous namespace: these mixer/global NRPN tables and helpers are file-local
-// (internal linkage), so they cannot collide with other translation units.
-namespace {
-
-struct NrpnFieldDesc {
-    ParamAccess access;
-    float min;
-    float max;
-    float step;
-};
-
-const NrpnFieldDesc mixerNrpnFields[Pfm3Nrpn::MIXER_FIELD_COUNT] = {
-    {ParamAccess::U8, 0, 8, 0},                                   // out
-    {ParamAccess::U8, 0, 6, 0},                                   // compressorType
-    {ParamAccess::U8, 0, 16, 0},                                  // midiChannel
-    {ParamAccess::U8, 0, 127, 0},                                 // firstNote
-    {ParamAccess::U8, 0, 127, 0},                                 // lastNote
-    {ParamAccess::Float, -63, 64, 1},                             // shiftNote
-    {ParamAccess::U8, 0, MAX_NUMBER_OF_VOICES, 0},                // numberOfVoices
-    {ParamAccess::U8, 0, 1, 0},                                   // scalaEnable
-    {ParamAccess::U8, 0, SCALA_MAPPING_NUMBER_OF_OPTIONS - 1, 0}, // scalaMapping
-    {ParamAccess::U8, 0, NUMBEROFSCALASCALEFILES - 1, 0},         // scaleScaleNumber
-    {ParamAccess::Float, 0, 4, 0.01f},                            // volume
-    {ParamAccess::Float, -63, 63, 1},                             // pan
-    {ParamAccess::Float, 0, 1, 0.01f},                            // send
-};
-
-const NrpnFieldDesc globalNrpnFields[Pfm3Nrpn::GLOBAL_FIELD_COUNT] = {
-    {ParamAccess::U8, 0, 16, 0},          // currentChannel
-    {ParamAccess::U8, 0, 16, 0},          // globalChannel
-    {ParamAccess::U8, 0, 1, 0},           // midiThru
-    {ParamAccess::Float, 420, 460, 0.1f}, // tuning
-    {ParamAccess::U8, 0, 2, 0},           // levelMeterWhere
-    {ParamAccess::U8, 0, 18, 0},          // reverbPreset
-    {ParamAccess::U8, 0, 2, 0},           // reverbOutput
-    {ParamAccess::Float, 0, 1, 0.01f},    // reverbLevel
-    {ParamAccess::U8, 0, 127, 0},         // userCC1
-    {ParamAccess::U8, 0, 127, 0},         // userCC2
-    {ParamAccess::U8, 0, 127, 0},         // userCC3
-    {ParamAccess::U8, 0, 127, 0},         // userCC4
-    {ParamAccess::U8, 0, 5, 0},           // MPE_inst1
-};
-
-// Convert a mixer/global NRPN field descriptor to a ParamDesc.
-ParamDesc asParamDesc(const NrpnFieldDesc& f) {
-    ParamDesc desc;
-    desc.access = f.access;
-    desc.fieldOffset = 0;
-    desc.min = f.min;
-    desc.max = f.max;
-    desc.step = f.step;
-    return desc;
-}
-
-// Map a mixer NRPN field to its MIXER_VALUE_* type for propagation.
-uint8_t mixerValueType(uint8_t field) {
-    switch (field) {
-    case 0:
-        return MIXER_VALUE_OUT;
-    case 1:
-        return MIXER_VALUE_COMPRESSOR;
-    case 2:
-        return MIXER_VALUE_MIDI_CHANNEL;
-    case 3:
-        return MIXER_VALUE_MIDI_FIRST_NOTE;
-    case 4:
-        return MIXER_VALUE_MIDI_LAST_NOTE;
-    case 5:
-        return MIXER_VALUE_MIDI_SHIFT_NOTE;
-    case 6:
-        return MIXER_VALUE_NUMBER_OF_VOICES;
-    case 7:
-        return MIXER_VALUE_SCALA_ENABLE;
-    case 8:
-        return MIXER_VALUE_SCALA_MAPPING;
-    case 9:
-        return MIXER_VALUE_SCALA_SCALE;
-    case 10:
-        return MIXER_VALUE_VOLUME;
-    case 11:
-        return MIXER_VALUE_PAN;
-    default:
-        return MIXER_VALUE_SEND;
-    }
-}
-
-} // namespace
-
-// Current mixer value for the addressed timbre, indexed by NRPN field.
-float Preenfm3Engine::mixerFieldValue(uint8_t field) const {
-    const MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[timbreNumber_];
-    switch (field) {
-    case 0:
-        return (float)inst.out;
-    case 1:
-        return (float)inst.compressorType;
-    case 2:
-        return (float)inst.midiChannel;
-    case 3:
-        return (float)inst.firstNote;
-    case 4:
-        return (float)inst.lastNote;
-    case 5:
-        return (float)inst.shiftNote;
-    case 6:
-        return (float)inst.numberOfVoices;
-    case 7:
-        return (float)inst.scalaEnable;
-    case 8:
-        return (float)inst.scalaMapping;
-    case 9:
-        return (float)inst.scaleScaleNumber;
-    case 10:
-        return inst.volume;
-    case 11:
-        return (float)inst.pan;
-    default:
-        return inst.send;
-    }
-}
-
-// Current global value, indexed by NRPN field.
-float Preenfm3Engine::globalFieldValue(uint8_t field) const {
-    const MixerState& mixer = synthState_->mixerState_;
-    switch (field) {
-    case 0:
-        return (float)mixer.currentChannel_;
-    case 1:
-        return (float)mixer.globalChannel_;
-    case 2:
-        return (float)mixer.midiThru_;
-    case 3:
-        return mixer.tuning_;
-    case 4:
-        return (float)mixer.levelMeterWhere_;
-    case 5:
-        return (float)mixer.reverbPreset_;
-    case 6:
-        return (float)mixer.reverbOutput_;
-    case 7:
-        return mixer.reverbLevel_;
-    case 8:
-        return (float)mixer.userCC_[0];
-    case 9:
-        return (float)mixer.userCC_[1];
-    case 10:
-        return (float)mixer.userCC_[2];
-    case 11:
-        return (float)mixer.userCC_[3];
-    default:
-        return (float)mixer.MPE_inst1_;
-    }
-}
-
-// Decode and write a mixer field, then propagate it to Synth and the UI.
-bool Preenfm3Engine::applyMixerField(uint8_t field, float rawValue) {
-    if (field >= Pfm3Nrpn::MIXER_FIELD_COUNT) {
-        return false;
-    }
-    float value = Pfm3Nrpn::decode(asParamDesc(mixerNrpnFields[field]), (uint16_t)(rawValue + 0.5f));
-    MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[timbreNumber_];
-    float oldValue = mixerFieldValue(field);
-
-    switch (field) {
-    case 0:
-        inst.out = (uint8_t)value;
-        break;
-    case 1:
-        inst.compressorType = (uint8_t)value;
-        break;
-    case 2:
-        inst.midiChannel = (uint8_t)value;
-        break;
-    case 3:
-        inst.firstNote = (uint8_t)value;
-        break;
-    case 4:
-        inst.lastNote = (uint8_t)value;
-        break;
-    case 5:
-        inst.shiftNote = (int8_t)value;
-        break;
-    case 6:
-        inst.numberOfVoices = (uint8_t)value;
-        break;
-    case 7:
-        inst.scalaEnable = (uint8_t)value;
-        break;
-    case 8:
-        inst.scalaMapping = (uint8_t)value;
-        break;
-    case 9:
-        inst.scaleScaleNumber = (uint16_t)value;
-        break;
-    case 10:
-        inst.volume = value;
-        break;
-    case 11:
-        inst.pan = (int8_t)value;
-        break;
-    default:
-        inst.send = value;
-        break;
-    }
-
-    if (field == 6) {
-        const int maxVoices = timbre_->getEngineMaxVoices();
-        if (inst.numberOfVoices > maxVoices) {
-            inst.numberOfVoices = (uint8_t)maxVoices;
-        }
-    }
-
-    float newValue = mixerFieldValue(field);
-    if (oldValue != newValue) {
-        synthState_->propagateNewMixerValueFromExternal(timbreNumber_, mixerValueType(field), oldValue, newValue);
-    }
-    return true;
-}
-
-// Decode and write a global field, then propagate it with its mixer sub-index.
-bool Preenfm3Engine::applyGlobalField(uint8_t field, float rawValue) {
-    if (field >= Pfm3Nrpn::GLOBAL_FIELD_COUNT) {
-        return false;
-    }
-    float value = Pfm3Nrpn::decode(asParamDesc(globalNrpnFields[field]), (uint16_t)(rawValue + 0.5f));
-    MixerState& mixer = synthState_->mixerState_;
-    float oldValue = globalFieldValue(field);
-    uint8_t valueType = MIXER_VALUE_GLOBAL_SETTINGS_1;
-    uint8_t subIndex = 0;
-
-    switch (field) {
-    case 0:
-        mixer.currentChannel_ = (uint8_t)value;
-        subIndex = 2;
-        break;
-    case 1:
-        mixer.globalChannel_ = (uint8_t)value;
-        subIndex = 1;
-        break;
-    case 2:
-        mixer.midiThru_ = (uint8_t)value;
-        subIndex = 3;
-        break;
-    case 3:
-        mixer.tuning_ = value;
-        subIndex = 4;
-        break;
-    case 4:
-        mixer.levelMeterWhere_ = (uint8_t)value;
-        subIndex = 5;
-        break;
-    case 5:
-        mixer.reverbPreset_ = (uint8_t)value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_3;
-        subIndex = 0;
-        break;
-    case 6:
-        mixer.reverbOutput_ = (uint8_t)value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_3;
-        subIndex = 2;
-        break;
-    case 7:
-        mixer.reverbLevel_ = value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_3;
-        subIndex = 1;
-        break;
-    case 8:
-        mixer.userCC_[0] = (uint8_t)value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_2;
-        break;
-    case 9:
-        mixer.userCC_[1] = (uint8_t)value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_2;
-        subIndex = 1;
-        break;
-    case 10:
-        mixer.userCC_[2] = (uint8_t)value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_2;
-        subIndex = 2;
-        break;
-    case 11:
-        mixer.userCC_[3] = (uint8_t)value;
-        valueType = MIXER_VALUE_GLOBAL_SETTINGS_2;
-        subIndex = 3;
-        break;
-    default:
-        mixer.MPE_inst1_ = (uint8_t)value;
-        subIndex = 0;
-        break;
-    }
-
-    float newValue = globalFieldValue(field);
-    if (oldValue != newValue) {
-        synthState_->propagateNewMixerValueFromExternal(subIndex, valueType, oldValue, newValue);
-    }
-    return true;
-}
-
-bool Preenfm3Engine::midiMixerFeedback(int timbre, int valueType, float newValue, struct MidiParamMessage& out) const {
-    uint8_t field;
-    bool global = false;
-    switch (valueType) {
-    case MIXER_VALUE_SEND:
-        field = 12;
-        break;
-    case MIXER_VALUE_COMPRESSOR:
-        field = 1;
-        break;
-    case MIXER_VALUE_GLOBAL_SETTINGS_3:
-        global = true;
-        field = (timbre == 1) ? 7 : 5; // reverbLevel : reverbPreset
-        break;
-    default:
-        return false;
-    }
-
-    out.isNrpn = true;
-    out.cc = 0;
-    out.ccValue = 0;
-    if (global) {
-        out.nrpn = Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_GLOBAL, field);
-        out.nrpnValue = Pfm3Nrpn::encode(asParamDesc(globalNrpnFields[field]), newValue);
-    } else {
-        out.nrpn = Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_MIXER, field);
-        out.nrpnValue = Pfm3Nrpn::encode(asParamDesc(mixerNrpnFields[field]), newValue);
-    }
-    return true;
-}
-
-// ======================================
-// Dump
-// ======================================
-
-/*
- * Preset/block dump. The decoder drains getNextNrpn() from the main loop.
- */
-static const uint8_t DUMP_BLOCKS[] = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 99, 100, 101,
-};
-static const uint8_t DUMP_BLOCK_COUNT = (uint8_t)(sizeof(DUMP_BLOCKS) / sizeof(DUMP_BLOCKS[0]));
-
-// True for blocks a v2 dump can stream.
-bool Preenfm3Engine::isDumpBlockSupported(uint8_t block) {
-    return block <= 21 || block == 99 || block == 100 || block == 101;
-}
-
-// Number of LSB values (parameters) in one dump block.
-uint16_t Preenfm3Engine::dumpBlockSize(uint8_t block) {
-    if (block <= 16) {
-        const ParamBlock& b = pfm3Block(pfm3Param((Pfm3Block)block, 0, 0));
-        return (uint16_t)b.count * b.fieldCount;
-    }
-    if (block <= 21) {
-        const ParamBlock& b = commonBlock(commonParam((CommonBlock)(block - Pfm3Nrpn::MSB_COMMON_FIRST), 0, 0));
-        return (uint16_t)b.count * b.fieldCount;
-    }
-    if (block == Pfm3Nrpn::MSB_PRESET_NAME) {
-        return Pfm3Nrpn::PRESET_NAME_LENGTH;
-    }
-    if (block == Pfm3Nrpn::MSB_MIXER) {
-        return Pfm3Nrpn::MIXER_FIELD_COUNT;
-    }
-    if (block == Pfm3Nrpn::MSB_GLOBAL) {
-        return Pfm3Nrpn::GLOBAL_FIELD_COUNT;
-    }
-    return 0;
-}
-
-// Block id at a dump cursor: the single requested block or the preset order.
-uint8_t Preenfm3Engine::dumpBlockAt(uint8_t cursor) const {
-    if (!nrpnDumpMultiBlock_) {
-        return nrpnDumpSingleBlock_;
-    }
-    return cursor < DUMP_BLOCK_COUNT ? DUMP_BLOCKS[cursor] : 0xFF;
-}
-
-// Read and 14-bit encode one parameter for the dump.
-uint16_t Preenfm3Engine::dumpParamValue(uint8_t block, uint8_t lsb) {
-    if (block <= 16) {
-        Pfm3Block pb = (Pfm3Block)block;
-        const ParamBlock& b = pfm3Block(pfm3Param(pb, 0, 0));
-        uint8_t element = (uint8_t)(lsb / b.fieldCount);
-        uint8_t field = (uint8_t)(lsb % b.fieldCount);
-        Pfm3Param id = pfm3Param(pb, element, field);
-        float value;
-        if (pb == Pfm3Block::StepSeq) {
-            value = (float)getSeqStepValue(element, field);
-        } else {
-            value = pfm3GetParam(pfm3Params(), id);
-        }
-        return Pfm3Nrpn::encode(pfm3Desc(id), value);
-    }
-    if (block <= 21) {
-        CommonBlock cb = (CommonBlock)(block - Pfm3Nrpn::MSB_COMMON_FIRST);
-        const ParamBlock& b = commonBlock(commonParam(cb, 0, 0));
-        uint8_t element = (uint8_t)(lsb / b.fieldCount);
-        uint8_t field = (uint8_t)(lsb % b.fieldCount);
-        CommonParamId id = commonParam(cb, element, field);
-        return Pfm3Nrpn::encode(commonDesc(id), commonGetParam(timbre_->sharedParams(), id));
-    }
-    if (block == Pfm3Nrpn::MSB_PRESET_NAME) {
-        return (uint16_t)(unsigned char)timbre_->sharedParams().presetName[lsb];
-    }
-    if (block == Pfm3Nrpn::MSB_MIXER) {
-        return Pfm3Nrpn::encode(asParamDesc(mixerNrpnFields[lsb]), mixerFieldValue(lsb));
-    }
-    if (block == Pfm3Nrpn::MSB_GLOBAL) {
-        return Pfm3Nrpn::encode(asParamDesc(globalNrpnFields[lsb]), globalFieldValue(lsb));
-    }
-    return 0;
-}
-
-// Arm the iterator; getNextNrpn() emits DUMP_END once it is exhausted.
-void Preenfm3Engine::startDump(bool multiBlock, uint8_t block, uint8_t blockCount) {
-    nrpnDumpActive_ = true;
-    nrpnDumpEndPending_ = true;
-    nrpnDumpMultiBlock_ = multiBlock;
-    nrpnDumpSingleBlock_ = block;
-    nrpnDumpBlockCursor_ = 0;
-    nrpnDumpBlockCount_ = blockCount;
-    nrpnDumpLsb_ = 0;
-    nrpnDumpParamCount_ = 0;
-}
-
-// Emit one parameter per call: block by block, LSB by LSB.
-bool Preenfm3Engine::nextDumpMessage(MidiParamMessage& out) {
-    while (nrpnDumpActive_) {
-        if (nrpnDumpBlockCursor_ >= nrpnDumpBlockCount_) {
-            nrpnDumpActive_ = false;
-            return false;
-        }
-        uint8_t block = dumpBlockAt(nrpnDumpBlockCursor_);
-        uint16_t size = dumpBlockSize(block);
-        if (nrpnDumpLsb_ < size) {
-            uint8_t lsb = (uint8_t)nrpnDumpLsb_++;
-            out.isNrpn = true;
-            out.cc = 0;
-            out.ccValue = 0;
-            out.nrpn = Pfm3Nrpn::nrpnAddress(block, lsb);
-            out.nrpnValue = dumpParamValue(block, lsb);
-            nrpnDumpParamCount_++;
-            return true;
-        }
-        nrpnDumpLsb_ = 0;
-        nrpnDumpBlockCursor_++;
-    }
-    return false;
 }
 
 // ======================================
@@ -724,249 +272,189 @@ bool Preenfm3Engine::nextDumpMessage(MidiParamMessage& out) {
 // ======================================
 
 /*
- * Apply one incoming NRPN v2 data write (doc/nrpn_spec_v2.md).
- * param is the 14-bit address (msb << 7 | lsb), value the 14-bit data.
+ * Apply one incoming NRPN to the PFM3 engine.
+ *
+ * param is the 14-bit NRPN address (paramMSB << 7 | paramLSB);
+ * value is the 14-bit data. Returns true when the NRPN was recognised.
+ *
+ * Routing cases, in order:
+ * - paramMSB < 2: legacy PreenFM2 NRPN map via pfm3NrpnToParam().
+ *   Engine params use setPfm3ValueFromMidi(); common params may write a
+ *   preset-name character or an arp user pattern instead.
+ * - paramMSB == 2, paramLSB 44..67: operator envelope curves (NRPN 300..323),
+ *   mapped to EnvCurve[(lsb - 44) / 4] field (lsb - 44) % 4.
+ * - paramMSB == 2 or 3, paramLSB < 16: step-sequencer step values; only
+ *   valueLSB (0..15) is used.
+ * - paramMSB == 5 or 6: step-sequencer modes/loop length; unsupported here.
+ * - otherwise: generic editor row through Pfm3Midi::getMemoryIndexFromMidi(),
+ *   including rows whose legacy NRPN index is >= 256.
+ *
+ * Float100 and float display types are converted with value * 0.01 + min.
  */
 bool Preenfm3Engine::midiNrpnData(uint16_t param, uint16_t value) {
-    lastNrpnError_ = 0xFF;
-    if (Pfm3Nrpn::nrpnMsb(param) == Pfm3Nrpn::MSB_CONTROL) {
-        // Command-domain NRPNs are handled by startNrpnResponse() from the
-        // main loop; never report them as an unsupported data block.
-        return true;
-    }
-    Pfm3Nrpn::Address address = Pfm3Nrpn::resolve(Pfm3Nrpn::nrpnMsb(param), Pfm3Nrpn::nrpnLsb(param));
-    if (!address.ok()) {
-        lastNrpnError_ = address.error;
-        return false;
-    }
-    switch (address.target) {
-    case Pfm3Nrpn::Target::Engine: {
-        Pfm3Param id = (Pfm3Param)address.id;
-        if (!applyEngineParam(id, Pfm3Nrpn::decode(pfm3Desc(id), value))) {
-            lastNrpnError_ = Pfm3Nrpn::ERROR_UNKNOWN_PARAMETER;
+    uint8_t paramMSB = param >> 7;
+    uint8_t paramLSB = param & 0x7f;
+    uint8_t valueMSB = value >> 7;
+    uint8_t valueLSB = value & 0x7f;
+
+    // Appended legacy range for the per-step arp pattern parameters (MSB 7).
+    if (paramMSB == 7) {
+        if (paramLSB >= 128) {
             return false;
         }
+        uint8_t pattern = (uint8_t)(paramLSB / 32);
+        uint8_t field = (uint8_t)(paramLSB % 32);
+        return applyCommonParam(commonParam(CommonBlock::ArpPattern, pattern, field), (float)(value & 0xFF));
+    }
+
+    // Legacy 16-bit arp pattern mask (NRPN 36..39) maps to the live pattern word.
+    if (paramMSB == 0 && paramLSB >= 36 && paramLSB <= 39) {
+        uint8_t pattern = (uint8_t)(paramLSB - 36);
+        TimbreSharedParams& shared = timbre_->sharedParams();
+        arp_pattern_t oldWord = shared.engineArpUserPatterns.patterns[pattern];
+        arp_pattern_t newWord = ARP_PATTERN_ACCENT((uint16_t)(value & 0xFFFF), ARP_PATTERN_GETACCENT(oldWord));
+        if (oldWord != newWord) {
+            shared.engineArpUserPatterns.patterns[pattern] = newWord;
+            syncSharedParams(shared);
+            synthState_->propagateNewEngineParamValueFromExternal(timbreNumber_, (int)commonParam(CommonBlock::ArpPattern, pattern, 0),
+                                                                  CONTEXT_COMMON, (float)ARP_PATTERN_GETMASK(oldWord),
+                                                                  (float)ARP_PATTERN_GETMASK(newWord));
+        }
         return true;
     }
-    case Pfm3Nrpn::Target::Common: {
-        CommonParamId id = (CommonParamId)address.id;
-        if (!applyCommonParam(id, Pfm3Nrpn::decode(commonDesc(id), value))) {
-            lastNrpnError_ = Pfm3Nrpn::ERROR_UNKNOWN_PARAMETER;
+
+    if (paramMSB < 2) {
+        const ParamRef& ref = pfm3NrpnToParam(param);
+        if (ref.id == PFM3_PARAM_NONE) {
             return false;
         }
-        return true;
-    }
-    case Pfm3Nrpn::Target::PresetName:
-        return applyPresetNameChar(address.field, (float)value);
-    case Pfm3Nrpn::Target::Mixer:
-        return applyMixerField(address.field, (float)value);
-    case Pfm3Nrpn::Target::Global:
-        return applyGlobalField(address.field, (float)value);
-    default:
-        lastNrpnError_ = Pfm3Nrpn::ERROR_UNSUPPORTED_BLOCK;
-        return false;
-    }
-}
 
-// Error code of the last NRPN data write, or 0xFF when it succeeded.
-uint8_t Preenfm3Engine::nrpnError() const {
-    return lastNrpnError_;
-}
-
-/*
- * Called once per command-domain NRPN ([127, command]) from
- * MidiDecoder::processAsyncActions() in the main loop (SEND_NRPN_RESPONSE
- * async action). Fills nrpnQueue_ and/or arms the dump iterator; the decoder
- * then streams everything through getNextNrpn().
- *
- * Commands:
- *  - REQUEST_PRESET_DUMP (0): timbre channel + scope 0 only; queues DUMP_BEGIN
- *    and starts the full preset dump.
- *  - REQUEST_BLOCK_DUMP (1): starts a dump of one block (no DUMP_BEGIN).
- *  - REQUEST_PARAM (2): queues one [block, lsb] write with the current value.
- *  - REQUEST_CAPABILITIES (3): queues the five CAP_* responses.
- *  - anything else: ERROR (unknown command).
- *
- * Invalid channel/scope/block or unknown parameter queues the matching ERROR.
- */
-void Preenfm3Engine::startNrpnResponse(uint8_t channel, uint16_t address, uint16_t value) {
-    nrpnDumpActive_ = false;
-    nrpnDumpEndPending_ = false;
-    nrpnQueueCount_ = 0;
-    nrpnQueueIndex_ = 0;
-
-    auto push = [this](uint16_t nrpn, uint16_t nrpnValue) {
-        if (nrpnQueueCount_ < (uint8_t)(sizeof(nrpnQueue_) / sizeof(nrpnQueue_[0]))) {
-            nrpnQueue_[nrpnQueueCount_].isNrpn = true;
-            nrpnQueue_[nrpnQueueCount_].cc = 0;
-            nrpnQueue_[nrpnQueueCount_].ccValue = 0;
-            nrpnQueue_[nrpnQueueCount_].nrpn = nrpn;
-            nrpnQueue_[nrpnQueueCount_].nrpnValue = nrpnValue;
-            nrpnQueueCount_++;
-        }
-    };
-    auto pushError = [&push](uint8_t error) { push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_ERROR), error); };
-
-    if (Pfm3Nrpn::nrpnMsb(address) != Pfm3Nrpn::MSB_CONTROL) {
-        pushError(Pfm3Nrpn::ERROR_UNKNOWN_PARAMETER);
-        return;
-    }
-
-    switch (Pfm3Nrpn::nrpnLsb(address)) {
-    case Pfm3Nrpn::REQUEST_PRESET_DUMP: {
-        if (channel == (uint8_t)(synthState_->mixerState_.globalChannel_ - 1)) {
-            pushError(Pfm3Nrpn::ERROR_UNKNOWN_COMMAND);
-            return;
-        }
-        if (value != Pfm3Nrpn::DUMP_SCOPE_FULL) {
-            pushError(Pfm3Nrpn::ERROR_VALUE_OUT_OF_RANGE);
-            return;
-        }
-        // Queue DUMP_BEGIN; parameters and DUMP_END come from getNextNrpn().
-        push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_DUMP_BEGIN), Pfm3Nrpn::PROTOCOL_VERSION);
-        startDump(true, 0, DUMP_BLOCK_COUNT);
-        return;
-    }
-    case Pfm3Nrpn::REQUEST_BLOCK_DUMP: {
-        if (value > 127) {
-            pushError(Pfm3Nrpn::ERROR_VALUE_OUT_OF_RANGE);
-            return;
-        }
-        uint8_t block = (uint8_t)value;
-        if (!isDumpBlockSupported(block)) {
-            pushError(Pfm3Nrpn::ERROR_UNSUPPORTED_BLOCK);
-            return;
-        }
-        // No DUMP_BEGIN for a block dump (spec 8.3).
-        startDump(false, block, 1);
-        return;
-    }
-    case Pfm3Nrpn::REQUEST_PARAM: {
-        Pfm3Nrpn::Address a = Pfm3Nrpn::resolve(Pfm3Nrpn::nrpnMsb(value), Pfm3Nrpn::nrpnLsb(value));
-        if (!a.ok()) {
-            pushError(a.error);
-            return;
-        }
-        if (a.target == Pfm3Nrpn::Target::Engine) {
-            Pfm3Param id = (Pfm3Param)a.id;
-            float current;
-            if (pfm3ParamBlockOf(id) == (uint8_t)Pfm3Block::StepSeq) {
-                current = (float)getSeqStepValue(pfm3ParamElementOf(id), pfm3ParamFieldOf(id));
-            } else {
-                current = pfm3GetParam(pfm3Params(), id);
+        float floatValue = (float)((valueMSB << 7) + valueLSB);
+        if (ref.store == (uint8_t)ParamStore::Engine) {
+            Pfm3Param id = (Pfm3Param)ref.id;
+            const ParamDesc& d = pfm3Desc(id);
+            if (ref.transform == MidiTransform::Float100) {
+                floatValue = floatValue * .01f + d.min;
             }
-            push(value, Pfm3Nrpn::encode(pfm3Desc(id), current));
-            return;
-        }
-        if (a.target == Pfm3Nrpn::Target::Common) {
-            CommonParamId id = (CommonParamId)a.id;
-            push(value, Pfm3Nrpn::encode(commonDesc(id), commonGetParam(timbre_->sharedParams(), id)));
-            return;
-        }
-        if (a.target == Pfm3Nrpn::Target::PresetName) {
-            char character = timbre_->sharedParams().presetName[a.field];
-            push(value, (uint16_t)(unsigned char)character);
-            return;
-        }
-        if (a.target == Pfm3Nrpn::Target::Mixer) {
-            push(value, Pfm3Nrpn::encode(asParamDesc(mixerNrpnFields[a.field]), mixerFieldValue(a.field)));
-            return;
-        }
-        if (a.target == Pfm3Nrpn::Target::Global) {
-            push(value, Pfm3Nrpn::encode(asParamDesc(globalNrpnFields[a.field]), globalFieldValue(a.field)));
-            return;
-        }
-        pushError(Pfm3Nrpn::ERROR_UNSUPPORTED_BLOCK);
-        return;
-    }
-    case Pfm3Nrpn::REQUEST_CAPABILITIES:
-        push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_CAP_PROTOCOL_VERSION), Pfm3Nrpn::PROTOCOL_VERSION);
-        push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_CAP_FEATURE_BITS_LO),
-             (uint16_t)(Pfm3Nrpn::SUPPORTED_FEATURES & 0x3FFF));
-        push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_CAP_FEATURE_BITS_HI),
-             (uint16_t)((Pfm3Nrpn::SUPPORTED_FEATURES >> 14) & 0x3FFF));
-        push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_CAP_MAX_VOICES), Pfm3Nrpn::CAP_MAX_VOICES);
-        push(Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_CAP_MAX_TIMBRES), Pfm3Nrpn::CAP_MAX_TIMBRES);
-        return;
-    default:
-        pushError(Pfm3Nrpn::ERROR_UNKNOWN_COMMAND);
-        return;
-    }
-}
-
-/*
- * One message per call, in order: queued response (DUMP_BEGIN/errors/
- * capabilities), then dump parameters, then DUMP_END with the count, then
- * nullptr.
- */
-const MidiParamMessage* Preenfm3Engine::getNextNrpn() {
-    if (nrpnQueueIndex_ < nrpnQueueCount_) {
-        return &nrpnQueue_[nrpnQueueIndex_++];
-    }
-    if (nrpnDumpActive_) {
-        if (nextDumpMessage(nrpnDumpMessage_)) {
-            return &nrpnDumpMessage_;
-        }
-    }
-    if (nrpnDumpEndPending_) {
-        // End of stream: DUMP_END carries the number of parameters sent.
-        nrpnDumpEndPending_ = false;
-        nrpnDumpMessage_.isNrpn = true;
-        nrpnDumpMessage_.cc = 0;
-        nrpnDumpMessage_.ccValue = 0;
-        nrpnDumpMessage_.nrpn = Pfm3Nrpn::nrpnAddress(Pfm3Nrpn::MSB_CONTROL, Pfm3Nrpn::RESPONSE_DUMP_END);
-        nrpnDumpMessage_.nrpnValue = nrpnDumpParamCount_;
-        return &nrpnDumpMessage_;
-    }
-    return nullptr;
-}
-
-// ======================================
-// Parameter feedback
-// ======================================
-
-// Build the CC/NRPN feedback for a parameter change, when feedback is enabled.
-bool Preenfm3Engine::midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const {
-    // Menu "Sends": 0 = none, 1 = CC feedback, 2 = NRPN feedback.
-    int sendCCOrNRPN = synthState_->fullState_.midiConfigValue[MIDICONFIG_SENDS];
-
-    // 2 = NRPN feedback enabled in the menu: reply with the v2 [block, lsb] address.
-    if (sendCCOrNRPN == 2) {
-        out.isNrpn = true;
-        // CC feedback: context 0 = engine parameter, 1 = common/shared parameter.
-        if (context == 0) {
-            Pfm3Param id = (Pfm3Param)paramId;
-            if (pfm3ParamBlockOf(id) == (uint8_t)Pfm3Block::StepSeq) {
+            uint16_t flat = pfm3FlatIndex(id);
+            setPfm3ValueFromMidi(flat, floatValue);
+        } else {
+            CommonParamId id = (CommonParamId)ref.id;
+            const ParamDesc& d = commonDesc(id);
+            if (ref.transform == MidiTransform::Float100) {
+                floatValue = floatValue * .01f + d.min;
+            }
+            uint16_t flat = commonFlatIndex(id);
+            if (flat != 0xFFFF) {
+                setPfm3ValueFromMidi(flat, floatValue);
+            } else if (commonBlockOf(id) == (uint8_t)CommonBlock::PresetName) {
+                timbre_->setPresetNameChar(commonFieldOf(id), (char)floatValue);
+                if (commonFieldOf(id) == 11) {
+                    synthState_->propagateNewPresetName(timbreNumber_);
+                }
+            } else if (commonBlockOf(id) == (uint8_t)CommonBlock::Arp2) {
+                return applyCommonParam(id, floatValue);
+            } else {
                 return false;
             }
-            const ParamBlock& block = pfm3Block(id);
-            out.nrpn =
-                Pfm3Nrpn::nrpnAddress(pfm3ParamBlockOf(id), (uint8_t)(pfm3ParamElementOf(id) * block.fieldCount + pfm3ParamFieldOf(id)));
-            out.nrpnValue = Pfm3Nrpn::encode(pfm3Desc(id), newValue);
-            return true;
         }
-        CommonParamId id = (CommonParamId)paramId;
-        if (commonFlatIndex(id) == 0xFFFF) {
-            return false;
-        }
-        const ParamBlock& block = commonBlock(id);
-        out.nrpn = Pfm3Nrpn::nrpnAddress((uint8_t)(Pfm3Nrpn::MSB_COMMON_FIRST + commonBlockOf(id)),
-                                         (uint8_t)(commonElementOf(id) * block.fieldCount + commonFieldOf(id)));
-        out.nrpnValue = Pfm3Nrpn::encode(commonDesc(id), newValue);
         return true;
     }
 
-    // Not CC feedback (0 = none, 2 = NRPN handled above): nothing more to send.
+    // Operator envelope curves: [2,44..67] (NRPN 300..323).
+    // Kept out of nrpnToParam because their flat NRPN (220..243) overlaps the preset name.
+    if (paramMSB == 2 && paramLSB >= 44 && paramLSB < 68) {
+        uint8_t idx = paramLSB - 44;
+        Pfm3Param id = pfm3Param(Pfm3Block::EnvCurve, (uint8_t)(idx / 4), (uint8_t)(idx % 4));
+        setPfm3ValueFromMidi(pfm3FlatIndex(id), (float)value);
+        return true;
+    }
+
+    if ((paramMSB == 2 || paramMSB == 3) && paramLSB < 16) {
+        setStepValueFromMidi(paramMSB - 2, paramLSB, valueLSB);
+        return true;
+    }
+
+    // Step-sequencer modes/loop length are not supported here.
+    if (paramMSB == 5 || paramMSB == 6) {
+        return false;
+    }
+
+    // All editor rows, including rows whose legacy NRPN index is >= 256.
+    int memoryIndex = Pfm3Midi::getMemoryIndexFromMidi(param);
+    float floatValue = (float)value;
+    Pfm3Param pid = pfm3FlatToParam((uint16_t)memoryIndex);
+    if ((uint16_t)pid != PFM3_PARAM_NONE) {
+        const ParamFullDescription& full = pfm3FullDesc(pid);
+        if (full.ui.displayType == DISPLAY_TYPE_FLOAT || full.ui.displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY ||
+            full.ui.displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || full.ui.displayType == DISPLAY_TYPE_LFO_KSYN) {
+            floatValue = floatValue * .01f + full.desc.min;
+        }
+        setPfm3ValueFromMidi((uint16_t)memoryIndex, floatValue);
+        return true;
+    }
+    CommonParamId cid = commonFlatToParam((uint16_t)memoryIndex);
+    if (cid != COMMON_PARAM_NONE) {
+        const ParamFullDescription& full = commonFullDesc(cid);
+        if (full.ui.displayType == DISPLAY_TYPE_FLOAT || full.ui.displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY ||
+            full.ui.displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || full.ui.displayType == DISPLAY_TYPE_LFO_KSYN) {
+            floatValue = floatValue * .01f + full.desc.min;
+        }
+        setPfm3ValueFromMidi((uint16_t)memoryIndex, floatValue);
+        return true;
+    }
+    return false;
+}
+
+// Convert one flat preset index and value to the legacy NRPN address/value.
+// Shared by live parameter feedback and the full patch dump.
+static bool buildNrpnFromFlat(uint16_t flat, float value, struct MidiParamMessage& out) {
+    if (flat == 0xFFFF) {
+        return false;
+    }
+
+    Pfm3Param pid = pfm3FlatToParam(flat);
+    const ParamFullDescription* full;
+    if ((uint16_t)pid != PFM3_PARAM_NONE) {
+        full = &pfm3FullDesc(pid);
+    } else {
+        CommonParamId cid = commonFlatToParam(flat);
+        if (cid == COMMON_PARAM_NONE) {
+            return false;
+        }
+        full = &commonFullDesc(cid);
+    }
+
+    int valueToSend;
+    if (full->ui.displayType == DISPLAY_TYPE_FLOAT || full->ui.displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY ||
+        full->ui.displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || full->ui.displayType == DISPLAY_TYPE_LFO_KSYN) {
+        valueToSend = (value - full->desc.min) * 100.0f + .1f;
+    } else {
+        valueToSend = value + .1f;
+    }
+
+    out.isNrpn = true;
+    out.nrpn = Pfm3Midi::getMidiIndexFromMemory(flat);
+    out.nrpnValue = valueToSend;
+    return true;
+}
+
+bool Preenfm3Engine::midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const {
+    int sendCCOrNRPN = synthState_->fullState_.midiConfigValue[MIDICONFIG_SENDS];
+
+    if (sendCCOrNRPN == 2) {
+        uint16_t flat = (context == 0) ? pfm3FlatIndex((Pfm3Param)paramId) : commonFlatIndex((CommonParamId)paramId);
+        return buildNrpnFromFlat(flat, newValue, out);
+    }
+
     if (sendCCOrNRPN != 1) {
         return false;
     }
 
-    // CC feedback enabled in the menu: build the CC number/value mapping.
     out.isNrpn = false;
     out.cc = 0;
     out.ccValue = 0;
 
-    // context 0 = engine parameter
     if (context == 0) {
         Pfm3Param id = (Pfm3Param)paramId;
         uint8_t block = pfm3ParamBlockOf(id);
@@ -1133,6 +621,136 @@ bool Preenfm3Engine::midiParamFeedback(int paramId, int context, float newValue,
         out.ccValue = 127;
     }
     return true;
+}
+
+bool Preenfm3Engine::midiPatchParam(int timbre, int index, struct MidiParamMessage& out) const {
+    const int nameCount = 12;
+    const int paramCount = Pfm3PresetLayout::presetNameStart;
+    const int stepCount = 2 * 16;
+
+    out.isNrpn = true;
+
+    // Capability block, so a patch dump is self-describing.
+    if (index < MIDI_CAPABILITY_NRPN_COUNT) {
+        out.nrpn = (127 << 7) | (126 - index);
+        switch (index) {
+        case 0:
+            out.nrpnValue = MIDI_SUPPORTED_FEATURES;
+            break;
+        case 1:
+            out.nrpnValue = MIDI_MAX_LFO_SHAPE;
+            break;
+        default:
+            out.nrpnValue = MIDI_CAPABILITY_PROTOCOL_VERSION;
+            break;
+        }
+        return true;
+    }
+    index -= MIDI_CAPABILITY_NRPN_COUNT;
+
+    // Preset name.
+    if (index < nameCount) {
+        out.nrpn = (1 << 7) | (100 + index);
+        out.nrpnValue = getPfm3Preset()->presetName[index];
+        return true;
+    }
+    index -= nameCount;
+
+    // Flat parameters.
+    if (index < paramCount) {
+        float floatValue = ((float*)getPfm3Preset())[index];
+        if (!buildNrpnFromFlat((uint16_t)index, floatValue, out)) {
+            // Unused flat slot: skip it without ending the patch dump.
+            out.isNrpn = false;
+        }
+        return true;
+    }
+    index -= paramCount;
+
+    // Step sequencer.
+    if (index < stepCount) {
+        int whichStepSeq = index / 16;
+        int step = index % 16;
+        out.nrpn = ((whichStepSeq + 2) << 7) | step;
+        out.nrpnValue = getSeqStepValue(whichStepSeq, step);
+        return true;
+    }
+    index -= stepCount;
+
+    // Timbre & master FX: [4,0..3].
+    if (index < 4) {
+        const MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[timbre];
+        int valueToSend = 0;
+        switch (index) {
+        case 0:
+            valueToSend = (int)(inst.send * 100.0f + 0.5f);
+            break;
+        case 1:
+            valueToSend = (int)inst.compressorType;
+            break;
+        case 2:
+            valueToSend = (int)(synthState_->mixerState_.reverbLevel_ * 100.0f + 0.5f);
+            break;
+        case 3:
+            valueToSend = (int)synthState_->mixerState_.reverbPreset_;
+            break;
+        }
+        out.nrpn = (4 << 7) | index;
+        out.nrpnValue = valueToSend;
+        return true;
+    }
+
+    return false;
+}
+
+// ======================================
+// Async NRPN responses
+// ======================================
+
+enum {
+    NRPN_RESPONSE_NONE = 0,
+    NRPN_RESPONSE_CAPABILITIES,
+    NRPN_RESPONSE_DUMP,
+};
+
+void Preenfm3Engine::startNrpnResponse(uint8_t channel, uint16_t address, uint16_t value) {
+    (void)channel;
+    (void)value;
+    nrpnResponseKind_ = NRPN_RESPONSE_NONE;
+    nrpnResponseIndex_ = 0;
+
+    if ((address >> 7) == 127) {
+        uint8_t lsb = address & 0x7f;
+        if (lsb == 127) {
+            nrpnResponseKind_ = NRPN_RESPONSE_DUMP;
+        } else if (lsb == 126) {
+            nrpnResponseKind_ = NRPN_RESPONSE_CAPABILITIES;
+        }
+    }
+}
+
+const MidiParamMessage* Preenfm3Engine::getNextNrpn() {
+    if (nrpnResponseKind_ == NRPN_RESPONSE_CAPABILITIES) {
+        if (nrpnResponseIndex_ >= MIDI_CAPABILITY_NRPN_COUNT) {
+            nrpnResponseKind_ = NRPN_RESPONSE_NONE;
+            return nullptr;
+        }
+        if (!midiPatchParam(timbreNumber_, nrpnResponseIndex_++, nrpnResponseMessage_)) {
+            nrpnResponseKind_ = NRPN_RESPONSE_NONE;
+            return nullptr;
+        }
+        return &nrpnResponseMessage_;
+    }
+
+    if (nrpnResponseKind_ == NRPN_RESPONSE_DUMP) {
+        while (midiPatchParam(timbreNumber_, nrpnResponseIndex_++, nrpnResponseMessage_)) {
+            if (nrpnResponseMessage_.isNrpn) {
+                return &nrpnResponseMessage_;
+            }
+        }
+        nrpnResponseKind_ = NRPN_RESPONSE_NONE;
+    }
+    return nullptr;
 }
 
 // ======================================

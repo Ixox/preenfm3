@@ -2,7 +2,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Attach (ST-LINK)",
+            "name": "DEBUG STLINK",
             "type": "cortex-debug",
             "request": "attach",
             "servertype": "stutil",

@@ -11,6 +11,8 @@ extern "C" {
 void usbMidiQueue(const uint8_t* buf, uint32_t len);
 /* Pump TX and RX; call from the main loop (via usbTask). */
 void usbMidiTask(void);
+/* Pump USB and the MIDI TX ring without running the whole USB task. */
+void usbMidiPump(void);
 
 #ifdef __cplusplus
 }

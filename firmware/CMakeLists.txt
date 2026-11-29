@@ -71,9 +71,11 @@ else()
     # init). -Ofast without vectorization, plus loop unrolling, is the
     # fastest verified configuration (6.4% CPU load vs 6.7% for the old
     # GCC 7.3 CubeIDE build).
+    # -g keeps source line info for the debugger; it does not change the
+    # generated .bin or runtime behaviour.
     target_compile_options(preenfm3_firmware PRIVATE
         -Ofast
-        -g0
+        -g
         -fno-strict-aliasing
         -fno-tree-vectorize
         -funroll-loops

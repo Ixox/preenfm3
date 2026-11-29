@@ -48,7 +48,7 @@ struct Nrpn {
     bool readyToSend;
 };
 
-enum ActionType { LOAD_PRESET, SEND_NRPN_RESPONSE, SIMULATE_UI };
+enum ActionType { LOAD_PRESET, SEND_NRPN_RESPONSE, SIMULATE_UI, SEND_MIDI_CC, SEND_MIDI_NRPN };
 
 struct AsyncActionDetail {
     uint8_t actionType;
@@ -104,8 +104,6 @@ public:
 
     void writeMidiCCOut(struct MidiEvent* toSend);
     void sendMidiDin5Out();
-    void sendMidiUsbOut();
-    void sendMidiUsbOutIfBufferFull();
     void playNote(int timbre, char note, char velocity) {
     }
     void stopNote(int timbre, char note) {
@@ -113,14 +111,20 @@ public:
     void newTimbre(int timbre) {
         currentTimbre_ = timbre;
     }
-
     // Some actions must not be called from the audio thread
     void processAsyncActions();
 
 private:
     void sendMidiParamFeedback(int timbre, const struct MidiParamMessage& message);
-    void sendNrpn(uint8_t channel, uint16_t param, uint16_t value);
+    void prepareNrpn(uint8_t channel, uint16_t param, uint16_t value);
     uint8_t analyseSysexBuffer(uint8_t* sysexBuffer, uint16_t size);
+    bool enqueueAsyncAction(const AsyncAction& action);
+    void processNrpnResponseChunk();
+
+    static constexpr int NRPN_RESPONSE_CHUNK = 4;
+    volatile bool nrpnResponseActive_;
+    Timbre* nrpnResponseTimbre_;
+    uint8_t nrpnResponseChannel_;
 
     struct MidiEventState currentEventState_;
     struct MidiEvent currentEvent_;

@@ -119,6 +119,7 @@ enum class ParamAccess : uint8_t { Float, U8, U16, Bitfield, Char, Custom };
 
 enum class MidiTransform : uint8_t {
     Raw,
+    Float100,
     Float127,
     Bipolar,
     ImTimes10,
@@ -153,7 +154,8 @@ struct ParamDesc {
     uint16_t fieldOffset;
     float min;
     float max;
-    float step; // 0 = raw (char / bitfield / step index), no quantization
+    float step;         // 0 = raw (char / bitfield / step index), no quantization
+    MidiTransform midi; // legacy v1 NRPN value transform
 };
 
 struct ParamUiDesc {
@@ -181,6 +183,12 @@ struct ParamBlock {
     uint8_t store;      // ParamStore
 };
 
+struct ParamRef {
+    uint16_t id;
+    uint8_t store;
+    MidiTransform transform;
+};
+
 /* Engine table */
 const ParamBlock& pfm3Block(Pfm3Param id);
 const ParamDesc& pfm3Desc(Pfm3Param id);
@@ -188,6 +196,7 @@ const ParamFullDescription& pfm3FullDesc(Pfm3Param id);
 uint16_t pfm3DescIndex(Pfm3Param id);
 uint16_t pfm3Offset(Pfm3Param id);
 uint16_t pfm3FlatIndex(Pfm3Param id);
+uint16_t pfm3Nrpn(Pfm3Param id);
 
 /* Dense ordinal over engine blocks (0 .. count-1), independent of flat storage. */
 uint16_t pfm3EngineParamCount();
@@ -204,11 +213,13 @@ const ParamFullDescription& commonFullDesc(CommonParamId id);
 uint16_t commonDescIndex(CommonParamId id);
 uint16_t commonOffset(CommonParamId id);
 uint16_t commonFlatIndex(CommonParamId id);
+uint16_t commonNrpn(CommonParamId id);
 
 float commonGetParam(const TimbreSharedParams& shared, CommonParamId id);
 void commonSetParam(TimbreSharedParams& shared, CommonParamId id, float value);
 
 /* Tables and validation */
+const ParamRef& pfm3NrpnToParam(uint16_t nrpn);
 Pfm3Param pfm3FlatToParam(uint16_t flat);
 CommonParamId commonFlatToParam(uint16_t flat);
 const CcEntry* pfm3CcEntry(uint8_t cc);

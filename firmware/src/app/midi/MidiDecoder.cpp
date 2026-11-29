@@ -19,23 +19,19 @@ extern "C" {
 #include "usb_midi.h"
 }
 
+#include "MidiCapabilities.h"
 #include "MidiData.h"
 #include "MidiDecoder.h"
 #include "RingBuffer.h"
-
-// Let's call it MidiOut despite USB spec
-uint8_t usbMidiOutBuff[64];
-uint8_t* usbMidiOutBuffWrt;
 
 extern UART_HandleTypeDef huart1;
 
 #define INV127 .00787401574803149606f
 #define INV64  .015625f
 
-// NRPN v2 command domain and error response (transport framing only).
-#define NRPN_MSB_CONTROL    127
-#define NRPN_RESPONSE_ERROR 66
-#define NRPN_MSB_UI_SIM     120
+// NRPN command domain and UI simulation (v1 transport extensions).
+#define NRPN_MSB_CONTROL 127
+#define NRPN_MSB_UI_SIM  120
 
 static inline float ccToPercentFloat(unsigned char ccValue) {
     int percent = ((int)ccValue * 100 + 63) / 127;
@@ -53,7 +49,7 @@ static inline uint16_t percentFloatToNrpn(float value) {
 
 RingBuffer<uint8_t, 64> usartBufferIn;
 RingBuffer<uint8_t, 64> usartBufferOut;
-RingBuffer<AsyncAction, 16> asyncActions;
+RingBuffer<AsyncAction, 32> asyncActions;
 
 // Let's have sysexBuffer in regular RAM.
 #define SYSEX_BUFFER_SIZE 32
@@ -65,17 +61,14 @@ MidiDecoder::MidiDecoder() {
     this->isExternalMidiClockStarted_ = false;
     this->midiClockCpt_ = 0;
     this->runningStatus_ = 0;
+    this->nrpnResponseActive_ = false;
+    this->nrpnResponseTimbre_ = nullptr;
+    this->nrpnResponseChannel_ = 0;
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         omniOn_[t] = false;
         bankNumber_[t] = 0;
         bankNumberLSB_[t] = 0;
     }
-
-    for (int k = 0; k < 64; k++) {
-        usbMidiOutBuff[k] = 0;
-    }
-
-    usbMidiOutBuffWrt = usbMidiOutBuff;
 }
 
 MidiDecoder::~MidiDecoder() {
@@ -355,7 +348,7 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
             newAction.action.param1 = bankNumber_[timbres[0]];
             newAction.action.param2 = bankNumberLSB_[timbres[0]];
             newAction.action.param3 = midiEvent.value[0];
-            asyncActions.insert(newAction);
+            enqueueAsyncAction(newAction);
         }
         break;
     case MIDI_SONG_POSITION:
@@ -620,66 +613,71 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
             uint8_t paramLSB = this->currentNrpn_[timbre].paramLSB;
             uint8_t valueMSB = this->currentNrpn_[timbre].valueMSB;
             uint8_t valueLSB = this->currentNrpn_[timbre].valueLSB;
+            uint16_t param = (paramMSB << 7) + paramLSB;
             uint16_t value = (valueMSB << 7) + valueLSB;
             this->currentNrpn_[timbre].readyToSend = false;
 
-            // Several timbres can share a MIDI channel (omni, global). The NRPN
-            // is only applied by the timbre owning the channel; the others only
-            // keep their parser state in sync.
+            // Several timbres can share a MIDI channel. The NRPN is only
+            // applied by the timbre owning the channel; the others keep their
+            // parser state in sync.
             if (!ownsChannel) {
                 return;
             }
 
             if (paramMSB == NRPN_MSB_UI_SIM) {
-                if (paramLSB > 17) {
-                    // Value out of range: single error frame, safe from the ISR.
-                    sendNrpn(midiEvent.channel, (NRPN_MSB_CONTROL << 7) | NRPN_RESPONSE_ERROR, 1);
-                    sendMidiDin5Out();
-                    sendMidiUsbOut();
-                    return;
+                if (paramLSB <= 17) {
+                    // Encoder ticks are signed 14-bit two's complement.
+                    int16_t ticks = (int16_t)((uint16_t)value << 2) >> 2;
+                    AsyncAction asyncAction;
+                    asyncAction.fullBytes = 0l;
+                    asyncAction.action.actionType = SIMULATE_UI;
+                    asyncAction.action.param1 = paramLSB;
+                    asyncAction.action.param2 = (uint8_t)((uint16_t)ticks & 0xFF);
+                    asyncAction.action.param3 = (uint8_t)(((uint16_t)ticks >> 8) & 0xFF);
+                    enqueueAsyncAction(asyncAction);
                 }
-                // Encoder ticks are signed 14-bit two's complement.
-                int16_t ticks = (int16_t)((uint16_t)value << 2) >> 2;
-                AsyncAction asyncAction;
-                asyncAction.fullBytes = 0l;
-                asyncAction.action.actionType = SIMULATE_UI;
-                asyncAction.action.param1 = paramLSB;
-                asyncAction.action.param2 = (uint8_t)((uint16_t)ticks & 0xFF);
-                asyncAction.action.param3 = (uint8_t)(((uint16_t)ticks >> 8) & 0xFF);
-                asyncActions.insert(asyncAction);
                 return;
             }
 
             if (paramMSB == NRPN_MSB_CONTROL) {
-                // Command-domain response: decoded by the engine from the main
-                // loop (MIDI parsing runs in the audio ISR).
                 AsyncAction asyncAction;
                 asyncAction.fullBytes = 0l;
                 asyncAction.action.actionType = SEND_NRPN_RESPONSE;
                 asyncAction.action.timbre = (uint8_t)timbre;
-                asyncAction.action.param1 = midiEvent.channel;
+                asyncAction.action.param1 = (uint8_t)midiEvent.channel;
                 asyncAction.action.param2 = paramMSB;
                 asyncAction.action.param3 = paramLSB;
                 asyncAction.action.param4 = valueMSB;
                 asyncAction.action.param5 = valueLSB;
-                asyncActions.insert(asyncAction);
-            } else {
-                struct MidiData data = {MIDI_DATA_NRPN, midiEvent.channel, 0, 0, (uint16_t)((paramMSB << 7) | paramLSB), value};
-                if (!this->synth_->getTimbre(timbre)->midiData(data)) {
-                    uint8_t error = this->synth_->getTimbre(timbre)->nrpnError();
-                    if (error != 0xFF) {
-                        // Single error frame: safe to send from the ISR.
-                        sendNrpn(midiEvent.channel, (NRPN_MSB_CONTROL << 7) | NRPN_RESPONSE_ERROR, error);
-                        sendMidiDin5Out();
-                        sendMidiUsbOut();
-                    }
+                enqueueAsyncAction(asyncAction);
+            } else if (paramMSB == 4) {
+                switch (paramLSB) {
+                case 0:
+                    this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_SEND, value * 0.01f);
+                    break;
+                case 1:
+                    this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_COMPRESSOR, (float)value);
+                    break;
+                case 2:
+                    this->synth_->setNewMixerValueFromMidi(1, MIXER_VALUE_GLOBAL_SETTINGS_3, value * 0.01f);
+                    break;
+                case 3:
+                    this->synth_->setNewMixerValueFromMidi(0, MIXER_VALUE_GLOBAL_SETTINGS_3, (float)value);
+                    break;
+                default:
+                    break;
                 }
+            } else if (paramMSB == 5 || paramMSB == 6) {
+                // Step-sequencer modes/loop length are not supported here.
+            } else {
+                struct MidiData data = {MIDI_DATA_NRPN, midiEvent.channel, 0, 0, param, value};
+                this->synth_->getTimbre(timbre)->midiData(data);
             }
         }
     }
 }
 
-void MidiDecoder::sendNrpn(uint8_t channel, uint16_t param, uint16_t value) {
+void MidiDecoder::prepareNrpn(uint8_t channel, uint16_t param, uint16_t value) {
     struct MidiEvent cc;
     cc.eventType = MIDI_CONTROL_CHANGE;
     cc.channel = channel;
@@ -720,46 +718,57 @@ void MidiDecoder::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValu
         channel = 0;
     }
 
+    int nrpnLsb = -1;
+    int nrpnVal = 0;
     int cc = 0;
     int ccVal = 0;
 
     if (valueType == MIXER_VALUE_SEND) {
+        nrpnLsb = 0;
+        nrpnVal = percentFloatToNrpn(newValue);
         cc = CC_TIMBRE_DRYWET;
-        ccVal = percentFloatToNrpn(newValue);
+        ccVal = nrpnVal;
     } else if (valueType == MIXER_VALUE_COMPRESSOR) {
+        nrpnLsb = 1;
+        nrpnVal = (int)(newValue + 0.1f);
         cc = CC_TIMBRE_DYNAMICS;
-        ccVal = (int)(newValue + 0.1f);
+        ccVal = nrpnVal;
     } else if (valueType == MIXER_VALUE_GLOBAL_SETTINGS_3) {
         if (timbre == 1) {
+            nrpnLsb = 2;
+            nrpnVal = percentFloatToNrpn(newValue);
             cc = CC_MFX_RETURN;
-            ccVal = percentFloatToNrpn(newValue);
+            ccVal = nrpnVal;
         } else if (timbre == 0) {
+            nrpnLsb = 3;
+            nrpnVal = (int)(newValue + 0.1f);
             cc = CC_MFX_PRESET;
-            ccVal = (int)(newValue + 0.1f);
+            ccVal = nrpnVal;
         }
     }
 
-    if (cc == 0) {
+    if (nrpnLsb < 0) {
         return;
     }
 
+    AsyncAction asyncAction;
+    asyncAction.fullBytes = 0l;
     if (sendCCOrNRPN == 2) {
-        struct MidiParamMessage message;
-        if (synth_->getTimbre(timbre)->midiMixerFeedback(timbre, valueType, newValue, message)) {
-            sendNrpn(channel, message.nrpn, message.nrpnValue);
-            sendMidiDin5Out();
-            sendMidiUsbOut();
-        }
+        uint16_t param = (uint16_t)((4 << 7) | nrpnLsb);
+        uint16_t value = (uint16_t)nrpnVal;
+        asyncAction.action.actionType = SEND_MIDI_NRPN;
+        asyncAction.action.param1 = channel;
+        asyncAction.action.param2 = (uint8_t)(param >> 7);
+        asyncAction.action.param3 = (uint8_t)(param & 0x7F);
+        asyncAction.action.param4 = (uint8_t)(value >> 7);
+        asyncAction.action.param5 = (uint8_t)(value & 0x7F);
     } else {
-        struct MidiEvent midiEvent;
-        midiEvent.eventType = MIDI_CONTROL_CHANGE;
-        midiEvent.channel = channel;
-        midiEvent.value[0] = (unsigned char)cc;
-        midiEvent.value[1] = (unsigned char)ccVal;
-        writeMidiCCOut(&midiEvent);
-        sendMidiDin5Out();
-        sendMidiUsbOut();
+        asyncAction.action.actionType = SEND_MIDI_CC;
+        asyncAction.action.param1 = channel;
+        asyncAction.action.param2 = (uint8_t)cc;
+        asyncAction.action.param3 = (uint8_t)ccVal;
     }
+    enqueueAsyncAction(asyncAction);
 }
 
 void MidiDecoder::newEngineParamValue(int timbre, int paramId, int context, float oldValue, float newValue) {
@@ -771,55 +780,37 @@ void MidiDecoder::newEngineParamValue(int timbre, int paramId, int context, floa
 
 void MidiDecoder::sendMidiParamFeedback(int timbre, const struct MidiParamMessage& message) {
     int channel = this->synthState_->mixerState_.instrumentState_[timbre].midiChannel - 1;
-
-    struct MidiEvent cc;
-    cc.eventType = MIDI_CONTROL_CHANGE;
     // Si channel = ALL envoie sur 1
     if (channel == -1) {
         channel = 0;
     }
-    cc.channel = channel;
 
+    AsyncAction asyncAction;
+    asyncAction.fullBytes = 0l;
     if (message.isNrpn) {
-        // NRPN is 4 control change
-        cc.value[0] = 99;
-        cc.value[1] = (unsigned char)(message.nrpn >> 7);
-        writeMidiCCOut(&cc);
-        cc.value[0] = 98;
-        cc.value[1] = (unsigned char)(message.nrpn & 0x7F);
-        writeMidiCCOut(&cc);
-        cc.value[0] = 6;
-        cc.value[1] = (unsigned char)(message.nrpnValue >> 7);
-        writeMidiCCOut(&cc);
-        cc.value[0] = 38;
-        cc.value[1] = (unsigned char)(message.nrpnValue & 0x7F);
-        writeMidiCCOut(&cc);
-
-        sendMidiDin5Out();
-        sendMidiUsbOut();
+        asyncAction.action.actionType = SEND_MIDI_NRPN;
+        asyncAction.action.param1 = (uint8_t)channel;
+        asyncAction.action.param2 = (uint8_t)(message.nrpn >> 7);
+        asyncAction.action.param3 = (uint8_t)(message.nrpn & 0x7F);
+        asyncAction.action.param4 = (uint8_t)(message.nrpnValue >> 7);
+        asyncAction.action.param5 = (uint8_t)(message.nrpnValue & 0x7F);
     } else {
-        cc.value[0] = message.cc;
-        cc.value[1] = message.ccValue;
-
-        if (lastSentCC_.value[1] != cc.value[1] || lastSentCC_.value[0] != cc.value[0] || lastSentCC_.channel != cc.channel) {
-            writeMidiCCOut(&cc);
-            sendMidiDin5Out();
-            sendMidiUsbOut();
-            lastSentCC_ = cc;
-        }
+        asyncAction.action.actionType = SEND_MIDI_CC;
+        asyncAction.action.param1 = (uint8_t)channel;
+        asyncAction.action.param2 = message.cc;
+        asyncAction.action.param3 = message.ccValue;
     }
+    enqueueAsyncAction(asyncAction);
 }
 
 /** Only send control change */
 void MidiDecoder::writeMidiCCOut(struct MidiEvent* toSend) {
 
-    // We don't send midi to both USB and USART at the same time...
     if (this->synthState_->fullState_.midiConfigValue[MIDICONFIG_USB] == USBMIDI_IN_AND_OUT) {
         // usbBuf[0] = [number of cable on 4 bits] [event type on 4 bites]
-        *usbMidiOutBuffWrt++ = 0x00 | (toSend->eventType >> 4);
-        *usbMidiOutBuffWrt++ = toSend->eventType + toSend->channel;
-        *usbMidiOutBuffWrt++ = toSend->value[0];
-        *usbMidiOutBuffWrt++ = toSend->value[1];
+        uint8_t pkt[4] = {(uint8_t)(0x00 | (toSend->eventType >> 4)), (uint8_t)(toSend->eventType + toSend->channel), toSend->value[0],
+                          toSend->value[1]};
+        usbMidiQueue(pkt, 4);
     }
 
     usartBufferOut.insert(toSend->eventType + toSend->channel);
@@ -830,21 +821,6 @@ void MidiDecoder::writeMidiCCOut(struct MidiEvent* toSend) {
 void MidiDecoder::sendMidiDin5Out() {
     // Enable interupt to send Midi buffer :
     SET_BIT(huart1.Instance->CR1, USART_CR1_TXEIE_TXFNFIE);
-}
-
-void MidiDecoder::sendMidiUsbOutIfBufferFull() {
-    if ((usbMidiOutBuffWrt - usbMidiOutBuff) == 64) {
-        sendMidiUsbOut();
-    }
-}
-
-void MidiDecoder::sendMidiUsbOut() {
-    if (usbMidiOutBuffWrt != usbMidiOutBuff && this->synthState_->fullState_.midiConfigValue[MIDICONFIG_USB] == USBMIDI_IN_AND_OUT) {
-
-        usbMidiQueue(usbMidiOutBuff, (uint32_t)(usbMidiOutBuffWrt - usbMidiOutBuff));
-        // go back to begining of buffer
-        usbMidiOutBuffWrt = usbMidiOutBuff;
-    }
 }
 
 /*
@@ -867,9 +843,55 @@ uint8_t MidiDecoder::analyseSysexBuffer(uint8_t* sysexBuffer, uint16_t size) {
 }
 
 /**
+ * Queue an action for the main loop. Rejected while an NRPN response stream is
+ * running or when the queue is full. Safe to call from the audio ISR.
+ */
+bool MidiDecoder::enqueueAsyncAction(const AsyncAction& action) {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    bool enqueued = false;
+    if (!nrpnResponseActive_ && !asyncActions.isFull()) {
+        asyncActions.insert(action);
+        enqueued = true;
+    }
+    __set_PRIMASK(primask);
+    return enqueued;
+}
+
+/**
+ * Send a few NRPNs of the current response stream, then yield to the main loop.
+ * Paced by the DIN5 UART ring so it never overflows; no busy wait.
+ */
+void MidiDecoder::processNrpnResponseChunk() {
+    for (int i = 0; i < NRPN_RESPONSE_CHUNK; i++) {
+        if (usartBufferOut.getCount() > 51) {
+            return;
+        }
+        const struct MidiParamMessage* message = nrpnResponseTimbre_->getNextNrpn();
+        if (message == nullptr) {
+            nrpnResponseActive_ = false;
+            nrpnResponseTimbre_ = nullptr;
+            return;
+        }
+        if (!message->isNrpn) {
+            continue;
+        }
+        prepareNrpn(nrpnResponseChannel_, message->nrpn, message->nrpnValue);
+        sendMidiDin5Out();
+        // pump USB so the TX ring drains while the response streams
+        usbMidiPump();
+    }
+}
+
+/**
  * Here we process the actions that cannot be executed inside the main midi loop
  */
 void MidiDecoder::processAsyncActions() {
+    if (nrpnResponseActive_) {
+        processNrpnResponseChunk();
+        return;
+    }
+
     while (asyncActions.getCount() > 0) {
         AsyncAction asyncAction = asyncActions.remove();
         switch (asyncAction.action.actionType) {
@@ -881,25 +903,16 @@ void MidiDecoder::processAsyncActions() {
             }
             break;
         case SEND_NRPN_RESPONSE: {
-            Timbre* timbre = this->synth_->getTimbre(asyncAction.action.timbre);
-            uint8_t channel = asyncAction.action.param1;
+            nrpnResponseTimbre_ = this->synth_->getTimbre(asyncAction.action.timbre);
+            nrpnResponseChannel_ = asyncAction.action.param1;
             uint16_t address = (uint16_t)((asyncAction.action.param2 << 7) | asyncAction.action.param3);
             uint16_t value = (uint16_t)((asyncAction.action.param4 << 7) | asyncAction.action.param5);
 
-            timbre->startNrpnResponse(channel, address, value);
-            const struct MidiParamMessage* message;
-            while ((message = timbre->getNextNrpn()) != nullptr) {
-                if (!message->isNrpn) {
-                    continue;
-                }
-                sendNrpn(channel, message->nrpn, message->nrpnValue);
-                sendMidiDin5Out();
-                sendMidiUsbOutIfBufferFull();
-                while (usartBufferOut.getCount() > 0) {
-                }
-            }
-            sendMidiUsbOut();
-            break;
+            nrpnResponseTimbre_->startNrpnResponse(nrpnResponseChannel_, address, value);
+            nrpnResponseActive_ = true;
+            processNrpnResponseChunk();
+            // Yield: keep the main loop running between chunks.
+            return;
         }
         case SIMULATE_UI: {
             uint8_t lsb = asyncAction.action.param1;
@@ -908,6 +921,27 @@ void MidiDecoder::processAsyncActions() {
                 synthState_->buttonPressed(lsb);
             } else if (lsb >= BUTTON_ENCODER_1 && lsb <= BUTTON_ENCODER_6) {
                 synthState_->encoderTurned(lsb - BUTTON_ENCODER_1, ticks);
+            }
+            break;
+        }
+        case SEND_MIDI_NRPN: {
+            uint8_t channel = asyncAction.action.param1;
+            uint16_t param = (uint16_t)((asyncAction.action.param2 << 7) | asyncAction.action.param3);
+            uint16_t value = (uint16_t)((asyncAction.action.param4 << 7) | asyncAction.action.param5);
+            prepareNrpn(channel, param, value);
+            sendMidiDin5Out();
+            break;
+        }
+        case SEND_MIDI_CC: {
+            struct MidiEvent cc;
+            cc.eventType = MIDI_CONTROL_CHANGE;
+            cc.channel = asyncAction.action.param1;
+            cc.value[0] = asyncAction.action.param2;
+            cc.value[1] = asyncAction.action.param3;
+            if (lastSentCC_.value[1] != cc.value[1] || lastSentCC_.value[0] != cc.value[0] || lastSentCC_.channel != cc.channel) {
+                writeMidiCCOut(&cc);
+                sendMidiDin5Out();
+                lastSentCC_ = cc;
             }
             break;
         }

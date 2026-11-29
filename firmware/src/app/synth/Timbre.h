@@ -113,8 +113,8 @@ public:
 
     bool midiData(const struct MidiData& data);
 
-    uint8_t nrpnError() const {
-        return engineImpl_->nrpnError();
+    bool midiPatchParam(int timbre, int index, struct MidiParamMessage& out) const {
+        return engineImpl_->midiPatchParam(timbre, index, out);
     }
 
     void startNrpnResponse(uint8_t channel, uint16_t address, uint16_t value) {
@@ -127,10 +127,6 @@ public:
 
     bool midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const {
         return engineImpl_->midiParamFeedback(paramId, context, newValue, out);
-    }
-
-    bool midiMixerFeedback(int timbre, int valueType, float newValue, struct MidiParamMessage& out) const {
-        return engineImpl_->midiMixerFeedback(timbre, valueType, newValue, out);
     }
 
     void loadDx7Patch(const uint8_t* packedPatch);

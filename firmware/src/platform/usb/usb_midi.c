@@ -1,7 +1,7 @@
 #include "usb_midi.h"
 #include "tusb.h"
 
-#define MIDI_TX_RING 256U
+#define MIDI_TX_RING 128U
 
 static uint8_t midiTxRing[MIDI_TX_RING];
 static volatile uint16_t midiTxHead = 0;
@@ -10,13 +10,13 @@ static volatile uint16_t midiTxTail = 0;
 void preenfm3_usbDataReceive(uint8_t* buffer);
 
 void usbMidiQueue(const uint8_t* buf, uint32_t len) {
+    uint16_t used = (uint16_t)((midiTxHead + MIDI_TX_RING - midiTxTail) % MIDI_TX_RING);
+    if (len > (uint32_t)(MIDI_TX_RING - 1U - used)) {
+        return;
+    }
     for (uint32_t i = 0; i < len; i++) {
-        uint16_t next = (uint16_t)((midiTxHead + 1U) % MIDI_TX_RING);
-        if (next == midiTxTail) {
-            break;
-        }
         midiTxRing[midiTxHead] = buf[i];
-        midiTxHead = next;
+        midiTxHead = (uint16_t)((midiTxHead + 1U) % MIDI_TX_RING);
     }
 }
 
@@ -32,6 +32,11 @@ static void midiTxFlush(void) {
         }
         midiTxTail = (uint16_t)((midiTxTail + written) % MIDI_TX_RING);
     }
+}
+
+void usbMidiPump(void) {
+    tud_task();
+    usbMidiTask();
 }
 
 void usbMidiTask(void) {
