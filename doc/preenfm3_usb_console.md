@@ -310,7 +310,7 @@ is the console/UI write path:
 - therefore takes the same clamping/apply path as a MIDI CC.
 
 Because it requires a flat index, it rejects StepSeq parameters (`0xFFFF`).
-The long `param set` alias has the same limitation.
+The `param set`/`s` path has the same limitation.
 
 ## Parameter addressing and values
 
@@ -320,7 +320,7 @@ The long `param set` alias has the same limitation.
 - The [Pfm3Param](../firmware/src/app/engine/pfm3/Pfm3Param.h#L45) id is the
   internal block/element/field encoding and is not used on the wire by the
   compact commands.
-- The long `param set` alias still accepts the old names/hex ids.
+- There is no name/hex-id form on the wire; use the ordinal.
 
 ### Step indices
 
@@ -365,27 +365,26 @@ command responses; a host must dispatch them separately.
 
 ### Command reference
 
-| Command | Long alias | Meaning |
+| Command | Shortcut | Meaning |
 |---|---|---|
-| `h` | `help` | help |
-| `t` | `status` | firmware, mode, timbre, preset, USB audio |
-| `u` | `stats` | audio CPU, voices, TFT errors |
+| `help` | - | help |
+| `status` | - | firmware, mode, timbre, preset, USB audio |
+| `stats` | - | audio CPU, voices, TFT errors |
 | `ps` | `shot` | screenshot, raw RGB565 |
-| `pc` | `c` (legacy) | screenshot, compressed RLE |
-| `p <target> <bytes>` | - | push a user oscillator/envelope table |
-| `w <target>` | - | write one user oscillator/envelope table to SD |
-| `d <target>` | `dump <target>` | dump engine params, text blocks or user tables |
-| `s [timbre] <ord> <step>` | - | set one engine parameter |
-| `g [timbre] <ord>` | - | get one engine parameter |
+| `pc` | - | screenshot, compressed RLE |
+| `push <target> <bytes>` | - | push a user oscillator/envelope table |
+| `write <target>` | - | write one user oscillator/envelope table to SD |
+| `dump <target>` | - | dump engine params, text blocks or user tables |
+| `param set [timbre] <ord> <step>` | `s` | set one engine parameter |
+| `param get [timbre] <ord>` | `g` | get one engine parameter |
 
-`d`/`dump` always requires an explicit target. The targets are described in
-[Binary dump](#binary-dump). `s`/`g` keep the optional 1-based `[timbre]`;
-when omitted, the current timbre is used.
+`dump` always requires an explicit target. The targets are described in
+[Binary dump](#binary-dump). `param set`/`param get` keep the optional 1-based
+`[timbre]`; when omitted, the current timbre is used.
 
-`param set <name|id> <float>` remains as a long alias. It accepts `IM1`..`IM6`
-or a hex `Pfm3Param` id, takes a decimal float, and replies with
-`PARAM 0x<id> <value>` + `OK`. The compact `s` command is preferred. The long
-`param set` alias still targets the current timbre only.
+`param set` and `param get` are the canonical forms; `s` and `g` are shortcuts.
+The old `param set <name|id> <float>` form (names, hex ids and float values) is
+removed.
 
 `param dump` was removed: it returns `ERR param dump removed, use dump`.
 `param watch` and `param unwatch` also no longer exist:
@@ -596,10 +595,18 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 4
-h help  t status  u stats  ps shot raw  pc shot rle  w <target>
-p <target> <bytes>  d <target>  s [timbre] <ord> <step>  g [timbre] <ord>
-E <timbre> <ord> <step>  long: help status stats shot param set
+preenfm3 console 5
+- help
+- status
+- stats
+- dump <target>
+- param set [timbre] <ord> <step>  (shortcut: s)
+- param get [timbre] <ord>  (shortcut: g)
+- push <target> <bytes>
+- write <target>
+- ps / shot  raw screenshot
+- pc  compressed screenshot
+E <timbre> <ord> <step>  event stream
 OK
 ```
 
@@ -663,7 +670,7 @@ Dump timbre 2:
 
 Current coverage of the compact protocol:
 
-| Scope | `d` target | `E` events | `s` set | `g` get |
+| Scope | `dump` target | `E` events | `param set` | `param get` |
 |---|---|---|---|---|
 | PFM3 engine params, any PFM3 timbre | `1..6` (245/245) | yes | 213/245 | 245/245 |
 | Per-timbre arp user patterns | `A` section of `1..6` | no | no | no |
@@ -677,8 +684,8 @@ Current coverage of the compact protocol:
 
 Notes:
 
-- The 32 StepSeq parameters (ordinals 213..244) are included in `d` and `g`
-  but cannot be written by `s`;
+- The 32 StepSeq parameters (ordinals 213..244) are included in `dump` and
+  `param get` but cannot be written by `param set`;
   [setPfm3ValueFromExternal()](../firmware/src/app/engine/pfm3/Preenfm3EngineMidi.cpp#L86)
   requires a flat preset index, and StepSeq has `flatBase = 0xFFFF`.
 - Common/shared parameters use `context != 0` and are filtered out by
@@ -757,9 +764,9 @@ The page's dump state machine:
 - [rawCommand(cmd)](../scripts/preenfm3-console.html#L444) sends a line and
   waits for `OK`/`ERR` (3 s default).
 - [withLock()](../scripts/preenfm3-console.html#L466) serialises all commands.
-- `s` sets are coalesced per ordinal in `pendingSets`; only the latest value is
-  sent while a set is in flight. Each set names the loaded timbre, so
-  `s <timbre> <ord> <step>` is sent.
+- `param set`/`s` sets are coalesced per ordinal in `pendingSets`; only the
+  latest value is sent while a set is in flight. Each set names the loaded
+  timbre, so `param set <timbre> <ord> <step>` is sent.
 - [handleEvent()](../scripts/preenfm3-console.html#L557) updates `paramValues`
   for every ordinal of the loaded timbre and ignores events for other timbres;
   only the six IM sliders are displayed.
@@ -882,7 +889,7 @@ Files under ([firmware/src/app/](../firmware/src/app/),
 |---|---|
 | `firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp` | Engine block table, dense ordinal helpers (`pfm3EngineParamCount`, `pfm3ParamOrdinal`, `pfm3ParamFromOrdinal`), parameter descriptors. |
 | `firmware/src/app/engine/pfm3/Pfm3Param.h` | Ordinal API declarations and the `Pfm3Param`/`ParamDesc` types used by the console. |
-| `firmware/src/app/engine/pfm3/Preenfm3EngineMidi.cpp` | `setPfm3ValueFromExternal()`, the clamp/write/propagate path used by `s` and the long `param set` alias. Also the MIDI/NRPN path. |
+| `firmware/src/app/engine/pfm3/Preenfm3EngineMidi.cpp` | `setPfm3ValueFromExternal()`, the clamp/write/propagate path used by `param set`/`s`. Also the MIDI/NRPN path. |
 | `firmware/src/app/synth/SynthParamListener.h` | Listener interface implemented by `ConsoleParamListener`. |
 | `firmware/src/app/synth/SynthState.h` | Listener registration and `propagateNewEngineParamValue[FromExternal]()` loops. |
 | `preen_lib/include/TftDisplay.h` | `tftMemory`, `TFT_WIDTH`/`TFT_HEIGHT`, and `PFM_IS_DMA2D_READY()`. |

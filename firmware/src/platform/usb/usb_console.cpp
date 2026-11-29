@@ -355,55 +355,6 @@ bool resolvePfm3Timbre(uint32_t timbreValue, bool hasTimbre, int* out) {
     return true;
 }
 
-int hexDigit(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-bool paramIdFromName(const char* name, uint16_t* id) {
-    if ((name[0] == 'I' || name[0] == 'i') && (name[1] == 'M' || name[1] == 'm') && name[2] >= '1' && name[2] <= '6' && name[3] == 0) {
-        *id = (uint16_t)pfm3Param(Pfm3Block::Mod, (uint8_t)(name[2] - '1'), 0);
-        return true;
-    }
-    return false;
-}
-
-bool parseParamId(const char* s, uint16_t* id) {
-    if (paramIdFromName(s, id)) {
-        return true;
-    }
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        s += 2;
-    }
-    uint32_t value = 0;
-    int digits = 0;
-    while (*s != 0) {
-        int d = hexDigit(*s);
-        if (d < 0) {
-            return false;
-        }
-        value = (value << 4) | (uint32_t)d;
-        ++digits;
-        ++s;
-        if (digits > 4) {
-            return false;
-        }
-    }
-    if (digits == 0) {
-        return false;
-    }
-    *id = (uint16_t)value;
-    return true;
-}
-
 bool equalIgnoreCase(const char* a, const char* b) {
     while (*a != 0 && *b != 0) {
         char ca = *a;
@@ -421,44 +372,6 @@ bool equalIgnoreCase(const char* a, const char* b) {
         ++b;
     }
     return *a == 0 && *b == 0;
-}
-
-bool parseFloatArg(const char* s, float* out) {
-    bool neg = false;
-    bool any = false;
-    float value = 0.0f;
-    while (*s == ' ') {
-        ++s;
-    }
-    if (*s == '-') {
-        neg = true;
-        ++s;
-    } else if (*s == '+') {
-        ++s;
-    }
-    while (*s >= '0' && *s <= '9') {
-        value = value * 10.0f + (float)(*s - '0');
-        any = true;
-        ++s;
-    }
-    if (*s == '.') {
-        ++s;
-        float scale = 0.1f;
-        while (*s >= '0' && *s <= '9') {
-            value += (float)(*s - '0') * scale;
-            scale *= 0.1f;
-            any = true;
-            ++s;
-        }
-    }
-    while (*s == ' ') {
-        ++s;
-    }
-    if (!any || *s != 0) {
-        return false;
-    }
-    *out = neg ? -value : value;
-    return true;
 }
 
 uint16_t encodeStep(const ParamDesc& d, float value) {
@@ -553,10 +466,18 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 void cmdHelp() {
     writer.reset();
-    writer.str("preenfm3 console 4\n");
-    writer.str("h help  t status  u stats  ps shot raw  pc shot rle  w <target>\n");
-    writer.str("p <target> <bytes>  d <target>  s [timbre] <ord> <step>  g [timbre] <ord>\n");
-    writer.str("E <timbre> <ord> <step>  long: help status stats shot param set\n");
+    writer.str("preenfm3 console 5\n");
+    writer.str("- help\n");
+    writer.str("- status\n");
+    writer.str("- stats\n");
+    writer.str("- dump <target>\n");
+    writer.str("- param set [timbre] <ord> <step>  (shortcut: s)\n");
+    writer.str("- param get [timbre] <ord>  (shortcut: g)\n");
+    writer.str("- push <target> <bytes>\n");
+    writer.str("- write <target>\n");
+    writer.str("- ps / shot  raw screenshot\n");
+    writer.str("- pc  compressed screenshot\n");
+    writer.str("E <timbre> <ord> <step>  event stream\n");
     writer.str("OK\n");
     sendWriter();
 }
@@ -625,16 +546,6 @@ void cmdStats() {
     writer.u32((uint32_t)ili9341NumberOfErrors);
     writer.ch('\n');
     writer.str("OK\n");
-    sendWriter();
-}
-
-void sendParamInfo(uint16_t paramId, float value) {
-    writer.reset();
-    writer.str("PARAM 0x");
-    writer.hex16(paramId);
-    writer.ch(' ');
-    writer.f2(value);
-    writer.str("\nOK\n");
     sendWriter();
 }
 
@@ -828,11 +739,11 @@ void cmdShortSet(const char* arg) {
     uint32_t b;
     uint32_t c;
     if (!parseUintToken(p, &a) || *p == 0) {
-        sendStr("ERR usage: s [timbre] <ord> <step>\n");
+        sendStr("ERR usage: param set [timbre] <ord> <step>\n");
         return;
     }
     if (!parseUintToken(p, &b)) {
-        sendStr("ERR usage: s [timbre] <ord> <step>\n");
+        sendStr("ERR usage: param set [timbre] <ord> <step>\n");
         return;
     }
     uint32_t ord = 0;
@@ -844,7 +755,7 @@ void cmdShortSet(const char* arg) {
         step = b;
     } else {
         if (!parseUintToken(p, &c) || *p != 0) {
-            sendStr("ERR usage: s [timbre] <ord> <step>\n");
+            sendStr("ERR usage: param set [timbre] <ord> <step>\n");
             return;
         }
         hasTimbre = true;
@@ -890,7 +801,7 @@ void cmdShortGet(const char* arg) {
     uint32_t a;
     uint32_t b;
     if (!parseUintToken(p, &a)) {
-        sendStr("ERR usage: g [timbre] <ord>\n");
+        sendStr("ERR usage: param get [timbre] <ord>\n");
         return;
     }
     uint32_t ord = 0;
@@ -900,7 +811,7 @@ void cmdShortGet(const char* arg) {
         ord = a;
     } else {
         if (!parseUintToken(p, &b) || *p != 0) {
-            sendStr("ERR usage: g [timbre] <ord>\n");
+            sendStr("ERR usage: param get [timbre] <ord>\n");
             return;
         }
         hasTimbre = true;
@@ -951,20 +862,9 @@ void cmdParam(char* arg) {
             ++p;
         }
     }
-    char* name = p;
-    p = name;
-    while (*p != 0 && *p != ' ' && *p != '\t') {
-        ++p;
-    }
-    if (*p != 0) {
-        *p++ = 0;
-        while (*p == ' ' || *p == '\t') {
-            ++p;
-        }
-    }
-    char* val = p;
-    char* end = val + strlen(val);
-    while (end > val && (end[-1] == ' ' || end[-1] == '\t')) {
+    char* rest = p;
+    char* end = rest + strlen(rest);
+    while (end > rest && (end[-1] == ' ' || end[-1] == '\t')) {
         --end;
     }
     *end = 0;
@@ -977,70 +877,20 @@ void cmdParam(char* arg) {
         sendStr("ERR watch removed, use dump\n");
         return;
     }
-    if (!equalIgnoreCase(sub, "set")) {
-        writer.reset();
-        writer.str("ERR unknown param command: ");
-        writer.str(sub);
-        writer.ch('\n');
-        sendWriter();
+    if (equalIgnoreCase(sub, "set")) {
+        cmdShortSet(rest);
         return;
     }
-    if (*name == 0) {
-        sendStr("ERR usage: param set <name|id> <value>\n");
-        return;
-    }
-    uint16_t paramId;
-    if (!parseParamId(name, &paramId)) {
-        writer.reset();
-        writer.str("ERR unknown param: ");
-        writer.str(name);
-        writer.ch('\n');
-        sendWriter();
-        return;
-    }
-    float value;
-    if (*val == 0 || !parseFloatArg(val, &value)) {
-        sendStr("ERR usage: param set <name|id> <value>\n");
+    if (equalIgnoreCase(sub, "get")) {
+        cmdShortGet(rest);
         return;
     }
 
-    int timbre = synthState.getCurrentTimbre();
-    if (!isPfm3Timbre(timbre)) {
-        sendStr("ERR not pfm3\n");
-        return;
-    }
-    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(timbre);
-    if (engine == nullptr) {
-        sendStr("ERR not pfm3\n");
-        return;
-    }
-    if (pfm3ParamBlockOf((Pfm3Param)paramId) >= (uint8_t)Pfm3Block::Count || pfm3ParamOrdinal((Pfm3Param)paramId) == 0xFFFF) {
-        sendStr("ERR unknown param\n");
-        return;
-    }
-
-    const ParamDesc& desc = pfm3Desc((Pfm3Param)paramId);
-    if (value < desc.min) {
-        value = desc.min;
-    }
-    if (value > desc.max) {
-        value = desc.max;
-    }
-    if (desc.step > 0.0f) {
-        float steps = (value - desc.min) / desc.step;
-        value = desc.min + (float)((int32_t)(steps + 0.5f)) * desc.step;
-        if (value < desc.min) {
-            value = desc.min;
-        }
-        if (value > desc.max) {
-            value = desc.max;
-        }
-    }
-    if (!engine->setPfm3ValueFromExternal(paramId, value)) {
-        sendStr("ERR unknown param\n");
-        return;
-    }
-    sendParamInfo(paramId, pfm3GetParam(engine->pfm3Params(), (Pfm3Param)paramId));
+    writer.reset();
+    writer.str("ERR unknown param command: ");
+    writer.str(sub);
+    writer.ch('\n');
+    sendWriter();
 }
 
 void startShot(uint32_t now, bool rle) {
@@ -1182,29 +1032,7 @@ void executeLine() {
         }
     }
 
-    if (strcmp(cmd, "h") == 0) {
-        if (*arg != 0) {
-            errArg("h");
-        } else {
-            cmdHelp();
-        }
-    } else if (strcmp(cmd, "t") == 0) {
-        if (*arg != 0) {
-            errArg("t");
-        } else {
-            cmdStatus();
-        }
-    } else if (strcmp(cmd, "u") == 0) {
-        if (*arg != 0) {
-            errArg("u");
-        } else {
-            cmdStats();
-        }
-    } else if (strcmp(cmd, "p") == 0) {
-        cmdPush(arg);
-    } else if (strcmp(cmd, "w") == 0) {
-        cmdWrite(arg);
-    } else if (strcmp(cmd, "ps") == 0) {
+    if (strcmp(cmd, "ps") == 0) {
         if (*arg != 0) {
             errArg("ps");
         } else {
@@ -1216,14 +1044,18 @@ void executeLine() {
         } else {
             startShot(HAL_GetTick(), true);
         }
-    } else if (strcmp(cmd, "c") == 0) {
+    } else if (strcmp(cmd, "shot") == 0) {
         if (*arg != 0) {
-            errArg("c");
+            errArg("shot");
         } else {
-            startShot(HAL_GetTick(), true);
+            startShot(HAL_GetTick(), false);
         }
-    } else if (strcmp(cmd, "d") == 0 || strcmp(cmd, "dump") == 0) {
+    } else if (strcmp(cmd, "dump") == 0) {
         cmdDump(arg);
+    } else if (strcmp(cmd, "push") == 0) {
+        cmdPush(arg);
+    } else if (strcmp(cmd, "write") == 0) {
+        cmdWrite(arg);
     } else if (strcmp(cmd, "s") == 0) {
         cmdShortSet(arg);
     } else if (strcmp(cmd, "g") == 0) {
@@ -1246,15 +1078,9 @@ void executeLine() {
         } else {
             cmdStats();
         }
-    } else if (strcmp(cmd, "shot") == 0) {
-        if (*arg != 0) {
-            errArg("shot");
-        } else {
-            startShot(HAL_GetTick(), false);
-        }
     } else if (strcmp(cmd, "param") == 0) {
         if (*arg == 0) {
-            sendStr("ERR usage: param set <name|id> <value> | dump\n");
+            sendStr("ERR usage: param set|get ...\n");
         } else {
             cmdParam(arg);
         }
