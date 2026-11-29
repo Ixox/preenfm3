@@ -486,9 +486,9 @@ per block.
 ### 5. DX7 — fixed-point kernel
 
 **Priority: low/medium, only if DX7 is the hot engine.**
-`FmOpKernel::compute()` / `compute_fb()` (`third_party/msfa/fm_op_kernel.cc`)
+`FmOpKernel::compute()` / `compute_fb()` (`firmware/src/app/engine/msfa/msfa/fm_op_kernel.cc`)
 do `((int64_t)y * gain) >> 24` per sample, and `Sin::lookup()`
-(`third_party/msfa/sin.h`) does another 64-bit multiply for delta
+(`firmware/src/app/engine/msfa/msfa/sin.h`) does another 64-bit multiply for delta
 interpolation. On Cortex-M7 `SMULL` is cheap, so this is unlikely to dominate,
 but if profiling shows the DX7 kernel at the top, consider a 32-bit path
 (`__SMMUL`/`__SMULWB`) or a non-delta sine LUT. `SIN_DELTA` doubles the LUT

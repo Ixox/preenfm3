@@ -260,7 +260,6 @@ third_party/
   mutable/
     midipal/
     arpeggiator/
-  hexter/
 
 lib/                      # shared preenfm3lib, used by firmware + bootloader
   CMakeLists.txt

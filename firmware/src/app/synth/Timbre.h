@@ -39,6 +39,7 @@ class Timbre {
     friend class Preenfm3Engine;
     friend class ByosEngine;
     friend class Drum909Engine;
+    friend class Tb303Engine;
 
 public:
     Timbre();

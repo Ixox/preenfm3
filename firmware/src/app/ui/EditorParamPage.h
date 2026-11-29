@@ -44,6 +44,10 @@ public:
     void displayParamValue(int encoder, TFT_COLOR color) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void slowTick() override;
+    // PFM3 and the shared Arp/Fx page draw their own value-changed flash.
+    bool usesGenericValueFlash() const override {
+        return false;
+    }
     void encoderTurned(int encoder, int ticks) override;
     void buttonPressed(int button) override;
     void buttonLongPressed(int instrument, int button) override;

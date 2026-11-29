@@ -55,6 +55,10 @@ public:
     void buttonLongPressed(int instrument, int button) override;
     void refreshOscilloBG() override;
     void slowTick() override;
+    // DX7 draws its own value-changed flash (plus the feedback highlight).
+    bool usesGenericValueFlash() const override {
+        return false;
+    }
 
 private:
     void refreshOscillatorOperatorEnvelope();

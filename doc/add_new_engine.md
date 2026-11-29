@@ -152,12 +152,18 @@ generates:
 - the factory descriptor table and `count/at/get/isEnabled/indexOf/init/initDsp`;
 - preset magic lookup (`PersistenceMagic.h` declares it, the factory implements
   it);
-- the `Timbre`/`Voice` `friend class` declarations;
 - the `ScreenEditor` editor registration loop;
 - the `ScreenMixer` engine names and selector index↔type mapping.
 
 So a new engine needs no edits to `Common.h`, `PersistenceMagic.h`,
-`SynthEngineFactory`, `ScreenMixer`, `ScreenEditor`, `Timbre.h` or `Voice.h`.
+`SynthEngineFactory`, `ScreenMixer` or `ScreenEditor`.
+
+One manual edit remains: the `friend class <ClassName>;` lines in
+[`Timbre.h`](../firmware/src/app/synth/Timbre.h) and
+[`Voice.h`](../firmware/src/app/synth/Voice.h). They are **not** generated — add
+the engine class to both lists when it touches `Timbre`/`Voice` internals
+(voice allocation, `playing_`/`released_`, `note_`, ...), which the carrier
+engines (BYOS, 909, TB303) do.
 
 ## Sound engine
 

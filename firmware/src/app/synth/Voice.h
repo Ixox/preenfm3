@@ -28,6 +28,7 @@ class Voice {
     friend class Dx7SynthEngine;
     friend class ByosEngine;
     friend class Drum909Engine;
+    friend class Tb303Engine;
 
 public:
     Voice();

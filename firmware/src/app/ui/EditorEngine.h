@@ -104,6 +104,11 @@ public:
     virtual const EditorTheme& getTheme() const {
         return theme_;
     }
+    // Whether ScreenEditor draws the transient "value changed" flash. Editors
+    // that implement their own flash (PFM3/Arp-Fx, DX7) override this to false.
+    virtual bool usesGenericValueFlash() const {
+        return true;
+    }
     // State of a page button. Engine-page ids are stored per editor so that
     // switching engines cannot reuse a stale, out-of-range state index.
     uint8_t getButtonState(uint8_t buttonId) const;

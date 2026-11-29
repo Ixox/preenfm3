@@ -38,6 +38,11 @@ ScreenEditor::ScreenEditor() {
     for (int k = 0; k < NUMBER_OF_TIMBRES; k++) {
         presetModifed_[k] = false;
     }
+    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+        valueChangedCounter_[e] = 0;
+        changedParamId_[e] = 0;
+        changedContext_[e] = 0;
+    }
 }
 
 void ScreenEditor::init(SynthState* synthState, FirmwareTftDisplay* tft) {
@@ -150,6 +155,9 @@ void ScreenEditor::drawMeter() {
 
 void ScreenEditor::newTimbre(int timbre) {
     currentTimbre_ = timbre;
+    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+        valueChangedCounter_[e] = 0;
+    }
     EditorEngine* editor = editorForEngine();
     if (editor != nullptr) {
         const EditorTheme& theme = editor->getTheme();
@@ -304,6 +312,28 @@ void ScreenEditor::slowTick() {
     if (engineEditor != nullptr && engineEditor != editor) {
         engineEditor->slowTick();
     }
+
+    // Revert the generic value-changed flash (TB303, 909, BYOS).
+    if (editor != nullptr && editor->usesGenericValueFlash()) {
+        for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+            if (valueChangedCounter_[e] == 0) {
+                continue;
+            }
+            valueChangedCounter_[e]--;
+            if (valueChangedCounter_[e] != 0) {
+                continue;
+            }
+            if (synthState_->fullState_.mainPage == -1) {
+                continue;
+            }
+            // Only repaint if the slot still holds the same parameter (guards
+            // against a page change between the change and the revert).
+            const EditorSlot slot = editor->slotForEncoder(e);
+            if (slot.kind == EditorSlotKind::Param && slot.id == changedParamId_[e] && slot.context == changedContext_[e]) {
+                editor->displayParamValue(e, COLOR_WHITE);
+            }
+        }
+    }
 }
 
 bool ScreenEditor::getMeterGeometry(int timbre, Rect& rect) {
@@ -398,8 +428,24 @@ void ScreenEditor::encoderTurned(int encoder, int ticks) {
 
 void ScreenEditor::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
     EditorEngine* editor = activeEditor();
-    if (editor != nullptr) {
-        editor->newEngineParamValue(refreshStatus, timbre, paramId, context, oldValue, newValue);
+    if (editor == nullptr) {
+        return;
+    }
+    editor->newEngineParamValue(refreshStatus, timbre, paramId, context, oldValue, newValue);
+
+    // Generic transient "value changed" flash for editors that do not draw
+    // their own (TB303, 909, BYOS). PFM3/Arp-Fx and DX7 return false here.
+    if (!editor->usesGenericValueFlash() || synthState_->fullState_.mainPage == -1) {
+        return;
+    }
+    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+        const EditorSlot slot = editor->slotForEncoder(e);
+        if (slot.kind == EditorSlotKind::Param && slot.id == (uint16_t)paramId && slot.context == (uint8_t)context) {
+            valueChangedCounter_[e] = 4;
+            changedParamId_[e] = (uint16_t)paramId;
+            changedContext_[e] = (uint8_t)context;
+            editor->displayParamValue(e, COLOR_YELLOW);
+        }
     }
 }
 
