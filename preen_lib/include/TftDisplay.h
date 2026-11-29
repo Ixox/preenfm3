@@ -20,6 +20,7 @@
 
 #include "RingBuffer.h"
 #include "TftAlgo.h"
+#include "fonts.h"
 #include "stm32h7xx_hal.h"
 
 #define TFTACTION_BUFFER_SIZE    128
@@ -114,12 +115,6 @@ enum TFT_COLOR {
 
     NUMBER_OF_TFT_COLORS
 };
-
-#define TFT_BIG_CHAR_WIDTH  11
-#define TFT_BIG_CHAR_HEIGHT 20
-
-#define TFT_SMALL_CHAR_WIDTH  7
-#define TFT_SMALL_CHAR_HEIGHT 10
 
 enum TFTActionType { clear, charAt };
 

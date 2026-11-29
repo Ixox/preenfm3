@@ -5,15 +5,17 @@
 #include <stdint.h>
 
 typedef struct {
-    const uint8_t width;
+    uint8_t width;
     uint8_t height;
-    const uint16_t *data;
+    uint8_t stepX;
+    uint8_t stepY;
+    uint8_t numberOfChars;
+    const void* data;
 } FontDef;
-
 
 extern const uint8_t segmentFont[];
 extern FontDef Font_11x18;
 extern FontDef Font_7x10;
-
+extern FontDef Font_digit;
 
 #endif // __FONTS_H__

@@ -206,10 +206,10 @@ void TftAlgo::drawLine(uint8_t mode, int16_t x0, int16_t y0, int16_t x1, int16_t
 }
 
 void TftAlgo::drawSegmentGlyph(uint16_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint16_t color) {
-    const uint8_t* digit = &segmentFont[glyph * 9];
-    for (int row = 0; row < 9; row++) {
+    const uint8_t* digit = static_cast<const uint8_t*>(Font_digit.data) + glyph * Font_digit.height;
+    for (int row = 0; row < Font_digit.height; row++) {
         uint8_t line = digit[row];
-        for (int col = 0; col < 5; col++) {
+        for (int col = 0; col < Font_digit.width; col++) {
             if (((line >> (7 - col)) & 1) != 0) {
                 int px = x + segmentColumnX[col];
                 int py = y + segmentRowY[row];

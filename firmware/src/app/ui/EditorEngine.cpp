@@ -27,7 +27,7 @@
 void EditorEngine::displayEditorTitle() {
     const char* title = getEngineName();
     int length = (int)strlen(title);
-    tft_->setCursorInPixel(120 - (length * TFT_BIG_CHAR_WIDTH) / 2, 60);
+    tft_->setCursorInPixel(120 - (length * Font_11x18.stepX) / 2, 60);
     tft_->print(title, COLOR_CYAN_LIGHT, getTheme().backgroundColor);
 }
 

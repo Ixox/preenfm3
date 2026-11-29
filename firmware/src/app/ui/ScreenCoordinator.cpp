@@ -229,7 +229,7 @@ void ScreenCoordinator::menuBack(const MenuItem* oldMenuItem, FullState* fullSta
 // VisualInfo
 
 void ScreenCoordinator::midiClock(bool show) {
-    int x = 240 - 4 * TFT_SMALL_CHAR_WIDTH;
+    int x = 240 - 4 * Font_7x10.stepX;
     int y = 1;
     tft_->setCursorInPixel(x, y);
     switch (this->synthState_->fullState_.synthMode) {
@@ -261,8 +261,8 @@ void ScreenCoordinator::midiClock(bool show) {
 }
 
 void ScreenCoordinator::noteOn(int timbre, bool show) {
-    int x = 240 - (3 - (timbre % 3)) * TFT_SMALL_CHAR_WIDTH;
-    int y = 1 + (timbre / 3) * TFT_SMALL_CHAR_HEIGHT;
+    int x = 240 - (3 - (timbre % 3)) * Font_7x10.stepX;
+    int y = 1 + (timbre / 3) * Font_7x10.stepY;
     tft_->setCursorInPixel(x, y);
     switch (this->synthState_->fullState_.synthMode) {
     case SYNTH_MODE_MIXER:

@@ -22,13 +22,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-// 95 char + 16 step seqs + 1 note + 4 for sequencers
-#define NUMBER_OF_CHARS (95 + 16 + 1 + 4)
-
 #define likely(x)   __builtin_expect((x), 1)
 #define unlikely(x) __builtin_expect((x), 0)
 
-#define TFT_FOREGROUND_BIG_CHARS   (NUMBER_OF_CHARS * 11 * 18)
+// Static buffer must fit Font_11x18.numberOfChars (116).
+#define TFT_FOREGROUND_BIG_CHARS (116 * 11 * 18)
+// Static buffer must fit Font_7x10.numberOfChars (96).
 #define TFT_FOREGROUND_SMALL_CHARS (96 * 7 * 10)
 #define TFT_FOREGROUND_OSCILLO     (160 * 101)
 #define TFT_FOREGROUND_ALGO        (80 * 100)
@@ -162,11 +161,12 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     int tftTmpIndex = 0;
 
     fgBigChars_ = &tftForeground[tftTmpIndex];
+    const uint16_t* bigData = static_cast<const uint16_t*>(Font_11x18.data);
 
-    for (int ch = 0; ch < NUMBER_OF_CHARS; ch++) {
+    for (int ch = 0; ch < Font_11x18.numberOfChars; ch++) {
         int index = ch * Font_11x18.height;
         for (int i = 0; i < Font_11x18.height; i++) {
-            uint32_t b = Font_11x18.data[index + i];
+            uint32_t b = bigData[index + i];
             for (int j = 0; j < Font_11x18.width; j++) {
                 if ((b << j) & 0x8000) {
                     tftForeground[tftTmpIndex++] = 0xff;
@@ -182,11 +182,12 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     tftTmpIndex *= 4;
 
     fgSmallChars_ = &tftForeground[tftTmpIndex];
+    const uint16_t* smallData = static_cast<const uint16_t*>(Font_7x10.data);
 
-    for (int ch = 0; ch < 96; ch++) {
+    for (int ch = 0; ch < Font_7x10.numberOfChars; ch++) {
         int index = ch * Font_7x10.height;
         for (int i = 0; i < Font_7x10.height; i++) {
-            uint32_t b = Font_7x10.data[index + i];
+            uint32_t b = smallData[index + i];
             for (int j = 0; j < Font_7x10.width; j++) {
                 if ((b << (j + 1)) & 0x8000) {
                     tftForeground[tftTmpIndex++] = 0xff;
@@ -851,13 +852,13 @@ void TftDisplay::pushToTftError() {
 }
 
 void TftDisplay::setCursor(uint8_t x, uint16_t y) {
-    cursorX_ = x * TFT_BIG_CHAR_WIDTH;
-    cursorY_ = y * TFT_BIG_CHAR_HEIGHT;
+    cursorX_ = x * Font_11x18.stepX;
+    cursorY_ = y * Font_11x18.stepY;
 }
 
 void TftDisplay::setCursorSmallChar(uint8_t x, uint16_t y) {
-    cursorX_ = x * TFT_SMALL_CHAR_WIDTH;
-    cursorY_ = y * TFT_SMALL_CHAR_HEIGHT;
+    cursorX_ = x * Font_7x10.stepX;
+    cursorY_ = y * Font_7x10.stepY;
 }
 
 void TftDisplay::setCursorInPixel(uint8_t x, uint16_t y) {
@@ -989,7 +990,7 @@ void TftDisplay::print(const char* str, TFT_COLOR color, TFT_COLOR bgColor) {
 }
 
 void TftDisplay::printSpaceTillEndOfLine() {
-    while (this->cursorX_ <= 240 - TFT_BIG_CHAR_WIDTH) {
+    while (this->cursorX_ <= 240 - Font_11x18.stepX) {
         print(' ');
     }
 }
@@ -1055,7 +1056,7 @@ void TftDisplay::print(char c, TFT_COLOR color, TFT_COLOR bgColor) {
     newAction.param4 = color;
     newAction.param5 = bgColor;
     tftActions_.insert(newAction);
-    cursorX_ += TFT_BIG_CHAR_WIDTH;
+    cursorX_ += Font_11x18.stepX;
 }
 
 void TftDisplay::print(char c) {
@@ -1063,7 +1064,7 @@ void TftDisplay::print(char c) {
     newAction.actionType = TFT_DISPLAY_ONE_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c <= 32 + NUMBER_OF_CHARS)) {
+    if ((c >= 32) && (c <= 32 + Font_11x18.numberOfChars)) {
         newAction.param3 = c - 32;
     } else {
         newAction.param3 = 3;
@@ -1071,7 +1072,7 @@ void TftDisplay::print(char c) {
     newAction.param4 = charColor_;
     newAction.param5 = charBackgroundColor_;
     tftActions_.insert(newAction);
-    cursorX_ += TFT_BIG_CHAR_WIDTH;
+    cursorX_ += Font_11x18.stepX;
 }
 
 void TftDisplay::printSmallChar(char c) {
@@ -1079,7 +1080,7 @@ void TftDisplay::printSmallChar(char c) {
     newAction.actionType = TFT_DISPLAY_ONE_SMALL_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c < 32 + 97)) {
+    if ((c >= 32) && (c < 32 + Font_7x10.numberOfChars)) {
         newAction.param3 = c - 32;
     } else {
         newAction.param3 = 3;
@@ -1087,7 +1088,7 @@ void TftDisplay::printSmallChar(char c) {
     newAction.param4 = charColor_;
     newAction.param5 = charBackgroundColor_;
     tftActions_.insert(newAction);
-    cursorX_ += TFT_SMALL_CHAR_WIDTH;
+    cursorX_ += Font_7x10.stepX;
 }
 
 void TftDisplay::oscilloRrefresh() {
@@ -1435,7 +1436,7 @@ void TftDisplay::drawButton(const char* label, uint16_t y, uint8_t dyLine2, uint
     while (label[++len] != 0)
         ;
 
-    x = x - len * TFT_BIG_CHAR_WIDTH / 2;
+    x = x - len * Font_11x18.stepX / 2;
     y = y + 1;
 
     if (numberOfStates > 0) {
@@ -1461,7 +1462,7 @@ void TftDisplay::drawSimpleButton(const char* label, uint16_t y, uint8_t dyLine2
     while (label[++len] != 0)
         ;
 
-    x = x - len * TFT_BIG_CHAR_WIDTH / 2;
+    x = x - len * Font_11x18.stepX / 2;
     y = y + 1;
 
     setCharColor(color);
@@ -1530,7 +1531,7 @@ void TftDisplay::drawSimpleBorderButton(const char* label, uint16_t y, uint8_t d
     while (label[++len] != 0)
         ;
 
-    x = x - len * TFT_BIG_CHAR_WIDTH / 2;
+    x = x - len * Font_11x18.stepX / 2;
     y = y + 1;
 
     setCharColor(color);

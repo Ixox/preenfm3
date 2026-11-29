@@ -107,7 +107,9 @@ target_sources(ili9341 INTERFACE
 # ---------------------------------------------------------------------------
 
 add_library(fonts STATIC
-    ${TP}/fonts/fonts.c
+    ${TP}/fonts/font_large.c
+    ${TP}/fonts/font_small.c
+    ${TP}/fonts/font_digit.c
 )
 target_include_directories(fonts PUBLIC
     ${TP}/fonts

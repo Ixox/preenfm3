@@ -336,8 +336,8 @@ void EditorByos::drawAlgorithm() {
         int length = -1;
         while (lines[i][++length] != 0) {
         }
-        const int x = 168 + (72 - length * TFT_BIG_CHAR_WIDTH) / 2;
-        tft_->setCursorInPixel(x, 180 + i * TFT_BIG_CHAR_HEIGHT);
+        const int x = 168 + (72 - length * Font_11x18.stepX) / 2;
+        tft_->setCursorInPixel(x, 180 + i * Font_11x18.stepY);
         tft_->print(lines[i]);
     }
 }
@@ -345,7 +345,7 @@ void EditorByos::drawAlgorithm() {
 void EditorByos::displayEditorTitle() {
     static const char* title = "B.Y.O.S.";
     static const int length = 8;
-    tft_->setCursorInPixel(120 - (length * TFT_BIG_CHAR_WIDTH) / 2, 60);
+    tft_->setCursorInPixel(120 - (length * Font_11x18.stepX) / 2, 60);
     tft_->print(title, COLOR_YELLOW, getTheme().backgroundColor);
 }
 

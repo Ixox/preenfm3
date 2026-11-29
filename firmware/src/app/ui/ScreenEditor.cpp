@@ -230,12 +230,12 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             const EditorTheme& engineTheme = engineEditor->getTheme();
             const TFT_COLOR background = engineTheme.backgroundColor;
             const TFT_COLOR labelBackground = engineTheme.pageLabelBackground;
-            const int pageLabelY = LINE_ROW_NAME * TFT_BIG_CHAR_HEIGHT - 8;
+            const int pageLabelY = LINE_ROW_NAME * Font_11x18.stepY - 8;
             const TFT_COLOR labelColor = labelBackground != COLOR_NONE ? labelBackground : background;
             tft_->pauseRefresh();
             tft_->fillArea(0, 40, 240, 120, background);
             tft_->fillArea(0, 270, 240, 30, background);
-            tft_->fillArea(0, pageLabelY - 1, 240, TFT_BIG_CHAR_HEIGHT, labelColor);
+            tft_->fillArea(0, pageLabelY - 1, 240, Font_11x18.stepY, labelColor);
             tft_->setCursorInPixel(0, pageLabelY);
             tft_->setCharBackgroundColor(labelColor);
             tft_->setCharColor(theme.pageLabelColor);

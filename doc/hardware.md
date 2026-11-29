@@ -276,7 +276,7 @@ The foreground buffer is subdivided during `TftDisplay::init()` (`lib/Src/TftDis
 
 | Buffer | Size | Purpose |
 |--------|------|---------|
-| `fgBigChars` | 22,968 B | 116 glyphs × 18 rows × 11 columns, A8 (`NUMBER_OF_CHARS = 95 + 16 + 1 + 4`, `TftDisplay.cpp:27`) |
+| `fgBigChars` | 22,968 B | 116 glyphs × 18 rows × 11 columns, A8 (`Font_11x18.numberOfChars = 116`, `font_large.c`) |
 | `fgSmallChars` | 6,720 B | 96 glyphs × 10 rows × 7 columns, A8 |
 | `fgSegmentDigit` | 2,160 B | 12 segment digits × 9 rows × 20 bytes |
 | `fgOscillo` | 16,160 B | Oscilloscope foreground, 160 × 101 A8 |

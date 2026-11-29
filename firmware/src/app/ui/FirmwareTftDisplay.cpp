@@ -624,7 +624,7 @@ void FirmwareTftDisplay::oscilloBgDrawEnvelope() {
         uint8_t digits[] = {(uint8_t)(((int)div) / 10), (uint8_t)(((int)div) % 10)};
         for (int d = 0; d < 2; d++) {
             if ((d == 1) || (digits[d] != 0)) {
-                int x = 136 + d * 11;
+                int x = 136 + d * Font_digit.stepX;
                 int y = 2;
                 TftAlgo::drawSegmentGlyph(bgOscillo_, OSCILLO_WIDTH, 97, x, y, digits[d], color);
             }

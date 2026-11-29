@@ -250,7 +250,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
 
         tft_->setCharColor(COLOR_YELLOW);
         tft_->setCharBackgroundColor(COLOR_BLACK);
-        tft_->setCursorInPixel(X_START_STEP - 2 * TFT_BIG_CHAR_WIDTH, Y_START_SEQ + 10);
+        tft_->setCursorInPixel(X_START_STEP - 2 * Font_11x18.stepX, Y_START_SEQ + 10);
         tft_->print(instrument + 1);
 
         tft_->setCursorInPixel(X_START_STEP, Y_START_SEQ + 10);
@@ -260,7 +260,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         stepCurrentInstrument_ = instrument;
         tft_->setCharColor(COLOR_CYAN_LIGHT);
         int seqNumber = sequencer_->getInstrumentStepSeq(instrument) + 1;
-        tft_->setCursorInPixel(200 + (seqNumber < 10 ? TFT_BIG_CHAR_WIDTH : 0), Y_START_SEQ + 10);
+        tft_->setCursorInPixel(200 + (seqNumber < 10 ? Font_11x18.stepX : 0), Y_START_SEQ + 10);
         tft_->print(seqNumber);
 
         stepRedrawSequenceIndex_ = 0;
