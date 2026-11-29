@@ -330,14 +330,16 @@ class FontEditor:
         self.update_title()
 
         rows = (len(doc.glyphs) + spec["sel_cols"] - 1) // spec["sel_cols"]
+        selector_row = tk.Frame(root, bg=COL_BG)
+        selector_row.pack(padx=8, pady=(8, 4))
         self.sel_canvas = tk.Canvas(
-            root,
+            selector_row,
             width=spec["sel_cols"] * spec["sel_cell_w"],
             height=rows * spec["sel_cell_h"],
             bg=COL_BG,
             highlightthickness=0,
         )
-        self.sel_canvas.pack(padx=8, pady=(8, 4))
+        self.sel_canvas.pack(side="left")
         self.sel_canvas.bind("<Button-1>", self.on_select)
 
         self.info = tk.Label(
@@ -350,17 +352,34 @@ class FontEditor:
         )
         self.info.pack(fill="x", padx=14)
 
+        zoom_row = tk.Frame(root, bg=COL_BG)
+        zoom_row.pack(pady=6)
         self.zoom_canvas = tk.Canvas(
-            root,
+            zoom_row,
             width=spec["cell_w"] * self.zoom,
             height=spec["cell_h"] * self.zoom,
             bg=COL_BG,
             highlightthickness=0,
         )
-        self.zoom_canvas.pack(pady=6)
+        self.zoom_canvas.pack(side="left")
         self.zoom_canvas.bind("<ButtonPress-1>", self.on_paint_start)
         self.zoom_canvas.bind("<B1-Motion>", self.on_paint)
         self.zoom_canvas.bind("<ButtonRelease-1>", self.on_paint_end)
+
+        arrows = tk.Frame(zoom_row, bg=COL_BG)
+        arrows.pack(side="left", padx=(8, 0))
+        for text, dx, dy, row, col in (
+            ("\u2191", 0, -1, 0, 1),
+            ("\u2190", -1, 0, 1, 0),
+            ("\u2193", 0, 1, 1, 1),
+            ("\u2192", 1, 0, 1, 2),
+        ):
+            tk.Button(
+                arrows,
+                text=text,
+                width=3,
+                command=lambda dx=dx, dy=dy: self.shift_glyph(dx, dy),
+            ).grid(row=row, column=col, padx=1, pady=1)
 
         bottom = tk.Frame(root, bg=COL_BG)
         bottom.pack(fill="x", padx=14, pady=(4, 10))
@@ -520,6 +539,20 @@ class FontEditor:
             self.selected = index
             self.redraw_all()
             self.refresh_info()
+
+    def shift_glyph(self, dx, dy):
+        glyph = self.selected_glyph
+        w = self.spec["cell_w"]
+        h = self.spec["cell_h"]
+        new_rows = [[False] * w for _ in range(h)]
+        for y in range(h):
+            for x in range(w):
+                nx = x + dx
+                ny = y + dy
+                if 0 <= nx < w and 0 <= ny < h:
+                    new_rows[ny][nx] = glyph.rows[y][x]
+        glyph.rows = new_rows
+        self.refresh_after_edit()
 
     def move_selection(self, delta):
         index = self.selected + delta

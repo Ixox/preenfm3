@@ -30,6 +30,7 @@ extern char* oscShapeNames[];
 extern struct WaveTable waveTables[];
 
 #include "UserWaveform.h"
+#include "stm32h7xx_hal.h"
 
 UserWaveform::UserWaveform() {
     for (int k = 0; k < 6; k++) {
@@ -38,6 +39,56 @@ UserWaveform::UserWaveform() {
 }
 
 UserWaveform::~UserWaveform() {
+}
+
+void UserWaveform::setUserWaveformSample(int index, int position, float value) {
+    if (index < 0 || index >= 6 || position < 0 || position >= 1024) {
+        return;
+    }
+    if (value != value) {
+        value = 0.0f;
+    }
+    if (value < -1.0f) {
+        value = -1.0f;
+    }
+    if (value > 1.0f) {
+        value = 1.0f;
+    }
+    userWaveform[index][position] = value;
+}
+
+void UserWaveform::finalizeUserWaveform(int index, const char name[4], int sampleCount) {
+    if (index < 0 || index >= 6) {
+        return;
+    }
+    if (sampleCount < 1) {
+        sampleCount = 1;
+    }
+    if (sampleCount > 1024) {
+        sampleCount = 1024;
+    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    for (int i = 0; i < 4; ++i) {
+        char c = (name != nullptr) ? name[i] : ' ';
+        userWaveFormNames_[index][i] = (c == 0) ? ' ' : c;
+    }
+    userWaveFormNames_[index][4] = 0;
+    oscShapeNames[8 + index] = userWaveFormNames_[index];
+    waveTables[index + 8].max = sampleCount - 1;
+    waveTables[index + 8].precomputedValue = (float)sampleCount * waveTables[index + 8].useFreq * PREENFM_FREQUENCY_INVERSED;
+    __set_PRIMASK(primask);
+}
+
+bool UserWaveform::saveUserWaveform(int index) {
+    if (index < 0 || index >= 6) {
+        return false;
+    }
+    numberOfSample_ = waveTables[index + 8].max + 1;
+    char fileName[30];
+    fsu_->copy_string(fileName, USERWAVEFORM_FILENAME_BIN);
+    fileName[20] = (char)('1' + index);
+    return saveUserWaveformToBin(index, fileName);
 }
 
 const char* UserWaveform::getFolderName() {
@@ -56,7 +107,7 @@ void UserWaveform::loadUserWaveforms() {
         int sizeBin = checkSize(fileName);
 
         if (sizeBin != -1) {
-            loadUserWaveformFromBin(f, fileName);
+            loadUserWaveformFromBin(f, fileName, sizeBin);
         } else {
             fsu_->copy_string(fileName, USERWAVEFORM_FILENAME_TXT);
             fileName[20] = (char)('1' + f);
@@ -91,7 +142,7 @@ void UserWaveform::loadUserWaveforms() {
                     fileName[20] = (char)('1' + f);
                     saveUserWaveformToBin(f, fileName);
                     // Reload from Bin
-                    loadUserWaveformFromBin(f, fileName);
+                    loadUserWaveformFromBin(f, fileName, 8 + numberOfSample_ * 4);
                 }
             }
         }
@@ -165,41 +216,81 @@ int UserWaveform::numberOfSampleError(int f) {
     return -1;
 }
 
-void UserWaveform::loadUserWaveformFromBin(int f, const char* fileName) {
+void UserWaveform::loadUserWaveformFromBin(int f, const char* fileName, int fileSize) {
     load(fileName, 0, userWaveFormNames_[f], 4);
     oscShapeNames[8 + f] = userWaveFormNames_[f];
 
     load(fileName, 4, &numberOfSample_, 4);
-    waveTables[f + 8].max = (numberOfSample_ - 1);
-    waveTables[f + 8].precomputedValue = (waveTables[f + 8].max + 1) * waveTables[f + 8].useFreq * PREENFM_FREQUENCY_INVERSED;
 
-    int sampleSize = numberOfSample_ * 4;
-    if (sampleSize <= 512) {
-        load(fileName, 8, userWaveform[f], sampleSize);
-    } else {
-        int loadIndex = 0;
-        char* readBuffer = (char*)userWaveform[f];
-        while (loadIndex < sampleSize) {
-            load(fileName, 8 + loadIndex, readBuffer + loadIndex, 512);
-            loadIndex += 512;
+    bool invalid = numberOfSample_ < 1 || numberOfSample_ > 1024;
+    if (!invalid && fileSize < 8 + numberOfSample_ * 4) {
+        invalid = true;
+    }
+
+    if (!invalid) {
+        int sampleSize = numberOfSample_ * 4;
+        if (sampleSize <= 512) {
+            invalid = load(fileName, 8, userWaveform[f], sampleSize) != sampleSize;
+        } else {
+            int loadIndex = 0;
+            char* readBuffer = (char*)userWaveform[f];
+            while (loadIndex < sampleSize) {
+                int toLoad = sampleSize - loadIndex;
+                if (toLoad > 512) {
+                    toLoad = 512;
+                }
+                if (load(fileName, 8 + loadIndex, readBuffer + loadIndex, toLoad) != toLoad) {
+                    invalid = true;
+                    break;
+                }
+                loadIndex += toLoad;
+            }
         }
     }
+
+    if (invalid) {
+        for (int i = 0; i < 1024; ++i) {
+            userWaveform[f][i] = 0.0f;
+        }
+        numberOfSample_ = 1024;
+        for (int i = 0; i < 4; ++i) {
+            userWaveFormNames_[f][i] = '#';
+        }
+        userWaveFormNames_[f][4] = 0;
+        oscShapeNames[8 + f] = userWaveFormNames_[f];
+    } else {
+        for (int i = 0; i < numberOfSample_; ++i) {
+            float value = userWaveform[f][i];
+            if (value != value) {
+                value = 0.0f;
+            } else if (value < -1.0f) {
+                value = -1.0f;
+            } else if (value > 1.0f) {
+                value = 1.0f;
+            }
+            userWaveform[f][i] = value;
+        }
+    }
+
+    waveTables[f + 8].max = numberOfSample_ - 1;
+    waveTables[f + 8].precomputedValue = (waveTables[f + 8].max + 1) * waveTables[f + 8].useFreq * PREENFM_FREQUENCY_INVERSED;
 }
 
-void UserWaveform::saveUserWaveformToBin(int f, const char* fileName) {
-    save(fileName, 0, userWaveFormNames_[f], 4);
-    save(fileName, 4, &numberOfSample_, 4);
+bool UserWaveform::saveUserWaveformToBin(int f, const char* fileName) {
+    bool ok = save(fileName, 0, userWaveFormNames_[f], 4) > 0;
+    ok = save(fileName, 4, &numberOfSample_, 4) > 0 && ok;
     int sampleSize = numberOfSample_ * 4;
     if (sampleSize <= 512) {
-        save(fileName, 8, userWaveform[f], sampleSize);
+        ok = save(fileName, 8, userWaveform[f], sampleSize) > 0 && ok;
     } else {
         int saveIndex = 0;
         char* readBuffer = (char*)userWaveform[f];
         while (saveIndex < sampleSize) {
-            save(fileName, 8 + saveIndex, readBuffer + saveIndex, 512);
+            ok = save(fileName, 8 + saveIndex, readBuffer + saveIndex, 512) > 0 && ok;
             saveIndex += 512;
         }
     }
+    return ok;
 }
 
 void UserWaveform::normalize(float* buffer, int numberOfSamples) {

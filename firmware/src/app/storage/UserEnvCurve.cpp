@@ -24,6 +24,7 @@ extern float userEnvCurves[4][64];
 extern char* envCurveNames[];
 
 #include "UserEnvCurve.h"
+#include "stm32h7xx_hal.h"
 
 UserEnvCurve::UserEnvCurve() {
     for (int k = 0; k < 4; k++) {
@@ -32,6 +33,48 @@ UserEnvCurve::UserEnvCurve() {
 }
 
 UserEnvCurve::~UserEnvCurve() {
+}
+
+void UserEnvCurve::setUserEnvCurveSample(int index, int position, float value) {
+    if (index < 0 || index >= 4 || position < 0 || position >= 64) {
+        return;
+    }
+    if (value != value) {
+        value = 0.0f;
+    }
+    if (value < 0.0f) {
+        value = 0.0f;
+    }
+    if (value > 1.0f) {
+        value = 1.0f;
+    }
+    userEnvCurves[index][position] = value;
+}
+
+void UserEnvCurve::finalizeUserEnvCurve(int index, const char name[4]) {
+    if (index < 0 || index >= 4) {
+        return;
+    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    for (int i = 0; i < 4; ++i) {
+        char c = (name != nullptr) ? name[i] : ' ';
+        userEnvCurveNames_[index][i] = (c == 0) ? ' ' : c;
+    }
+    userEnvCurveNames_[index][4] = 0;
+    envCurveNames[3 + index] = userEnvCurveNames_[index];
+    __set_PRIMASK(primask);
+}
+
+bool UserEnvCurve::saveUserEnvCurve(int index) {
+    if (index < 0 || index >= 4) {
+        return false;
+    }
+    numberOfSample_ = 64;
+    char fileName[30];
+    fsu_->copy_string(fileName, USERCURVE_FILENAME_BIN);
+    fileName[20] = (char)('1' + index);
+    return saveUserEnvCurveToBin(index, fileName);
 }
 
 const char* UserEnvCurve::getFolderName() {
@@ -50,7 +93,7 @@ void UserEnvCurve::loadUserEnvCurves() {
         int sizeBin = checkSize(fileName);
 
         if (sizeBin != -1) {
-            loadUserEnvCurveFromBin(f, fileName);
+            loadUserEnvCurveFromBin(f, fileName, sizeBin);
         } else {
             fsu_->copy_string(fileName, USERCURVE_FILENAME_TXT);
             fileName[20] = (char)('1' + f);
@@ -77,28 +120,56 @@ void UserEnvCurve::loadUserEnvCurves() {
                     fileName[20] = (char)('1' + f);
                     saveUserEnvCurveToBin(f, fileName);
                     // Reload from Bin
-                    loadUserEnvCurveFromBin(f, fileName);
+                    loadUserEnvCurveFromBin(f, fileName, 6 + 64 * 4);
                 }
             }
         }
     }
 }
 
-void UserEnvCurve::loadUserEnvCurveFromBin(int f, const char* fileName) {
+void UserEnvCurve::loadUserEnvCurveFromBin(int f, const char* fileName, int fileSize) {
     load(fileName, 0, userEnvCurveNames_[f], 4);
     envCurveNames[3 + f] = userEnvCurveNames_[f];
 
     load(fileName, 4, &numberOfSample_, 2);
 
-    int sampleSize = numberOfSample_ * 4;
-    load(fileName, 6, userEnvCurves[f], sampleSize);
+    bool invalid = numberOfSample_ != 64 || fileSize < 6 + 64 * 4;
+    if (!invalid) {
+        invalid = load(fileName, 6, userEnvCurves[f], 64 * 4) != 64 * 4;
+    }
+
+    if (invalid) {
+        for (int i = 0; i < 64; ++i) {
+            userEnvCurves[f][i] = (float)i / 64.0f;
+        }
+        numberOfSample_ = 64;
+        for (int i = 0; i < 4; ++i) {
+            userEnvCurveNames_[f][i] = '#';
+        }
+        userEnvCurveNames_[f][4] = 0;
+        envCurveNames[3 + f] = userEnvCurveNames_[f];
+        return;
+    }
+
+    for (int i = 0; i < 64; ++i) {
+        float value = userEnvCurves[f][i];
+        if (value != value) {
+            value = 0.0f;
+        } else if (value < 0.0f) {
+            value = 0.0f;
+        } else if (value > 1.0f) {
+            value = 1.0f;
+        }
+        userEnvCurves[f][i] = value;
+    }
 }
 
-void UserEnvCurve::saveUserEnvCurveToBin(int f, const char* fileName) {
-    save(fileName, 0, userEnvCurveNames_[f], 4);
-    save(fileName, 4, &numberOfSample_, 2);
+bool UserEnvCurve::saveUserEnvCurveToBin(int f, const char* fileName) {
+    bool ok = save(fileName, 0, userEnvCurveNames_[f], 4) > 0;
+    ok = save(fileName, 4, &numberOfSample_, 2) > 0 && ok;
     int sampleSize = numberOfSample_ * 4;
-    save(fileName, 6, userEnvCurves[f], sampleSize);
+    ok = save(fileName, 6, userEnvCurves[f], sampleSize) > 0 && ok;
+    return ok;
 }
 
 void UserEnvCurve::loadUserEnvCurveFromTxt(int f, const char* fileName, int size) {

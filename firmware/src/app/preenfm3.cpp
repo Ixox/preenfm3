@@ -229,6 +229,11 @@ void preenfm3Loop() {
             previousCpuUsage = 101;
         }
 
+        if (synthState.consumeDisplayNeedsRefresh() && synthState.getSynthMode() == SYNTH_MODE_EDITOR) {
+            fmDisplay3.refreshOscilloBG();
+            fmDisplay3.setRefreshStatus(20);
+        }
+
         if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
             while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
                 fmDisplay3.refreshAllScreenByStep();

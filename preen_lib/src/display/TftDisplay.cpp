@@ -1303,7 +1303,7 @@ void TftDisplay::setOscilloSize(uint8_t w, uint8_t h) {
 
 void TftDisplay::drawOscilloBorder() {
     memset(bgOscillo_, 0, OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT * 2);
-    const uint16_t oscilloColor = 0x0842;
+    const uint16_t oscilloColor = tftPalette565[COLOR_GRAY_DARK] ;
     for (int x = 0; x < oscilloW_; x++) {
         bgOscillo_[x] = oscilloColor;
         bgOscillo_[x + (oscilloH_ - 1) * OSCILLO_MAX_WIDTH] = oscilloColor;

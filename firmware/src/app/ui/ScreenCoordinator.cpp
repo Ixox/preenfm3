@@ -410,6 +410,9 @@ void ScreenCoordinator::newScreenPage(FullState* fullState) {
 }
 
 void ScreenCoordinator::refreshOscilloBG() {
+    for (int w = 0; w < NUMBER_OF_WAVETABLES; w++) {
+        tft_->initWaveFormExt(w, waveTables[w].table, waveTables[w].max);
+    }
     editor_->refreshOscilloBG();
 }
 

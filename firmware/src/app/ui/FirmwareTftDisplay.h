@@ -92,6 +92,64 @@ private:
     void oscilloBgDrawVerticalLine(int16_t x1, int16_t y1, int16_t y2, uint16_t color);
     void oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color, int8_t curve);
 
+    int span() const {
+        int v = oscilloW_ - 2;
+        return v < 1 ? 1 : v;
+    }
+    int centerRow() const {
+        return oscilloH_ / 2;
+    }
+    int amplitude() const {
+        int v = (oscilloH_ - 4) / 2;
+        return v < 1 ? 1 : v;
+    }
+    int baselineRow() const {
+        return oscilloH_ - 2;
+    }
+    int levelMax() const {
+        int v = oscilloH_ - 3;
+        return v < 1 ? 1 : v;
+    }
+
+    int arpBarHeight() const {
+        int maxBar = oscilloH_ - 4;
+        if (maxBar < 1) {
+            maxBar = 1;
+        }
+        return ARP_STEP_BAR_MAX_HEIGHT < maxBar ? ARP_STEP_BAR_MAX_HEIGHT : maxBar;
+    }
+    int arpIndexLow() const {
+        return baselineRow() * OSCILLO_MAX_WIDTH + 1;
+    }
+    int arpBandTop() const {
+        return oscilloH_ - 3;
+    }
+    int arpBandBottom() const {
+        return arpBandTop() - (arpBarHeight() - 1);
+    }
+    int arpModeBottom() const {
+        int y = arpBandBottom() + (arpBarHeight() - ARP_STEP_BAR_MODE_SIZE);
+        return y < arpBandBottom() ? arpBandBottom() : y;
+    }
+    int arpLineBottom() const {
+        int y = arpBandBottom() - 5;
+        return y < 0 ? 0 : y;
+    }
+    int arpPitch() const {
+        return (span() + 15) / 16;
+    }
+    int arpCellWidth(int k) const {
+        int x0 = k * arpPitch();
+        int w = arpPitch() - 1;
+        if (w < 1) {
+            w = 1;
+        }
+        if (x0 + w > span()) {
+            w = span() - x0;
+        }
+        return w < 0 ? 0 : w;
+    }
+
     bool oscilloIsClean_;
     WaveFormExt waveForm_[TFT_NUMBER_OF_WAVEFORM_EXT];
     float oscilParams1_[6];

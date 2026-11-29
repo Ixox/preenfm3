@@ -25,6 +25,9 @@ public:
     UserWaveform();
     virtual ~UserWaveform();
     void loadUserWaveforms();
+    void setUserWaveformSample(int index, int position, float value);
+    void finalizeUserWaveform(int index, const char name[4], int sampleCount);
+    bool saveUserWaveform(int index);
 
 protected:
     const char* getFolderName();
@@ -35,8 +38,8 @@ protected:
 private:
     void loadUserWaveformFromTxt(int f, const char* fileName, int size);
     int fillUserWaveFormFromTxt(int f, char* buffer, int filled, bool last);
-    void loadUserWaveformFromBin(int f, const char* fileName);
-    void saveUserWaveformToBin(int f, const char* fileName);
+    void loadUserWaveformFromBin(int f, const char* fileName, int fileSize);
+    bool saveUserWaveformToBin(int f, const char* fileName);
     void interpolate(float* source, int sourceNumberOfSamples, int targetNumberOfSamples);
     void normalize(float* buffer, int numberOfSamples);
     int numberOfSampleError(int f);

@@ -30,4 +30,7 @@ void Storage::init(Timbre* timbre1, Timbre* timbre2, Timbre* timbre3, Timbre* ti
     patchBank_.setTimbre(timbre1);
     dx7SysexFile_.setFileSystemUtils(&fsu_);
     userWaveForm_.setFileSystemUtils(&fsu_);
+    userEnvCurve_.setFileSystemUtils(&fsu_);
+    f_mkdir(USERWAVEFORM_DIR);
+    f_mkdir(USERCURVE_DIR);
 }

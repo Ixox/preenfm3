@@ -26,6 +26,9 @@ public:
     UserEnvCurve();
     virtual ~UserEnvCurve();
     void loadUserEnvCurves();
+    void setUserEnvCurveSample(int index, int position, float value);
+    void finalizeUserEnvCurve(int index, const char name[4]);
+    bool saveUserEnvCurve(int index);
 
 protected:
     const char* getFolderName();
@@ -36,8 +39,8 @@ protected:
 private:
     void loadUserEnvCurveFromTxt(int f, const char* fileName, int size);
     int fillUserEnvCurveFromTxt(int f, char* buffer, int filled, bool last);
-    void loadUserEnvCurveFromBin(int f, const char* fileName);
-    void saveUserEnvCurveToBin(int f, const char* fileName);
+    void loadUserEnvCurveFromBin(int f, const char* fileName, int fileSize);
+    bool saveUserEnvCurveToBin(int f, const char* fileName);
     void interpolate(float* source, int sourceNumberOfSamples, int targetNumberOfSamples);
     void normalize(float* buffer, int numberOfSamples);
     int numberOfSampleError(int f);

@@ -3,18 +3,23 @@
 #include <string.h>
 
 #include "TftDisplay.h"
+#include "engine/pfm3/Env.h"
+#include "engine/pfm3/Osc.h"
 #include "engine/pfm3/Pfm3Param.h"
+#include "engine/pfm3/Pfm3ParamUiData.h"
 #include "engine/pfm3/Preenfm3Engine.h"
 #include "stm32h7xx_hal.h"
 #include "synth/Synth.h"
 #include "synth/SynthEngineFactory.h"
 #include "synth/SynthParamListener.h"
 #include "synth/SynthState.h"
+#include "synth/Timbre.h"
 #include "tusb.h"
 #include "version.h"
 
 extern Synth synth;
 extern SynthState synthState;
+extern float userWaveform[6][1024];
 extern int ili9341NumberOfErrors;
 extern uint16_t tftMemory[240 * 320];
 extern DMA2D_HandleTypeDef hdma2d;
@@ -33,6 +38,33 @@ const char kShotHeader[] = "SHOT 240 320 rgb565be 153600\n";
 const char kShotRleHeader[] = "SHOT 240 320 rgb565rle\n";
 
 enum OutState { OUT_IDLE, OUT_TEXT, OUT_SHOT_HEADER, OUT_SHOT_BODY, OUT_SHOT_RLE, OUT_RLE_TEXT, OUT_SHOT_OK };
+
+enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV };
+enum DumpStage : uint8_t {
+    DUMP_STAGE_PARAMS,
+    DUMP_STAGE_TEXT,
+    DUMP_STAGE_USER_NAME,
+    DUMP_STAGE_USER_BODY,
+    DUMP_STAGE_ARP_HEADER,
+    DUMP_STAGE_ARP_BODY,
+    DUMP_STAGE_DONE
+};
+
+enum class DumpTargetParse : uint8_t { OK, RESERVED, INVALID };
+
+struct DumpTarget {
+    DumpKind kind;
+    uint8_t target;
+    uint8_t index;
+};
+
+__attribute__((unused)) const char kErrDumpTarget[] = "ERR dump target\n";
+__attribute__((unused)) const char kErrReserved[] = "ERR reserved\n";
+__attribute__((unused)) const char kErrPushTarget[] = "ERR push target\n";
+__attribute__((unused)) const char kErrPushSize[] = "ERR push size\n";
+__attribute__((unused)) const char kErrPushTimeout[] = "ERR push timeout\n";
+__attribute__((unused)) const char kErrTarget[] = "ERR target\n";
+__attribute__((unused)) const char kErrSd[] = "ERR sd\n";
 
 class Writer {
 public:
@@ -58,6 +90,14 @@ public:
         } while (value != 0 && n < sizeof(tmp));
         while (n > 0) {
             ch(tmp[--n]);
+        }
+    }
+    void i32(int32_t value) {
+        if (value < 0) {
+            ch('-');
+            u32((uint32_t)(-value));
+        } else {
+            u32((uint32_t)value);
         }
     }
     void f1(float value) {
@@ -90,6 +130,14 @@ public:
     void u16le(uint16_t value) {
         ch((char)(value & 0xFF));
         ch((char)((value >> 8) & 0xFF));
+    }
+    void f32le(float value) {
+        uint32_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        ch((char)(bits & 0xFF));
+        ch((char)((bits >> 8) & 0xFF));
+        ch((char)((bits >> 16) & 0xFF));
+        ch((char)((bits >> 24) & 0xFF));
     }
     void raw(const uint8_t* data, uint16_t len) {
         for (uint16_t i = 0; i < len; ++i) {
@@ -132,15 +180,33 @@ uint16_t rleCount;
 bool rleHaveRun;
 bool rleDone;
 
-volatile float paramValue[kMaxEngineParams];
-volatile uint16_t paramSeq[kMaxEngineParams];
-volatile int8_t paramTimbre[kMaxEngineParams];
-uint16_t paramSentSeq[kMaxEngineParams];
+__attribute__((section(".ram_d1"))) volatile float paramValue[NUMBER_OF_TIMBRES][kMaxEngineParams];
+__attribute__((section(".ram_d1"))) volatile uint16_t paramSeq[NUMBER_OF_TIMBRES][kMaxEngineParams];
+__attribute__((section(".ram_d1"))) uint16_t paramSentSeq[NUMBER_OF_TIMBRES][kMaxEngineParams];
 volatile bool paramsDirty;
 bool dumpActive;
 uint16_t dumpOrdinal;
 int8_t dumpTimbre;
+DumpKind dumpKind;
+uint16_t dumpCount;
+DumpStage dumpStage;
+uint8_t dumpArpIndex;
+uint8_t dumpTarget;
+uint8_t pushName[4];
+uint8_t pushFloatBytes[4];
+uint8_t pushFloatFill;
+uint16_t pushSampleIndex;
+uint16_t pushSampleCount;
+bool pushActive;
+uint8_t pushTarget;
+DumpKind pushKind;
+uint16_t pushRemaining;
+uint8_t pushNameFill;
+uint8_t pushBuf[64];
+uint32_t pushLastMs;
 bool wasConnected;
+
+bool isPfm3Timbre(int timbre);
 
 class ConsoleParamListener : public SynthParamListener {
 public:
@@ -195,16 +261,18 @@ private:
         if (context != 0) {
             return;
         }
-        if (timbre != synthState.getCurrentTimbre()) {
+        if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+            return;
+        }
+        if (!isPfm3Timbre(timbre)) {
             return;
         }
         uint16_t ordinal = pfm3ParamOrdinal((Pfm3Param)paramId);
         if (ordinal >= kMaxEngineParams) {
             return;
         }
-        paramValue[ordinal] = newValue;
-        paramTimbre[ordinal] = (int8_t)timbre;
-        ++paramSeq[ordinal];
+        paramValue[timbre][ordinal] = newValue;
+        ++paramSeq[timbre][ordinal];
         paramsDirty = true;
     }
 };
@@ -271,6 +339,20 @@ bool isPfm3Timbre(int timbre) {
         return false;
     }
     return synthState.mixerState_.instrumentState_[timbre].engine == (uint8_t)SYNTH_ENGINE_PFM3;
+}
+
+bool resolvePfm3Timbre(uint32_t timbreValue, bool hasTimbre, int* out) {
+    int timbre = hasTimbre ? (int)timbreValue - 1 : synthState.getCurrentTimbre();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        sendStr("ERR timbre\n");
+        return false;
+    }
+    if (!isPfm3Timbre(timbre)) {
+        sendStr("ERR not pfm3\n");
+        return false;
+    }
+    *out = timbre;
+    return true;
 }
 
 int hexDigit(char c) {
@@ -430,12 +512,51 @@ bool parseUintToken(const char*& s, uint32_t* out) {
     return true;
 }
 
+__attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTarget* out) {
+    if (arg == nullptr || *arg == 0) {
+        return DumpTargetParse::INVALID;
+    }
+    const char* p = arg;
+    uint32_t value = 0;
+    if (!parseUintToken(p, &value) || *p != 0) {
+        return DumpTargetParse::INVALID;
+    }
+    if (value >= 1 && value <= 6) {
+        out->kind = DUMP_PARAM;
+        out->target = (uint8_t)value;
+        out->index = (uint8_t)(value - 1);
+        return DumpTargetParse::OK;
+    }
+    if (value >= 7 && value <= 9) {
+        return DumpTargetParse::RESERVED;
+    }
+    if (value == 10 || value == 11 || value == 12) {
+        out->kind = DUMP_TEXT;
+        out->target = (uint8_t)value;
+        out->index = 0;
+        return DumpTargetParse::OK;
+    }
+    if (value >= 21 && value <= 26) {
+        out->kind = DUMP_WAVE;
+        out->target = (uint8_t)value;
+        out->index = (uint8_t)(value - 21);
+        return DumpTargetParse::OK;
+    }
+    if (value >= 31 && value <= 34) {
+        out->kind = DUMP_ENV;
+        out->target = (uint8_t)value;
+        out->index = (uint8_t)(value - 31);
+        return DumpTargetParse::OK;
+    }
+    return DumpTargetParse::INVALID;
+}
+
 void cmdHelp() {
     writer.reset();
-    writer.str("preenfm3 console 2\n");
-    writer.str("h help  t status  u stats  p shot raw  c shot rle\n");
-    writer.str("d dump  s <ord> <step>  g <ord>\n");
-    writer.str("long: help status stats shot param set|dump\n");
+    writer.str("preenfm3 console 4\n");
+    writer.str("h help  t status  u stats  ps shot raw  pc shot rle  w <target>\n");
+    writer.str("p <target> <bytes>  d <target>  s [timbre] <ord> <step>  g [timbre] <ord>\n");
+    writer.str("E <timbre> <ord> <step>  long: help status stats shot param set\n");
     writer.str("OK\n");
     sendWriter();
 }
@@ -517,44 +638,231 @@ void sendParamInfo(uint16_t paramId, float value) {
     sendWriter();
 }
 
-void cmdDumpStart() {
-    int timbre = synthState.getCurrentTimbre();
+void startPresetDump(int timbre) {
     if (!isPfm3Timbre(timbre)) {
         sendStr("ERR not pfm3\n");
         return;
     }
+    uint16_t count = pfm3EngineParamCount();
+    if (count > kMaxEngineParams) {
+        count = kMaxEngineParams;
+    }
     dumpActive = true;
-    dumpOrdinal = 0;
+    dumpKind = DUMP_PARAM;
     dumpTimbre = (int8_t)timbre;
+    dumpOrdinal = 0;
+    dumpCount = count;
+    dumpStage = DUMP_STAGE_PARAMS;
+    dumpArpIndex = 0;
     writer.reset();
     writer.str("D ");
     writer.u32((uint32_t)(timbre + 1));
     writer.ch(' ');
-    writer.u32((uint32_t)pfm3EngineParamCount());
-    writer.ch('\n');
+    writer.u32((uint32_t)count);
+    writer.str(" preset\n");
     sendWriter();
+}
+
+void startTextDump(uint8_t target) {
+    uint16_t count = 0;
+    if (target == 10) {
+        count = NUMBER_OF_TIMBRES;
+    } else if (target == 11) {
+        count = 14 + GLOBALFX_PARAMS_SIZE + NUMBER_OF_TIMBRES * 15;
+    } else if (target == 12) {
+        count = MIDICONFIG_SIZE + 12;
+    } else {
+        sendStr(kErrDumpTarget);
+        return;
+    }
+    dumpActive = true;
+    dumpKind = DUMP_TEXT;
+    dumpTarget = target;
+    dumpCount = count;
+    dumpOrdinal = 0;
+    dumpStage = DUMP_STAGE_TEXT;
+    dumpArpIndex = 0;
+    writer.reset();
+    writer.str("D ");
+    writer.u32((uint32_t)target);
+    writer.ch(' ');
+    writer.u32((uint32_t)count);
+    writer.str(" text\n");
+    sendWriter();
+}
+
+void startUserDump(uint8_t target) {
+    uint16_t count = 0;
+    if (target >= 21 && target <= 26) {
+        count = (uint16_t)(waveTables[target - 21 + 8].max + 1);
+        dumpKind = DUMP_WAVE;
+    } else if (target >= 31 && target <= 34) {
+        count = 64;
+        dumpKind = DUMP_ENV;
+    } else {
+        sendStr(kErrDumpTarget);
+        return;
+    }
+    dumpActive = true;
+    dumpTarget = target;
+    dumpCount = count;
+    dumpOrdinal = 0;
+    dumpStage = DUMP_STAGE_USER_NAME;
+    dumpArpIndex = 0;
+    writer.reset();
+    writer.str("D ");
+    writer.u32((uint32_t)target);
+    writer.ch(' ');
+    writer.u32((uint32_t)count);
+    writer.str(dumpKind == DUMP_WAVE ? " wave\n" : " env\n");
+    sendWriter();
+}
+
+void cmdDump(const char* arg) {
+    DumpTarget target;
+    switch (parseDumpTarget(arg, &target)) {
+    case DumpTargetParse::OK:
+        if (target.kind == DUMP_PARAM) {
+            startPresetDump((int)target.index);
+        } else if (target.kind == DUMP_TEXT) {
+            startTextDump(target.target);
+        } else if (target.kind == DUMP_WAVE || target.kind == DUMP_ENV) {
+            startUserDump(target.target);
+        } else {
+            sendStr(kErrDumpTarget);
+        }
+        return;
+    case DumpTargetParse::RESERVED:
+        sendStr(kErrReserved);
+        return;
+    default:
+        sendStr(kErrDumpTarget);
+        return;
+    }
+}
+
+void cmdPush(const char* arg) {
+    const char* p = arg;
+    uint32_t target = 0;
+    uint32_t bytes = 0;
+    if (!parseUintToken(p, &target) || !parseUintToken(p, &bytes) || *p != 0) {
+        sendStr("ERR usage: p <target> <bytes>\n");
+        return;
+    }
+
+    DumpKind kind;
+    uint16_t sampleCount;
+    if (target >= 21 && target <= 26) {
+        if (bytes < 4 + 32 * 4 || bytes > 4 + 1024 * 4 || ((bytes - 4) & 3) != 0) {
+            sendStr(kErrPushSize);
+            return;
+        }
+        kind = DUMP_WAVE;
+        sampleCount = (uint16_t)((bytes - 4) / 4);
+    } else if (target >= 31 && target <= 34) {
+        if (bytes != 260) {
+            sendStr(kErrPushSize);
+            return;
+        }
+        kind = DUMP_ENV;
+        sampleCount = 64;
+    } else {
+        sendStr(kErrPushTarget);
+        return;
+    }
+
+    if (pushActive) {
+        sendStr("ERR busy\n");
+        return;
+    }
+
+    pushActive = true;
+    pushTarget = (uint8_t)target;
+    pushKind = kind;
+    pushRemaining = (uint16_t)bytes;
+    pushNameFill = 0;
+    pushFloatFill = 0;
+    pushSampleIndex = 0;
+    pushSampleCount = sampleCount;
+    pushLastMs = HAL_GetTick();
+
+    writer.reset();
+    writer.str("P ");
+    writer.u32(target);
+    writer.ch(' ');
+    writer.u32(bytes);
+    writer.str(kind == DUMP_WAVE ? " wave\n" : " env\n");
+    sendWriter();
+}
+
+void cmdWrite(const char* arg) {
+    if (*arg == 0) {
+        sendStr("ERR usage: w <target>\n");
+        return;
+    }
+
+    const char* p = arg;
+    uint32_t target = 0;
+    if (!parseUintToken(p, &target) || *p != 0) {
+        sendStr(kErrTarget);
+        return;
+    }
+
+    Storage* storage = synthState.getStorage();
+    bool ok;
+    if (target >= 21 && target <= 26) {
+        ok = storage->getUserWaveform()->saveUserWaveform((int)(target - 21));
+    } else if (target >= 31 && target <= 34) {
+        ok = storage->getUserEnvCurve()->saveUserEnvCurve((int)(target - 31));
+    } else {
+        sendStr(kErrTarget);
+        return;
+    }
+
+    sendStr(ok ? "OK\n" : kErrSd);
 }
 
 void cmdShortSet(const char* arg) {
     const char* p = arg;
-    uint32_t ordinal;
-    uint32_t step;
-    if (!parseUintToken(p, &ordinal) || !parseUintToken(p, &step) || *p != 0) {
-        sendStr("ERR usage: s <ord> <step>\n");
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    if (!parseUintToken(p, &a) || *p == 0) {
+        sendStr("ERR usage: s [timbre] <ord> <step>\n");
         return;
     }
-    if (ordinal >= pfm3EngineParamCount()) {
+    if (!parseUintToken(p, &b)) {
+        sendStr("ERR usage: s [timbre] <ord> <step>\n");
+        return;
+    }
+    uint32_t ord = 0;
+    uint32_t step = 0;
+    bool hasTimbre = false;
+    uint32_t timbreValue = 0;
+    if (*p == 0) {
+        ord = a;
+        step = b;
+    } else {
+        if (!parseUintToken(p, &c) || *p != 0) {
+            sendStr("ERR usage: s [timbre] <ord> <step>\n");
+            return;
+        }
+        hasTimbre = true;
+        timbreValue = a;
+        ord = b;
+        step = c;
+    }
+    int timbre;
+    if (!resolvePfm3Timbre(timbreValue, hasTimbre, &timbre)) {
+        return;
+    }
+    if (ord >= pfm3EngineParamCount()) {
         sendStr("ERR param\n");
         return;
     }
-    Pfm3Param id = pfm3ParamFromOrdinal((uint16_t)ordinal);
+    Pfm3Param id = pfm3ParamFromOrdinal((uint16_t)ord);
     if ((uint16_t)id == PFM3_PARAM_NONE) {
         sendStr("ERR param\n");
-        return;
-    }
-    int timbre = synthState.getCurrentTimbre();
-    if (!isPfm3Timbre(timbre)) {
-        sendStr("ERR not pfm3\n");
         return;
     }
     Preenfm3Engine* engine = SynthEngineFactory::getPfm3(timbre);
@@ -579,23 +887,37 @@ void cmdShortSet(const char* arg) {
 
 void cmdShortGet(const char* arg) {
     const char* p = arg;
-    uint32_t ordinal;
-    if (!parseUintToken(p, &ordinal) || *p != 0) {
-        sendStr("ERR usage: g <ord>\n");
+    uint32_t a;
+    uint32_t b;
+    if (!parseUintToken(p, &a)) {
+        sendStr("ERR usage: g [timbre] <ord>\n");
         return;
     }
-    if (ordinal >= pfm3EngineParamCount()) {
+    uint32_t ord = 0;
+    bool hasTimbre = false;
+    uint32_t timbreValue = 0;
+    if (*p == 0) {
+        ord = a;
+    } else {
+        if (!parseUintToken(p, &b) || *p != 0) {
+            sendStr("ERR usage: g [timbre] <ord>\n");
+            return;
+        }
+        hasTimbre = true;
+        timbreValue = a;
+        ord = b;
+    }
+    int timbre;
+    if (!resolvePfm3Timbre(timbreValue, hasTimbre, &timbre)) {
+        return;
+    }
+    if (ord >= pfm3EngineParamCount()) {
         sendStr("ERR param\n");
         return;
     }
-    Pfm3Param id = pfm3ParamFromOrdinal((uint16_t)ordinal);
+    Pfm3Param id = pfm3ParamFromOrdinal((uint16_t)ord);
     if ((uint16_t)id == PFM3_PARAM_NONE) {
         sendStr("ERR param\n");
-        return;
-    }
-    int timbre = synthState.getCurrentTimbre();
-    if (!isPfm3Timbre(timbre)) {
-        sendStr("ERR not pfm3\n");
         return;
     }
     Preenfm3Engine* engine = SynthEngineFactory::getPfm3(timbre);
@@ -608,7 +930,9 @@ void cmdShortGet(const char* arg) {
     uint16_t step = encodeStep(d, value);
     writer.reset();
     writer.str("V ");
-    writer.u32(ordinal);
+    writer.u32((uint32_t)(timbre + 1));
+    writer.ch(' ');
+    writer.u32(ord);
     writer.ch(' ');
     writer.u32((uint32_t)step);
     writer.str("\nOK\n");
@@ -646,15 +970,11 @@ void cmdParam(char* arg) {
     *end = 0;
 
     if (equalIgnoreCase(sub, "dump")) {
-        if (*name != 0) {
-            sendStr("ERR dump takes no argument\n");
-            return;
-        }
-        cmdDumpStart();
+        sendStr("ERR param dump removed, use dump\n");
         return;
     }
     if (equalIgnoreCase(sub, "watch") || equalIgnoreCase(sub, "unwatch")) {
-        sendStr("ERR watch removed, use param dump\n");
+        sendStr("ERR watch removed, use dump\n");
         return;
     }
     if (!equalIgnoreCase(sub, "set")) {
@@ -881,10 +1201,20 @@ void executeLine() {
             cmdStats();
         }
     } else if (strcmp(cmd, "p") == 0) {
+        cmdPush(arg);
+    } else if (strcmp(cmd, "w") == 0) {
+        cmdWrite(arg);
+    } else if (strcmp(cmd, "ps") == 0) {
         if (*arg != 0) {
-            errArg("p");
+            errArg("ps");
         } else {
             startShot(HAL_GetTick(), false);
+        }
+    } else if (strcmp(cmd, "pc") == 0) {
+        if (*arg != 0) {
+            errArg("pc");
+        } else {
+            startShot(HAL_GetTick(), true);
         }
     } else if (strcmp(cmd, "c") == 0) {
         if (*arg != 0) {
@@ -892,12 +1222,8 @@ void executeLine() {
         } else {
             startShot(HAL_GetTick(), true);
         }
-    } else if (strcmp(cmd, "d") == 0) {
-        if (*arg != 0) {
-            errArg("d");
-        } else {
-            cmdDumpStart();
-        }
+    } else if (strcmp(cmd, "d") == 0 || strcmp(cmd, "dump") == 0) {
+        cmdDump(arg);
     } else if (strcmp(cmd, "s") == 0) {
         cmdShortSet(arg);
     } else if (strcmp(cmd, "g") == 0) {
@@ -941,32 +1267,412 @@ void executeLine() {
     }
 }
 
+const char* const kFxNames[GLOBALFX_PARAMS_SIZE] = {"predelayTime", "decay",     "predelayMix", "size",      "diffusion",
+                                                    "damping",      "lfoDepth",  "lfoSpeed",    "inputBase", "inputWidth",
+                                                    "loopHp",       "notchBase", "notchSpread"};
+
+void writeTrimmed(Writer& w, const char* s, int maxLen) {
+    if (s == nullptr || maxLen <= 0) {
+        return;
+    }
+    int len = 0;
+    while (len < maxLen && s[len] != 0) {
+        ++len;
+    }
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) {
+        --len;
+    }
+    for (int i = 0; i < len; ++i) {
+        w.ch(s[i]);
+    }
+}
+
+void formatMixerField(Writer& line, const MixerInstrumentState& inst, int field) {
+    switch (field) {
+    case 0:
+        line.str("out ");
+        line.u32(inst.out);
+        break;
+    case 1:
+        line.str("compressorType ");
+        line.u32(inst.compressorType);
+        break;
+    case 2:
+        line.str("midiChannel ");
+        line.u32(inst.midiChannel);
+        break;
+    case 3:
+        line.str("firstNote ");
+        line.u32(inst.firstNote);
+        break;
+    case 4:
+        line.str("lastNote ");
+        line.u32(inst.lastNote);
+        break;
+    case 5:
+        line.str("shiftNote ");
+        line.i32(inst.shiftNote);
+        break;
+    case 6:
+        line.str("numberOfVoices ");
+        line.u32(inst.numberOfVoices);
+        break;
+    case 7:
+        line.str("scalaEnable ");
+        line.u32(inst.scalaEnable);
+        break;
+    case 8:
+        line.str("scalaMapping ");
+        line.u32(inst.scalaMapping);
+        break;
+    case 9:
+        line.str("scaleScaleNumber ");
+        line.u32(inst.scaleScaleNumber);
+        break;
+    case 10:
+        line.str("scalaScaleFileName ");
+        writeTrimmed(line, inst.scalaScaleFileName, 13);
+        break;
+    case 11:
+        line.str("volume ");
+        line.f2(inst.volume);
+        break;
+    case 12:
+        line.str("pan ");
+        line.i32(inst.pan);
+        break;
+    case 13:
+        line.str("send ");
+        line.f2(inst.send);
+        break;
+    case 14:
+        line.str("engine ");
+        line.u32(inst.engine);
+        break;
+    }
+}
+
+void formatTextLine(Writer& line, uint8_t target, uint16_t index) {
+    if (target == 10) {
+        if (index >= NUMBER_OF_TIMBRES) {
+            return;
+        }
+        const MixerInstrumentState& inst = synthState.mixerState_.instrumentState_[index];
+        line.str("T ");
+        line.u32((uint32_t)(index + 1));
+        line.ch(' ');
+        line.str(SynthEngineFactory::getEngineDisplayName((SynthEngineType)inst.engine));
+        line.ch(' ');
+        writeTrimmed(line, synthState.getTimbreName((int)index), 13);
+        return;
+    }
+    if (target == 11) {
+        const MixerState& ms = synthState.mixerState_;
+        const uint16_t globalCount = 14;
+        if (index < globalCount) {
+            switch (index) {
+            case 0:
+                line.str("M mix.name ");
+                writeTrimmed(line, ms.mixName_, 13);
+                break;
+            case 1:
+                line.str("M mix.currentChannel ");
+                line.u32(ms.currentChannel_);
+                break;
+            case 2:
+                line.str("M mix.globalChannel ");
+                line.u32(ms.globalChannel_);
+                break;
+            case 3:
+                line.str("M mix.midiThru ");
+                line.u32(ms.midiThru_);
+                break;
+            case 4:
+                line.str("M mix.tuning ");
+                line.f2(ms.tuning_);
+                break;
+            case 5:
+                line.str("M mix.levelMeterWhere ");
+                line.u32(ms.levelMeterWhere_);
+                break;
+            case 6:
+                line.str("M mix.reverbPreset ");
+                line.u32(ms.reverbPreset_);
+                break;
+            case 7:
+                line.str("M mix.reverbOutput ");
+                line.u32(ms.reverbOutput_);
+                break;
+            case 8:
+                line.str("M mix.reverbLevel ");
+                line.f2(ms.reverbLevel_);
+                break;
+            case 9:
+                line.str("M mix.userCC1 ");
+                line.u32(ms.userCC_[0]);
+                break;
+            case 10:
+                line.str("M mix.userCC2 ");
+                line.u32(ms.userCC_[1]);
+                break;
+            case 11:
+                line.str("M mix.userCC3 ");
+                line.u32(ms.userCC_[2]);
+                break;
+            case 12:
+                line.str("M mix.userCC4 ");
+                line.u32(ms.userCC_[3]);
+                break;
+            case 13:
+                line.str("M mix.mpeInst1 ");
+                line.u32(ms.MPE_inst1_);
+                break;
+            }
+            return;
+        }
+        uint16_t rel = index - globalCount;
+        if (rel < GLOBALFX_PARAMS_SIZE) {
+            line.str("M mix.fx.");
+            line.str(kFxNames[rel]);
+            line.ch(' ');
+            line.f2(ms.fxBus_.masterfxConfig_[rel]);
+            return;
+        }
+        rel -= GLOBALFX_PARAMS_SIZE;
+        const uint16_t fieldsPerInst = 15;
+        uint16_t instIndex = rel / fieldsPerInst;
+        uint16_t field = rel % fieldsPerInst;
+        if (instIndex >= NUMBER_OF_TIMBRES) {
+            return;
+        }
+        line.str("M mix.inst");
+        line.u32((uint32_t)(instIndex + 1));
+        line.ch('.');
+        formatMixerField(line, ms.instrumentState_[instIndex], field);
+        return;
+    }
+    if (target == 12) {
+        const FullState& fs = synthState.fullState_;
+        if (index < MIDICONFIG_SIZE) {
+            line.str("G ");
+            line.str(midiConfig[index].nameInFile);
+            line.ch(' ');
+            line.u32(fs.midiConfigValue[index]);
+            return;
+        }
+        uint16_t extra = index - MIDICONFIG_SIZE;
+        switch (extra) {
+        case 0:
+            line.str("G preenFMBankNumber ");
+            line.u32(fs.preenFMBankNumber);
+            break;
+        case 1:
+            line.str("G preenFMPresetNumber ");
+            line.u32(fs.preenFMPresetNumber);
+            break;
+        case 2:
+            line.str("G preenFMMixerNumber ");
+            line.u32(fs.preenFMMixerNumber);
+            break;
+        case 3:
+            line.str("G preenFMMixerPresetNumber ");
+            line.u32(fs.preenFMMixerPresetNumber);
+            break;
+        case 4:
+            line.str("G preenFMSeqBankNumber ");
+            line.u32(fs.preenFMSeqBankNumber);
+            break;
+        case 5:
+            line.str("G preenFMSeqSequencerNumber ");
+            line.u32(fs.preenFMSeqSequencerNumber);
+            break;
+        case 6:
+            line.str("G dx7BankNumber ");
+            line.u32(fs.dx7BankNumber);
+            break;
+        case 7:
+            line.str("G dx7PresetNumber ");
+            line.u32(fs.dx7PresetNumber);
+            break;
+        case 8:
+            line.str("G mixerCurrentEdit ");
+            line.u32(fs.mixerCurrentEdit);
+            break;
+        case 9:
+            line.str("G menuCurrentEdit ");
+            line.u32(fs.menuCurrentEdit);
+            break;
+        case 10:
+            line.str("G synthMode ");
+            line.u32((uint32_t)fs.synthMode);
+            break;
+        case 11:
+            line.str("G currentTimbre ");
+            line.u32((uint32_t)(synthState.getCurrentTimbre() + 1));
+            break;
+        }
+        return;
+    }
+}
+
+void buildTextDumpBatch() {
+    if (!dumpActive) {
+        return;
+    }
+    writer.reset();
+    Writer line;
+    bool queued = false;
+    while (dumpOrdinal < dumpCount) {
+        line.reset();
+        formatTextLine(line, dumpTarget, dumpOrdinal);
+        if (line.size() == 0) {
+            ++dumpOrdinal;
+            continue;
+        }
+        line.ch('\n');
+        if ((uint16_t)(line.size() + 3) > writer.remaining()) {
+            if (writer.size() == 0) {
+                ++dumpOrdinal;
+                queued = true;
+                continue;
+            }
+            break;
+        }
+        writer.raw((const uint8_t*)line.data(), line.size());
+        ++dumpOrdinal;
+        queued = true;
+    }
+    if (dumpOrdinal >= dumpCount) {
+        writer.str("OK\n");
+        dumpActive = false;
+        queued = true;
+    }
+    if (queued) {
+        sendWriter();
+    }
+}
+
+void buildUserDumpBatch() {
+    if (!dumpActive) {
+        return;
+    }
+    int index = (dumpKind == DUMP_WAVE) ? (dumpTarget - 21) : (dumpTarget - 31);
+    writer.reset();
+    bool queued = false;
+    if (dumpStage == DUMP_STAGE_USER_NAME) {
+        const char* name = (dumpKind == DUMP_WAVE) ? oscShapeNames[8 + index] : envCurveNames[3 + index];
+        for (int i = 0; i < 4; ++i) {
+            char c = (name != nullptr) ? name[i] : ' ';
+            writer.ch(c == 0 ? ' ' : c);
+        }
+        dumpStage = DUMP_STAGE_USER_BODY;
+        queued = true;
+    }
+    if (dumpStage == DUMP_STAGE_USER_BODY) {
+        while (dumpOrdinal < dumpCount && writer.remaining() >= 4) {
+            float value = (dumpKind == DUMP_WAVE) ? userWaveform[index][dumpOrdinal] : userEnvCurves[index][dumpOrdinal];
+            writer.f32le(value);
+            ++dumpOrdinal;
+            queued = true;
+        }
+        if (dumpOrdinal >= dumpCount && writer.remaining() >= 3) {
+            writer.str("OK\n");
+            dumpActive = false;
+            queued = true;
+        }
+    }
+    if (queued) {
+        sendWriter();
+    }
+}
+
+void writeArpRecord(Writer& w, int timbre, int index) {
+    const TimbreSharedParams& shared = synthState.getTimbre(timbre)->sharedParams();
+    arp_pattern_t word = shared.engineArpUserPatterns.patterns[index];
+    w.u16le(ARP_PATTERN_GETMASK(word));
+    w.u16le(ARP_PATTERN_GETACCENT(word));
+    uint64_t modes = 0;
+    for (int step = 0; step < 16; ++step) {
+        modes |= ((uint64_t)arpAdvancedGetStepMode(shared.arpAdvanced, index, step) & 0x7u) << (step * 3);
+    }
+    for (int byte = 0; byte < 6; ++byte) {
+        w.ch((char)((modes >> (byte * 8)) & 0xFF));
+    }
+    w.ch((char)arpAdvancedGetUserLength(shared.arpAdvanced, index));
+    w.ch((char)arpAdvancedGetEuclideanSeed(shared.arpAdvanced));
+    w.ch((char)arpAdvancedGetSwing(shared.arpAdvanced));
+    w.ch((char)arpAdvancedGetGroove(shared.arpAdvanced));
+    w.ch((char)arpAdvancedGetHumanize(shared.arpAdvanced));
+    w.ch(0);
+}
+
 void buildDumpBatch() {
+    if (!dumpActive) {
+        return;
+    }
+    if (dumpKind == DUMP_TEXT) {
+        buildTextDumpBatch();
+        return;
+    }
+    if (dumpKind == DUMP_WAVE || dumpKind == DUMP_ENV) {
+        buildUserDumpBatch();
+        return;
+    }
+    if (dumpKind != DUMP_PARAM) {
+        dumpActive = false;
+        sendStr(kErrDumpTarget);
+        return;
+    }
     Preenfm3Engine* engine = SynthEngineFactory::getPfm3(dumpTimbre);
-    uint16_t count = pfm3EngineParamCount();
-    if (engine == nullptr || count > kMaxEngineParams) {
+    if (engine == nullptr) {
         dumpActive = false;
         sendStr("ERR not pfm3\n");
         return;
     }
     writer.reset();
-    while (dumpOrdinal < count && writer.remaining() > 8) {
-        Pfm3Param id = pfm3ParamFromOrdinal(dumpOrdinal);
-        if ((uint16_t)id == PFM3_PARAM_NONE) {
+    bool queued = false;
+    if (dumpStage == DUMP_STAGE_PARAMS) {
+        while (dumpOrdinal < dumpCount && writer.remaining() > 8) {
+            Pfm3Param id = pfm3ParamFromOrdinal(dumpOrdinal);
+            if ((uint16_t)id == PFM3_PARAM_NONE) {
+                ++dumpOrdinal;
+                continue;
+            }
+            float value = pfm3GetParam(engine->pfm3Params(), id);
+            uint16_t step = encodeStep(pfm3Desc(id), value);
+            writer.ch((char)(dumpOrdinal & 0xFF));
+            writer.u16le(step);
             ++dumpOrdinal;
-            continue;
+            queued = true;
         }
-        float value = pfm3GetParam(engine->pfm3Params(), id);
-        uint16_t step = encodeStep(pfm3Desc(id), value);
-        writer.ch((char)(dumpOrdinal & 0xFF));
-        writer.u16le(step);
-        ++dumpOrdinal;
+        if (dumpOrdinal >= dumpCount) {
+            dumpStage = DUMP_STAGE_ARP_HEADER;
+        }
     }
-    if (dumpOrdinal >= count) {
+    if (dumpStage == DUMP_STAGE_ARP_HEADER && writer.remaining() >= 16) {
+        writer.str("A 4\n");
+        dumpStage = DUMP_STAGE_ARP_BODY;
+        dumpArpIndex = 0;
+        queued = true;
+    }
+    if (dumpStage == DUMP_STAGE_ARP_BODY) {
+        while (dumpArpIndex < 4 && writer.remaining() >= 16) {
+            writeArpRecord(writer, dumpTimbre, dumpArpIndex);
+            ++dumpArpIndex;
+            queued = true;
+        }
+        if (dumpArpIndex >= 4) {
+            dumpStage = DUMP_STAGE_DONE;
+        }
+    }
+    if (dumpStage == DUMP_STAGE_DONE) {
         writer.str("OK\n");
         dumpActive = false;
+        queued = true;
     }
-    sendWriter();
+    if (queued) {
+        sendWriter();
+    }
 }
 
 void buildEventBatch() {
@@ -982,46 +1688,129 @@ void buildEventBatch() {
     writer.reset();
     bool queued = false;
     bool pending = false;
-    for (uint16_t i = 0; i < count; ++i) {
-        uint16_t seq1 = paramSeq[i];
-        if (seq1 == paramSentSeq[i]) {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (!isPfm3Timbre(t)) {
             continue;
         }
-        float value = paramValue[i];
-        uint16_t seq2 = paramSeq[i];
-        if (seq1 != seq2) {
-            pending = true;
-            continue;
-        }
-        if (writer.remaining() < 16) {
-            pending = true;
-            break;
-        }
-        Pfm3Param id = pfm3ParamFromOrdinal(i);
-        if ((uint16_t)id == PFM3_PARAM_NONE) {
-            paramSentSeq[i] = seq2;
-            continue;
-        }
-        uint16_t step = encodeStep(pfm3Desc(id), value);
-        writer.str("E ");
-        writer.u32(i);
-        writer.ch(' ');
-        writer.u32((uint32_t)step);
-        writer.ch('\n');
-        paramSentSeq[i] = seq2;
-        queued = true;
-    }
-    if (!pending) {
         for (uint16_t i = 0; i < count; ++i) {
-            if (paramSeq[i] != paramSentSeq[i]) {
+            uint16_t seq1 = paramSeq[t][i];
+            if (seq1 == paramSentSeq[t][i]) {
+                continue;
+            }
+            float value = paramValue[t][i];
+            uint16_t seq2 = paramSeq[t][i];
+            if (seq1 != seq2) {
+                pending = true;
+                continue;
+            }
+            if (writer.remaining() < 16) {
                 pending = true;
                 break;
+            }
+            Pfm3Param id = pfm3ParamFromOrdinal(i);
+            if ((uint16_t)id == PFM3_PARAM_NONE) {
+                paramSentSeq[t][i] = seq2;
+                continue;
+            }
+            uint16_t step = encodeStep(pfm3Desc(id), value);
+            writer.str("E ");
+            writer.u32((uint32_t)(t + 1));
+            writer.ch(' ');
+            writer.u32(i);
+            writer.ch(' ');
+            writer.u32((uint32_t)step);
+            writer.ch('\n');
+            paramSentSeq[t][i] = seq2;
+            queued = true;
+        }
+        if (writer.remaining() < 16) {
+            break;
+        }
+    }
+    if (!pending) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES && !pending; ++t) {
+            if (!isPfm3Timbre(t)) {
+                continue;
+            }
+            for (uint16_t i = 0; i < count; ++i) {
+                if (paramSeq[t][i] != paramSentSeq[t][i]) {
+                    pending = true;
+                    break;
+                }
             }
         }
     }
     paramsDirty = pending;
     if (queued) {
         sendWriter();
+    }
+}
+
+void processPush() {
+    if (!pushActive) {
+        return;
+    }
+
+    uint32_t now = HAL_GetTick();
+    uint32_t available = tud_cdc_available();
+    if (available == 0) {
+        if (now - pushLastMs > 2000) {
+            pushActive = false;
+            sendStr(kErrPushTimeout);
+        }
+        return;
+    }
+
+    uint32_t toRead = available > 64 ? 64 : available;
+    uint32_t n = tud_cdc_read(pushBuf, toRead);
+    if (n == 0) {
+        return;
+    }
+    pushLastMs = now;
+
+    for (uint32_t i = 0; i < n; ++i) {
+        uint8_t b = pushBuf[i];
+        if (pushNameFill < 4) {
+            pushName[pushNameFill++] = b;
+        } else {
+            pushFloatBytes[pushFloatFill++] = b;
+            if (pushFloatFill == 4) {
+                uint32_t bits = (uint32_t)pushFloatBytes[0] | ((uint32_t)pushFloatBytes[1] << 8) | ((uint32_t)pushFloatBytes[2] << 16) |
+                                ((uint32_t)pushFloatBytes[3] << 24);
+                float value;
+                memcpy(&value, &bits, sizeof(value));
+                int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushTarget - 31);
+                if (pushSampleIndex < pushSampleCount) {
+                    if (pushKind == DUMP_WAVE) {
+                        synthState.getStorage()->getUserWaveform()->setUserWaveformSample(index, pushSampleIndex, value);
+                    } else {
+                        synthState.getStorage()->getUserEnvCurve()->setUserEnvCurveSample(index, pushSampleIndex, value);
+                    }
+                }
+                ++pushSampleIndex;
+                pushFloatFill = 0;
+            }
+        }
+        --pushRemaining;
+        if (pushRemaining == 0) {
+            break;
+        }
+    }
+
+    if (pushRemaining == 0) {
+        int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushTarget - 31);
+        if (pushSampleIndex == pushSampleCount) {
+            if (pushKind == DUMP_WAVE) {
+                synthState.getStorage()->getUserWaveform()->finalizeUserWaveform(index, (const char*)pushName, pushSampleCount);
+            } else {
+                synthState.getStorage()->getUserEnvCurve()->finalizeUserEnvCurve(index, (const char*)pushName);
+            }
+            synthState.notifyDisplayNeedsRefresh();
+            sendStr("OK\n");
+        } else {
+            sendStr(kErrPushSize);
+        }
+        pushActive = false;
     }
 }
 
@@ -1043,6 +1832,8 @@ extern "C" void usbConsoleTask(void) {
             lineLen = 0;
             lineOverflow = false;
             paramsDirty = false;
+            pushActive = false;
+            pushRemaining = 0;
         }
     } else if (!wasConnected) {
         wasConnected = true;
@@ -1053,8 +1844,10 @@ extern "C" void usbConsoleTask(void) {
         if (count > kMaxEngineParams) {
             count = kMaxEngineParams;
         }
-        for (uint16_t i = 0; i < count; ++i) {
-            paramSentSeq[i] = paramSeq[i];
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            for (uint16_t i = 0; i < count; ++i) {
+                paramSentSeq[t][i] = paramSeq[t][i];
+            }
         }
         paramsDirty = false;
     }
@@ -1109,6 +1902,11 @@ extern "C" void usbConsoleTask(void) {
     }
 
     if (!tud_cdc_connected()) {
+        return;
+    }
+
+    if (pushActive) {
+        processPush();
         return;
     }
 

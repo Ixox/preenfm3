@@ -355,6 +355,16 @@ public:
         return fullState_.synthMode;
     }
 
+    void notifyDisplayNeedsRefresh() {
+        displayNeedsRefresh_ = true;
+    }
+
+    bool consumeDisplayNeedsRefresh() {
+        bool needsRefresh = displayNeedsRefresh_;
+        displayNeedsRefresh_ = false;
+        return needsRefresh;
+    }
+
     void newSysexBankReady();
 
     void slowTick();
@@ -398,6 +408,7 @@ private:
     char operatorNumber_;
 
     bool isPlayingNote_;
+    bool displayNeedsRefresh_ = false;
     char playingNote_;
     char playingTimbre_;
     bool storedIsPlayingNote_;
