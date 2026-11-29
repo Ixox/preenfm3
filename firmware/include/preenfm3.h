@@ -30,6 +30,9 @@ void preenfm3StartSai();
 float getCompInstrumentVolume(int t);
 float getCompInstrumentGainReduction(int t);
 float getCompInstrumentThreshold(int t);
+int compNeedsUiRedraw(int t);
+void clearCompUiRedraw(int t);
+void forceCompRedraw(int t);
 
 #ifdef __cplusplus
 }

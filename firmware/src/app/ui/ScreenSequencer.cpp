@@ -154,7 +154,6 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
         tft_->setCharColor(COLOR_WHITE);
         tft_->setCursorInPixel(210, Y_START_SEQ + 7 + inst * 27);
         tft_->print(sequencer_->getNumberOfBars(inst));
-
         break;
     }
     case 7:
@@ -250,7 +249,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
 
         tft_->setCharColor(COLOR_YELLOW);
         tft_->setCharBackgroundColor(COLOR_BLACK);
-        tft_->setCursorInPixel(X_START_STEP - 2 * Font_11x18.stepX, Y_START_SEQ + 10);
+        tft_->setCursorInPixel(X_START_STEP - 2 * Font_Large.stepX, Y_START_SEQ + 10);
         tft_->print(instrument + 1);
 
         tft_->setCursorInPixel(X_START_STEP, Y_START_SEQ + 10);
@@ -260,7 +259,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         stepCurrentInstrument_ = instrument;
         tft_->setCharColor(COLOR_CYAN_LIGHT);
         int seqNumber = sequencer_->getInstrumentStepSeq(instrument) + 1;
-        tft_->setCursorInPixel(200 + (seqNumber < 10 ? Font_11x18.stepX : 0), Y_START_SEQ + 10);
+        tft_->setCursorInPixel(200 + (seqNumber < 10 ? Font_Large.stepX : 0), Y_START_SEQ + 10);
         tft_->print(seqNumber);
 
         stepRedrawSequenceIndex_ = 0;
@@ -714,62 +713,19 @@ const char* ScreenSequencer::getSequenceName() {
     return sequencer_->getSequenceName();
 }
 
-void ScreenSequencer::slowTick() {
-
-    static float lastVolume[NUMBER_OF_TIMBRES];
-    static float lastGainReduction[NUMBER_OF_TIMBRES];
-    static float lastThreshold[NUMBER_OF_TIMBRES];
-    static bool lastCompressed[NUMBER_OF_TIMBRES];
-
-    if (seqMode_ != SEQ_MODE_STEP) {
-        for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
-
-            if (synthState_->mixerState_.instrumentState_[timbre].numberOfVoices > 0) {
-                float volume = getCompInstrumentVolume(timbre);
-                float gr = getCompInstrumentGainReduction(timbre);
-                float threshold = getCompInstrumentThreshold(timbre);
-                bool isCompressed = synthState_->mixerState_.instrumentState_[timbre].compressorType > 0;
-                // gr tend to slower reach 0
-                // Let'as accelerate when we don't want to draw the metter anymore
-                if (gr > -.1f) {
-                    gr = 0;
-                }
-                if (volume != lastVolume[timbre] || gr != lastGainReduction[timbre] || threshold != lastThreshold[timbre] ||
-                    isCompressed != lastCompressed[timbre]) {
-
-                    lastVolume[timbre] = volume;
-                    lastGainReduction[timbre] = gr;
-                    lastThreshold[timbre] = threshold;
-                    lastCompressed[timbre] = isCompressed;
-
-                    tft_->drawLevelMetter(26, Y_START_SEQ + 7 + timbre * 27 + 20, 150, 6, 5, volume, isCompressed, gr, threshold);
-                    // One meter per slow tick keeps the TFT action queue safe.
-                    break;
-                }
-            }
-        }
+bool ScreenSequencer::getMeterGeometry(int timbre, Rect& rect) {
+    if (seqMode_ == SEQ_MODE_STEP) {
+        return false;
     }
-    // Not sure it's a good idea to add level metter in the step seq
-    //    else {
-    //        if (synthState->mixerState.instrumentState[stepCurrentInstrument].numberOfVoices > 0) {
-    //            float volume = getCompInstrumentVolume(stepCurrentInstrument);
-    //            float gr = getCompInstrumentGainReduction(stepCurrentInstrument);
-    //            // gr tend to slower reach 0
-    //            // Let'as accelerate when we don't want to draw the metter anymore
-    //            if (gr > -.1f) {
-    //                gr = 0;
-    //            }
-    //            if ((volume != lastVolume[stepCurrentInstrument] || gr != lastGainReduction[stepCurrentInstrument])) {
-    //
-    //                lastVolume[stepCurrentInstrument] = volume;
-    //                lastGainReduction[stepCurrentInstrument] = gr;
-    //
-    //                bool isCompressed = synthState->mixerState.instrumentState[stepCurrentInstrument].compressorType > 0;
-    //                tft->drawLevelMetter(5, Y_STEP_LEVEL_METTER,
-    //                    235, 3, 5, volume, isCompressed, gr);
-    //            }
-    //        }
-    //    }
+
+    rect.x = 50;
+    rect.y = Y_START_SEQ + 7 + timbre * 27 + 18;
+    rect.w = 106;
+    rect.h = 6;
+    return true;
+}
+
+void ScreenSequencer::slowTick() {
 }
 
 void ScreenSequencer::cleanCurrentState() {

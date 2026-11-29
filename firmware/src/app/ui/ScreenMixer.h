@@ -62,7 +62,7 @@ public:
     void setReverbParamVisible(bool visible);
 
     void displayMixerValue(int timbre);
-    void drawMixerMeter(int timbre);
+    bool getMeterGeometry(int timbre, Rect& rect);
     void refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus);
     void slowTick();
     void newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, float newValue, int& refreshStatus);

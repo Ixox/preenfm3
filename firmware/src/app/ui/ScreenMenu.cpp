@@ -190,7 +190,7 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
 
         tft_->setCharBackgroundColor(menuTheme.screenBackground);
         tft_->setCharColor(menuTheme.headerVersion);
-        tft_->setCursorInPixel(240 - 7 * PFM3_FIRMWARE_VERSION_STRLEN, 25);
+        tft_->setCursorInPixel(240 - Font_Small.stepX * PFM3_FIRMWARE_VERSION_STRLEN - 1, 25);
         tft_->printSmallChars(PFM3_FIRMWARE_VERSION);
 
 #ifdef DEBUG
@@ -1109,76 +1109,76 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
     switch (synthState_->fullState_.currentMenuItem->menuState) {
     case MENU_PRESET_LOAD_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - bank");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - preset");
         break;
     case MENU_PRESET_SAVE_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - save in file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - save in preset");
         break;
     case MENU_SEQUENCER_SAVE_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - save in file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - save in sequence");
         break;
     case MENU_SEQUENCER_LOAD_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - load from file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - sequence");
         break;
     case MENU_MIXER_LOAD_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - mixer file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - mixer");
         break;
     case MENU_MIXER_SAVE_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - save in mixer file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - save in mixer");
         break;
     case MENU_PRESET_LOAD_SELECT_DX7_BANK:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - dx7 sysex file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("d - preset");
         break;
     case MENU_PRESET_SAVE_ENTER_NAME:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("    save in file");
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     case MENU_MIXER_SAVE_ENTER_NAME:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("    save in mixer file");
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 6 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
         tft_->printSmallChars("    save in sequence file");
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     case MENU_PRESET_RANDOMIZER:
@@ -1190,27 +1190,27 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
         tft_->print("Indices   Modulation");
         break;
     case MENU_SD_CREATE_PRESET_FILE:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 7 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 7 * Font_Large.stepY + 6);
         tft_->printSmallChars("    Create preset bank");
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     case MENU_SD_CREATE_MIXER_FILE:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 7 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 7 * Font_Large.stepY + 6);
         tft_->printSmallChars("    Create mixer bank");
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     case MENU_SD_CREATE_SEQUENCE_FILE:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 7 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 7 * Font_Large.stepY + 6);
         tft_->printSmallChars("    Create sequence file");
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     case MENU_SD_RENAME_MIXER_ENTER_NAME:
     case MENU_SD_RENAME_PRESET_ENTER_NAME:
     case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
-        tft_->setCursorInPixel(1 * Font_11x18.stepX, 8 * Font_11x18.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
         tft_->printSmallChars("a - move    d - change char");
         break;
     default:
@@ -1266,7 +1266,7 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_IN_PROGRESS:
     case MENU_DONE: {
         bool isError = fullState->currentMenuItem->menuState == MENU_ERROR || fullState->currentMenuItem->menuState == MENU_CANCEL;
-        tft_->fillArea(0, 12 * Font_11x18.stepY, 240, Font_11x18.stepY, menuTheme.screenBackground);
+        tft_->fillArea(0, 12 * Font_Large.stepY, 240, Font_Large.stepY, menuTheme.screenBackground);
         tft_->setCharBackgroundColor(menuTheme.screenBackground);
         tft_->setCharColor(isError ? menuTheme.statusError : menuTheme.statusInfo);
         tft_->setCursor(8, 12);
@@ -1447,7 +1447,7 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
 
 void ScreenMenu::menuBack(const MenuItem* oldMenuItem, FullState* fullState) {
 
-    int y = menuStateRow_ * Font_11x18.stepY;
+    int y = menuStateRow_ * Font_Large.stepY;
     tft_->fillArea(0, y, 240, 260 - y, menuTheme.screenBackground);
 
     menuStateRow_--;
@@ -1498,7 +1498,7 @@ void ScreenMenu::displayPatchSelect(int presetNumber, const char* name) {
 }
 
 void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid) {
-    tft_->fillArea(0, 10 * Font_11x18.stepY, 240, Font_11x18.stepY, menuTheme.screenBackground);
+    tft_->fillArea(0, 10 * Font_Large.stepY, 240, Font_Large.stepY, menuTheme.screenBackground);
 
     if (!valid) {
         return;
@@ -1681,7 +1681,7 @@ void ScreenMenu::drawConfigRowValue(uint8_t row) {
         }
     }
 
-    int x = 240 - 2 - length * Font_7x10.stepX;
+    int x = 240 - 2 - length * Font_Small.stepX;
     if (x < 0) {
         x = 0;
     }
@@ -1709,7 +1709,7 @@ void ScreenMenu::drawConfigValueLine() {
 
     tft_->setCharColor(configEditMode_ ? menuTheme.configValueTitleEditing : menuTheme.configValueTitle);
     int titleLength = getLength(midiConfig[item].title);
-    int titleX = (240 - titleLength * Font_7x10.stepX) / 2;
+    int titleX = (240 - titleLength * Font_Small.stepX) / 2;
     if (titleX < 0) {
         titleX = 0;
     }
@@ -1722,7 +1722,7 @@ void ScreenMenu::drawConfigValueLine() {
 
     if (valueName != nullptr) {
         int length = getLength(valueName);
-        int x = (240 - length * Font_11x18.stepX) / 2;
+        int x = (240 - length * Font_Large.stepX) / 2;
         if (x < 0) {
             x = 0;
         }
@@ -1735,7 +1735,7 @@ void ScreenMenu::drawConfigValueLine() {
             v /= 10;
             length++;
         }
-        int x = (240 - length * Font_11x18.stepX) / 2;
+        int x = (240 - length * Font_Large.stepX) / 2;
         tft_->setCursorInPixel(x, CONFIG_VALUE_Y);
         tft_->print(value);
     }

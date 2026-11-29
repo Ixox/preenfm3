@@ -51,6 +51,9 @@ public:
     void displayParamValue(int encoder, TFT_COLOR color);
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue);
     void slowTick();
+    bool getMeterGeometry(int timbre, Rect& rect);
+    void getMeterColors(int timbre, MeterColors& colors);
+    bool getMeterVertical(int timbre);
 
     bool isPresetModifed(int timbre) {
         return presetModifed_[timbre];

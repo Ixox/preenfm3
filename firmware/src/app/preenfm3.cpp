@@ -86,6 +86,7 @@ volatile bool readyForTFT = false;
 uint32_t tftCpt = 0;
 uint32_t oscilloMillis = 1;
 uint32_t cpuUsageMillis = 1;
+uint32_t meterMillis = 1;
 uint32_t saturatedOutputMillis = 0;
 
 uint32_t ledCpt = 0;
@@ -260,6 +261,11 @@ void preenfm3Loop() {
             tft.setCursorInPixel(5, 25);
             tft.printSmallChar(ili9341NumberOfErrors);
         }
+    }
+
+    if (unlikely((currentMillis - meterMillis) >= 25)) {
+        meterMillis = currentMillis;
+        fmDisplay3.refreshMeter();
     }
 
     tft.processActions(TFT_MAX_ACTIONS_PER_LOOP);
@@ -611,6 +617,18 @@ float getCompInstrumentGainReduction(int t) {
 
 float getCompInstrumentThreshold(int t) {
     return synth.getCompInstrument(t).getThresh();
+}
+
+int compNeedsUiRedraw(int t) {
+    return synth.getCompInstrument(t).needsUiRedraw();
+}
+
+void clearCompUiRedraw(int t) {
+    synth.getCompInstrument(t).clearUiRedraw();
+}
+
+void forceCompRedraw(int t) {
+    synth.getCompInstrument(t).forceRedraw();
 }
 
 #ifdef __cplusplus

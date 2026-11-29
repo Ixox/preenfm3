@@ -76,8 +76,19 @@ public:
         return gr_;
     }
 
+    bool needsUiRedraw() const {
+        return needsUiRedraw_;
+    }
+    void clearUiRedraw() {
+        needsUiRedraw_ = false;
+    }
+    void forceRedraw() {
+        needsUiRedraw_ = true;
+    }
+
 private:
     float getGain(float sample);
+    void latchUiRedraw();
 
     // transfer function
     float threshdB_; // threshold (dB)
@@ -92,6 +103,11 @@ private:
     uint8_t keydBMaxCpt_;
     uint8_t kneeQuarterdB_;
     uint8_t makeupQuarterdB_;
+
+    // Meter snapshot for the UI (written from the audio path).
+    volatile bool needsUiRedraw_;
+    float meterVolume_;
+    float meterGr_;
 
 }; // end SimpleComp class
 

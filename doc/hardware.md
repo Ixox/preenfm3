@@ -276,8 +276,8 @@ The foreground buffer is subdivided during `TftDisplay::init()` (`lib/Src/TftDis
 
 | Buffer | Size | Purpose |
 |--------|------|---------|
-| `fgBigChars` | 22,968 B | 116 glyphs × 18 rows × 11 columns, A8 (`Font_11x18.numberOfChars = 116`, `font_large.c`) |
-| `fgSmallChars` | 6,720 B | 96 glyphs × 10 rows × 7 columns, A8 |
+| `fgBigChars` | 22,968 B | 116 glyphs × 18 rows × 11 columns, A8 (`Font_Large.numberOfChars = 116`, `font_large.c`) |
+| `fgSmallChars` | 9,216 B | 96 glyphs × 12 rows × 8 columns, A8 |
 | `fgSegmentDigit` | 2,160 B | 12 segment digits × 9 rows × 20 bytes |
 | `fgOscillo` | 16,160 B | Oscilloscope foreground, 160 × 101 A8 |
 | `fgAlgo` | 8,000 B | Algorithm visualizer foreground, 80 × 100 A8 |
@@ -307,12 +307,12 @@ Text uses a **composite approach**: background blocks are pre-filled in RGB565, 
 
 | Font | Size | Usage |
 |------|------|-------|
-| `Font_11x18` | 11×18 px | Main text; cursor cell is 11×20 |
-| `Font_7x10` | 7×10 px | Status bar / labels |
+| `Font_Large` | 11×18 px | Main text; cursor cell is 11×20 |
+| `Font_Small` | 8×12 px | Status bar / labels |
 
 Rendering pipeline:
 1. UI code calls `print()` / `printSmallChar()`, which enqueue one `TFTAction` per character.
-2. `TFT_DISPLAY_ONE_CHAR` uses `fgBigChars + glyph * 18 * 11`, `bgColorChar[bgColor]`, and the current text color. `TFT_DISPLAY_ONE_SMALL_CHAR` uses `fgSmallChars + glyph * 10 * 7`.
+2. `TFT_DISPLAY_ONE_CHAR` uses `fgBigChars + glyph * 18 * 11`, `bgColorChar[bgColor]`, and the current text color. `TFT_DISPLAY_ONE_SMALL_CHAR` uses `fgSmallChars + glyph * 12 * 8`.
 3. `TftDisplay::tic()` runs the DMA2D `M2M_BLEND` operation when DMA2D is free, then marks the affected part dirty.
 
 `print(const char*)`, `print(int)`, and `print(float)` are wrappers that decompose the value into character actions. `setCursor(x, y)` uses the 11×20 text cell; `setCursorInPixel(x, y)` positions directly in pixels.

@@ -4,8 +4,8 @@
 Usage:
   scripts/editfont [-l|-s|-d]
 
-  -l, --large   Font11x18 (default)
-  -s, --small   Font7x10
+  -l, --large   FontLarge (default)
+  -s, --small   FontSmall
   -d, --digit   segmentFont
 
 Click a glyph at the top, click/drag pixels in the zoomed view.  Overwrite
@@ -49,8 +49,8 @@ BIN_TOKEN_RE = re.compile(r"0[bB]([01]{8})")
 FONT_SPECS = {
     "large": {
         "path": os.path.join(FONT_DIR, "font_large.c"),
-        "decl": "static const uint16_t Font11x18",
-        "array_name": "Font11x18",
+        "decl": "static const uint16_t FontLarge",
+        "array_name": "FontLarge",
         "cell_w": 11,
         "cell_h": 18,
         "glyphs": 116,
@@ -59,9 +59,9 @@ FONT_SPECS = {
         "token_re": HEX_TOKEN_RE,
         "base": 16,
         "format": "hex",
-        "snippet_decl": "static const uint16_t Font11x18 [] = {",
-        "title": "Font11x18",
-        "save_name": "Font11x18.c",
+        "snippet_decl": "static const uint16_t FontLarge [] = {",
+        "title": "FontLarge",
+        "save_name": "FontLarge.c",
         "sel_cols": 16,
         "sel_cell_w": 28,
         "sel_cell_h": 46,
@@ -70,22 +70,22 @@ FONT_SPECS = {
     },
     "small": {
         "path": os.path.join(FONT_DIR, "font_small.c"),
-        "decl": "static const uint16_t Font7x10",
-        "array_name": "Font7x10",
-        "cell_w": 7,
-        "cell_h": 10,
+        "decl": "static const uint16_t FontSmall",
+        "array_name": "FontSmall",
+        "cell_w": 8,
+        "cell_h": 12,
         "glyphs": 96,
         "lines_per_glyph": 1,
         "shift": 8,
         "token_re": HEX_TOKEN_RE,
         "base": 16,
         "format": "hex",
-        "snippet_decl": "static const uint16_t Font7x10 [] = {",
-        "title": "Font7x10",
-        "save_name": "Font7x10.c",
+        "snippet_decl": "static const uint16_t FontSmall [] = {",
+        "title": "FontSmall",
+        "save_name": "FontSmall.c",
         "sel_cols": 16,
-        "sel_cell_w": 20,
-        "sel_cell_h": 28,
+        "sel_cell_w": 22,
+        "sel_cell_h": 32,
         "sel_zoom": 2,
         "default_selected": 45,
     },
@@ -168,7 +168,10 @@ class Glyph:
         for value in values:
             bits = value >> spec["shift"]
             self.rows.append(
-                [bool((bits >> (spec["cell_w"] - 1 - x)) & 1) for x in range(spec["cell_w"])]
+                [
+                    bool((bits >> (spec["cell_w"] - 1 - x)) & 1)
+                    for x in range(spec["cell_w"])
+                ]
             )
         self.orig_rows = [row[:] for row in self.rows]
 
@@ -219,13 +222,9 @@ class FontDocument:
         lines = self.lines
         spec = self.spec
         try:
-            self.start = next(
-                i for i, line in enumerate(lines) if spec["decl"] in line
-            )
+            self.start = next(i for i, line in enumerate(lines) if spec["decl"] in line)
             self.end = next(
-                i
-                for i in range(self.start + 1, len(lines))
-                if lines[i].strip() == "};"
+                i for i in range(self.start + 1, len(lines)) if lines[i].strip() == "};"
             )
         except StopIteration:
             raise FontFormatError(
@@ -303,9 +302,7 @@ class FontDocument:
                     out.append("    " + glyph.format_value(row, value) + ",")
             else:
                 out.append(
-                    ", ".join(
-                        glyph.format_value(i, v) for i, v in enumerate(values)
-                    )
+                    ", ".join(glyph.format_value(i, v) for i, v in enumerate(values))
                     + ",   // "
                     + glyph.label
                 )
@@ -379,12 +376,8 @@ class FontEditor:
         tk.Button(bottom, text="Overwrite", command=self.do_overwrite).pack(
             side="right", padx=4
         )
-        tk.Button(bottom, text="Save", command=self.do_save).pack(
-            side="right", padx=4
-        )
-        tk.Button(bottom, text="Quit", command=self.do_quit).pack(
-            side="right", padx=4
-        )
+        tk.Button(bottom, text="Save", command=self.do_save).pack(side="right", padx=4)
+        tk.Button(bottom, text="Quit", command=self.do_quit).pack(side="right", padx=4)
 
         root.bind("<plus>", self.on_zoom_in)
         root.bind("<equal>", self.on_zoom_in)
@@ -626,7 +619,7 @@ def build_parser():
         dest="font",
         action="store_const",
         const="large",
-        help="Font11x18 (default)",
+        help="FontLarge (default)",
     )
     group.add_argument(
         "-s",
@@ -634,7 +627,7 @@ def build_parser():
         dest="font",
         action="store_const",
         const="small",
-        help="Font7x10",
+        help="FontSmall",
     )
     group.add_argument(
         "-d",

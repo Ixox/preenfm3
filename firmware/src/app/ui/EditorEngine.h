@@ -32,6 +32,7 @@ class ScreenEditor;
 struct EditorTheme {
     TFT_COLOR pageLabelColor = COLOR_CYAN_LIGHT;
     TFT_COLOR pageLabelBackground = COLOR_NONE;
+    int16_t pageLabelPosY = LINE_ROW_NAME * Font_Large.stepY - 8;
     TFT_COLOR buttonBackground = COLOR_BLUE_DARK;
     TFT_COLOR buttonBackgroundInactive = COLOR_BLUE_DARK;
     TFT_COLOR buttonText = COLOR_WHITE;
@@ -51,6 +52,10 @@ struct EditorTheme {
     uint8_t oscilloY = 160;
     uint8_t algoX = 160;
     uint8_t algoY = 160;
+    // Level meter for the editor screen. Width 0 = no meter.
+    Rect meterRect = {0, 0, 0, 0};
+    MeterColors meterColors;
+    bool meterVertical = false;
 };
 
 enum CommonPage { COMMON_PAGE_NONE = -1, COMMON_PAGE_ARP_FX = 0, COMMON_PAGE_COUNT };
@@ -171,6 +176,21 @@ public:
     }
     // Tempo clock tick: refresh time-synced value feedback.
     virtual void slowTick() = 0;
+    // Level-meter rectangle for `timbre` on this page (false = no meter).
+    virtual bool getMeterGeometry(int timbre, Rect& rect) {
+        (void)timbre;
+        if (theme_.meterRect.w == 0) {
+            return false;
+        }
+        rect = theme_.meterRect;
+        return true;
+    }
+    void getMeterColors(MeterColors& colors) const {
+        colors = theme_.meterColors;
+    }
+    bool getMeterVertical() const {
+        return theme_.meterVertical;
+    }
     // Encoder `encoder` moved by `ticks`.
     virtual void encoderTurned(int encoder, int ticks) = 0;
     // Encoder moved while `button` is held (fine edit / page change).

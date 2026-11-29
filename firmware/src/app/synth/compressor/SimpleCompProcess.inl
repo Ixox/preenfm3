@@ -109,6 +109,7 @@ namespace chunkware_simple
         // No compressor ?
         if (threshdB_ > 100.0f) {
             gr_ = 0.0f;
+            latchUiRedraw();
             return 1.0f;
         }
 
@@ -143,8 +144,21 @@ namespace chunkware_simple
 
         // transfer function
         gr_ = envdB_ * ( ratio_ - 1.0f );   // gain reduction (dB, <= 0)
+        latchUiRedraw();
         float totalGaindB = gr_ + (makeupQuarterdB_ * 0.25f);
         return dB2lin( totalGaindB );       // convert combined gain reduction + make-up -> linear
+    }
+
+    //-------------------------------------------------------------
+    // Latch the value the UI would draw and flag it when it moved enough.
+    INLINE void SimpleComp::latchUiRedraw()
+    {
+        float volume = getCurrentVolume();
+        if (fabsf(volume - meterVolume_) > 0.25f || fabsf(gr_ - meterGr_) > 0.25f) {
+            meterVolume_ = volume;
+            meterGr_ = gr_;
+            needsUiRedraw_ = true;
+        }
     }
 
 }	// end namespace chunkware_simple

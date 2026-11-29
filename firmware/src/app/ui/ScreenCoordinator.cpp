@@ -23,6 +23,7 @@
 #include "ScreenTypes.h"
 #include "SynthState.h"
 #include "Timbre.h"
+#include "preenfm3.h"
 
 extern struct WaveTable waveTables[NUMBER_OF_WAVETABLES];
 
@@ -54,6 +55,7 @@ void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
         noteOnCounter_[k] = 0;
     }
     currentTimbre_ = 0;
+    nextMeterTimbre_ = 0;
 
     tft->clear();
 }
@@ -99,6 +101,62 @@ void ScreenCoordinator::refreshAllScreenByStep() {
     }
 }
 
+void ScreenCoordinator::forceAllMetterRedraw() {
+    for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
+        forceCompRedraw(timbre);
+    }
+}
+
+void ScreenCoordinator::refreshMeter() {
+    if (refreshStatus_ != 0 || tft_->getNumberOfPendingActions() > 0) {
+        return;
+    }
+
+    int timbre = nextMeterTimbre_;
+    nextMeterTimbre_ = (nextMeterTimbre_ + 1) % NUMBER_OF_TIMBRES;
+
+    if (!compNeedsUiRedraw(timbre)) {
+        return;
+    }
+
+    Rect rect;
+    MeterColors colors;
+    bool vertical = false;
+    bool visible = false;
+    switch (this->synthState_->fullState_.synthMode) {
+    case SYNTH_MODE_MIXER:
+        visible = mixer_->getMeterGeometry(timbre, rect);
+        break;
+    case SYNTH_MODE_EDITOR:
+        visible = editor_->getMeterGeometry(timbre, rect);
+        if (visible) {
+            editor_->getMeterColors(timbre, colors);
+            vertical = editor_->getMeterVertical(timbre);
+        }
+        break;
+    case SYNTH_MODE_SEQUENCER:
+        visible = sequencer_->getMeterGeometry(timbre, rect);
+        break;
+    default:
+        break;
+    }
+
+    clearCompUiRedraw(timbre);
+    if (!visible || this->synthState_->mixerState_.instrumentState_[timbre].numberOfVoices == 0) {
+        return;
+    }
+
+    float volume = getCompInstrumentVolume(timbre);
+    float gr = getCompInstrumentGainReduction(timbre);
+    float threshold = getCompInstrumentThreshold(timbre);
+    bool isCompressed = this->synthState_->mixerState_.instrumentState_[timbre].compressorType > 0;
+    if (gr > -.1f) {
+        gr = 0;
+    }
+
+    tft_->drawLevelMetter(rect.x, rect.y, rect.w, rect.h, colors, volume, isCompressed, gr, threshold, vertical);
+}
+
 void ScreenCoordinator::newPresetName(int timbre) {
     if (this->synthState_->getSynthMode() == SYNTH_MODE_MIXER) {
         mixer_->refreshInstrument(timbre);
@@ -110,6 +168,7 @@ void ScreenCoordinator::newPresetName(int timbre) {
 }
 
 void ScreenCoordinator::newTimbre(int timbre) {
+    forceAllMetterRedraw();
     currentTimbre_ = timbre;
     editor_->newTimbre(timbre);
 
@@ -131,6 +190,7 @@ void ScreenCoordinator::newTimbre(int timbre) {
 }
 
 void ScreenCoordinator::newMixerEdit(int oldButton, int newButton) {
+    forceAllMetterRedraw();
     tft_->pauseRefresh();
 
     if (((oldButton == BUTTONID_MIXER_GLOBAL || newButton == BUTTONID_MIXER_GLOBAL) && (oldButton != newButton)) ||
@@ -173,7 +233,7 @@ void ScreenCoordinator::newMixerValueFromExternal(int timbre, int mixerValueType
  */
 
 void ScreenCoordinator::newSynthMode(FullState* fullState) {
-
+    forceAllMetterRedraw();
     endRefreshStatus_ = 0;
 
     switch (fullState->synthMode) {
@@ -229,7 +289,7 @@ void ScreenCoordinator::menuBack(const MenuItem* oldMenuItem, FullState* fullSta
 // VisualInfo
 
 void ScreenCoordinator::midiClock(bool show) {
-    int x = 240 - 4 * Font_7x10.stepX;
+    int x = 240 - 4 * Font_Small.stepX;
     int y = 1;
     tft_->setCursorInPixel(x, y);
     switch (this->synthState_->fullState_.synthMode) {
@@ -261,8 +321,8 @@ void ScreenCoordinator::midiClock(bool show) {
 }
 
 void ScreenCoordinator::noteOn(int timbre, bool show) {
-    int x = 240 - (3 - (timbre % 3)) * Font_7x10.stepX;
-    int y = 1 + (timbre / 3) * Font_7x10.stepY;
+    int x = 240 - (3 - (timbre % 3)) * Font_Small.stepX;
+    int y = 1 + (timbre / 3) * Font_Small.stepY;
     tft_->setCursorInPixel(x, y);
     switch (this->synthState_->fullState_.synthMode) {
     case SYNTH_MODE_MIXER:
@@ -339,6 +399,7 @@ void ScreenCoordinator::newMixerValue(uint8_t valueType, uint8_t timbre, float o
 }
 
 void ScreenCoordinator::newScreenPage(FullState* fullState) {
+    forceAllMetterRedraw();
     if (unlikely(fullState->synthMode == SYNTH_MODE_REINIT_TFT)) {
         tft_->reset();
     } else {

@@ -62,7 +62,7 @@ const char* engineDisplay[] = {
     SynthEngineFactory::getEngineDisplayName(SYNTH_ENGINE_BYOS), SynthEngineFactory::getEngineDisplayName(SYNTH_ENGINE_DRUM909)};
 const char* enableNames[] = {"Off", "On"};
 const char* levelMeterWhere[] = {"Off", "Mix", "All"};
-const char* scalaMapNames[] = {"Keybrd", "Continu"};
+const char* scalaMapNames[] = {"keyb", "cont"};
 const char* mpeOptions[] = {"No", "MPE48", "MPE36", "MPE24", "MPE12", "MPE0"};
 const char* reverbPresets[] = {"XSmal1", "XSmal2", "XSmal3", "SmlDrk", "SmlWrm", "SmlBrt", "MedDrk", "MedWrm", "MedBrt", "LrgDrk",
                                "LrgWrm", "LrgBrt", "XLgDrk", "XLgWrm", "XLgBrt", "Glue",   "Hall",   "Cave",   "Aptmnt"};
@@ -438,7 +438,7 @@ void* ScreenMixer::getValuePointer(int valueType, int encoder) {
 }
 
 void ScreenMixer::displayMixerValueInteger(int timbre, int x, int value) {
-    tft_->setCursorInPixel(18 * Font_11x18.stepX + 4, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+    tft_->setCursorInPixel(18 * Font_Large.stepX + 4, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
     if (value >= 0 && value < 100 && timbre < 18) {
         tft_->print(' ');
     }
@@ -497,7 +497,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
     if (!synthState_->mixerState_.instrumentState_[timbre].scalaEnable &&
         (mixerValueType == MIXER_VALUE_SCALA_MAPPING || mixerValueType == MIXER_VALUE_SCALA_SCALE)) {
         tft_->setCharColor(mixerTheme.timbreMuted);
-        tft_->setCursorInPixel(18 * Font_11x18.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->setCursorInPixel(18 * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print("N/A");
         return;
     }
@@ -512,7 +512,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
         for (dotIndex = 0; dotIndex < 7 && scalaName[dotIndex] != '.'; dotIndex++)
             ;
 
-        tft_->setCursorInPixel(238 - dotIndex * Font_7x10.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE + 4);
+        tft_->setCursorInPixel(238 - dotIndex * Font_Small.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE + 4);
         tft_->printSmallChars(scalaName, dotIndex);
         break;
     }
@@ -525,7 +525,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
             if ((out % 3) != 0) {
                 // Mono, no panning
                 tft_->setCharColor(mixerTheme.timbreMuted);
-                tft_->setCursorInPixel(20 * Font_11x18.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+                tft_->setCursorInPixel(20 * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
                 tft_->print('-');
                 return;
             }
@@ -548,7 +548,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
     }
     case DISPLAY_TYPE_FLOAT: {
         float toDisplay = *((float*)valueP);
-        tft_->setCursorInPixel((toDisplay >= 100.0f ? 15 : 16) * Font_11x18.stepX + 4, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->setCursorInPixel((toDisplay >= 100.0f ? 15 : 16) * Font_Large.stepX + 4, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print(toDisplay);
         break;
     }
@@ -602,7 +602,7 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
 
         if (!isGlobalSettings) {
             // Small preset name at x=20, meter below it at x=20.
-            tft_->setCursorInPixel(20, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE + 2);
+            tft_->setCursorInPixel(20, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
             if (unlikely(timbre == 0 && synthState_->mixerState_.MPE_inst1_ > 0)) {
                 tft_->printSmallChars(synthState_->getTimbreName(timbre));
                 tft_->setCursoraddXY(4, 4);
@@ -611,7 +611,6 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
             } else {
                 tft_->printSmallChars(synthState_->getTimbreName(timbre));
             }
-            drawMixerMeter(timbre);
         } else {
             tft_->setCursorInPixel(22, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
             refreshMixerRowGlobalOptions(globalSettingPage, timbre);
@@ -632,7 +631,7 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
         uint8_t buttonState = synthState_->fullState_.buttonState[BUTTONID_MIXER_FIRST_BUTTON + synthState_->fullState_.mixerCurrentEdit];
         const char* valueTitle = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit]->state[buttonState]->stateLabel;
         int len = getLength(valueTitle);
-        tft_->setCursorInPixel(240 - len * Font_11x18.stepX, 50);
+        tft_->setCursorInPixel(240 - len * Font_Large.stepX, 50);
         tft_->setCharBackgroundColor(mixerTheme.screenBackground);
         tft_->setCharColor(mixerTheme.valueTitle);
         tft_->print(valueTitle);
@@ -808,29 +807,22 @@ void ScreenMixer::newMixerValueFromExternal(uint8_t valueType, uint8_t timbre, f
     }
 }
 
-void ScreenMixer::drawMixerMeter(int timbre) {
-    if (synthState_->mixerState_.instrumentState_[timbre].numberOfVoices == 0) {
-        return;
-    }
-
-    float volume = getCompInstrumentVolume(timbre);
-    float gr = getCompInstrumentGainReduction(timbre);
-    float threshold = getCompInstrumentThreshold(timbre);
-    bool isCompressed = synthState_->mixerState_.instrumentState_[timbre].compressorType > 0;
-    if (gr > -.1f) {
-        gr = 0;
+bool ScreenMixer::getMeterGeometry(int timbre, Rect& rect) {
+    const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit];
+    bool isGlobalSettings = currentButton->state[0]->mixerValueType == MIXER_VALUE_GLOBAL_SETTINGS_1;
+    if (isGlobalSettings) {
+        return false;
     }
 
     // Preset name at x=20, meter at x=20..169.
-    tft_->drawLevelMetter(20, Y_MIXER + timbre * HEIGHT_MIXER_LINE + 14, 150, 8, 4, volume, isCompressed, gr, threshold);
+    rect.x = 20;
+    rect.y = Y_MIXER + timbre * HEIGHT_MIXER_LINE + 14;
+    rect.w = 150;
+    rect.h = 8;
+    return true;
 }
 
 void ScreenMixer::slowTick() {
-    static float lastVolume[NUMBER_OF_TIMBRES];
-    static float lastGainReduction[NUMBER_OF_TIMBRES];
-    static float lastThreshold[NUMBER_OF_TIMBRES];
-    static bool lastCompressed[NUMBER_OF_TIMBRES];
-
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         if (valueChangedCounter_[timbre] > 0) {
             valueChangedCounter_[timbre]--;
@@ -838,37 +830,6 @@ void ScreenMixer::slowTick() {
                 tft_->setCharBackgroundColor(COLOR_BLACK);
                 tft_->setCharColor(COLOR_WHITE);
                 displayMixerValue(timbre);
-            }
-        }
-    }
-
-    const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit];
-    bool isGlobalSettings = currentButton->state[0]->mixerValueType == MIXER_VALUE_GLOBAL_SETTINGS_1;
-
-    if (!isGlobalSettings) {
-        for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
-            if (synthState_->mixerState_.instrumentState_[timbre].numberOfVoices > 0) {
-                float volume = getCompInstrumentVolume(timbre);
-                float gr = getCompInstrumentGainReduction(timbre);
-                float threshold = getCompInstrumentThreshold(timbre);
-                bool isCompressed = synthState_->mixerState_.instrumentState_[timbre].compressorType > 0;
-                // gr tend to slower reach 0
-                // Let'as accelerate when we don't want to draw the metter anymore
-                if (gr > -.1f) {
-                    gr = 0;
-                }
-                if (volume != lastVolume[timbre] || gr != lastGainReduction[timbre] || threshold != lastThreshold[timbre] ||
-                    isCompressed != lastCompressed[timbre]) {
-
-                    lastVolume[timbre] = volume;
-                    lastGainReduction[timbre] = gr;
-                    lastThreshold[timbre] = threshold;
-                    lastCompressed[timbre] = isCompressed;
-
-                    drawMixerMeter(timbre);
-                    // One meter per slow tick keeps the TFT action queue safe.
-                    break;
-                }
             }
         }
     }

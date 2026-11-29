@@ -38,7 +38,8 @@ namespace chunkware_simple {
 //-------------------------------------------------------------
 SimpleComp::SimpleComp()
     : AttRelEnvelope(10.0, 100.0), threshdB_(0.0), ratio_(1.0), envdB_(DC_OFFSET), previousGain_(1.0f), keydBMax_(-100.0f),
-      keydBMaxTmp_(-100.0f), gr_(0.0f), keydBMaxCpt_(0), kneeQuarterdB_(0), makeupQuarterdB_(0) {
+      keydBMaxTmp_(-100.0f), gr_(0.0f), keydBMaxCpt_(0), kneeQuarterdB_(0), makeupQuarterdB_(0), needsUiRedraw_(true),
+      meterVolume_(-100.0f), meterGr_(0.0f) {
 }
 
 //-------------------------------------------------------------
@@ -74,6 +75,9 @@ void SimpleComp::setMakeup(float makeupdB) {
 void SimpleComp::initRuntime(void) {
     envdB_ = DC_OFFSET;
     previousGain_ = 1.0f;
+    needsUiRedraw_ = true;
+    meterVolume_ = -100.0f;
+    meterGr_ = 0.0f;
 }
 
 //-------------------------------------------------------------

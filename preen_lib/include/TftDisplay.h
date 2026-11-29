@@ -148,6 +148,17 @@ struct TFTAction {
 // Fill baseline in Y units. 0 = centre line, 49 = lowest visible row.
 #define OSCILLO_FILL_BASELINE_Y 49
 
+// Level meters span 0 dBFS down to -METER_DB_RANGE dB, whatever their width.
+#define METER_DB_RANGE 60
+
+struct MeterColors {
+    TFT_COLOR low;
+    TFT_COLOR mid;
+    TFT_COLOR high;
+    MeterColors(TFT_COLOR low = COLOR_GREEN, TFT_COLOR mid = COLOR_YELLOW, TFT_COLOR high = COLOR_RED) : low(low), mid(mid), high(high) {
+    }
+};
+
 #define PFM_IS_DMA2D_READY() (hdma2d.Instance->CR & DMA2D_CR_START) == 0
 #define PFM_START_DMA2D()                                                                                                                  \
     do {                                                                                                                                   \
@@ -256,8 +267,8 @@ public:
         bHasJustBeenCleared_ = false;
     }
 
-    void drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint8_t pixelPerDb, float volume, bool isComp, float gr,
-                         float thresholdDb);
+    void drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, const MeterColors& colors, float volume, bool isComp,
+                         float gr, float thresholdDb, bool vertical = false);
 
     bool mustBeReset() {
         return tftMustBeReset_;

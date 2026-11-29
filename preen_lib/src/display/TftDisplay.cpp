@@ -25,10 +25,10 @@
 #define likely(x)   __builtin_expect((x), 1)
 #define unlikely(x) __builtin_expect((x), 0)
 
-// Static buffer must fit Font_11x18.numberOfChars (116).
+// Static buffer must fit Font_Large.numberOfChars (116).
 #define TFT_FOREGROUND_BIG_CHARS (116 * 11 * 18)
-// Static buffer must fit Font_7x10.numberOfChars (96).
-#define TFT_FOREGROUND_SMALL_CHARS (96 * 7 * 10)
+// Static buffer must fit Font_Small.numberOfChars (96).
+#define TFT_FOREGROUND_SMALL_CHARS (96 * 8 * 12)
 #define TFT_FOREGROUND_OSCILLO     (160 * 101)
 #define TFT_FOREGROUND_ALGO        (80 * 100)
 #define TFT_FOREGROUND_ENTRIES     (TFT_FOREGROUND_BIG_CHARS + TFT_FOREGROUND_SMALL_CHARS + TFT_FOREGROUND_OSCILLO + TFT_FOREGROUND_ALGO)
@@ -161,13 +161,13 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     int tftTmpIndex = 0;
 
     fgBigChars_ = &tftForeground[tftTmpIndex];
-    const uint16_t* bigData = static_cast<const uint16_t*>(Font_11x18.data);
+    const uint16_t* bigData = static_cast<const uint16_t*>(Font_Large.data);
 
-    for (int ch = 0; ch < Font_11x18.numberOfChars; ch++) {
-        int index = ch * Font_11x18.height;
-        for (int i = 0; i < Font_11x18.height; i++) {
+    for (int ch = 0; ch < Font_Large.numberOfChars; ch++) {
+        int index = ch * Font_Large.height;
+        for (int i = 0; i < Font_Large.height; i++) {
             uint32_t b = bigData[index + i];
-            for (int j = 0; j < Font_11x18.width; j++) {
+            for (int j = 0; j < Font_Large.width; j++) {
                 if ((b << j) & 0x8000) {
                     tftForeground[tftTmpIndex++] = 0xff;
                 } else {
@@ -182,14 +182,14 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     tftTmpIndex *= 4;
 
     fgSmallChars_ = &tftForeground[tftTmpIndex];
-    const uint16_t* smallData = static_cast<const uint16_t*>(Font_7x10.data);
+    const uint16_t* smallData = static_cast<const uint16_t*>(Font_Small.data);
 
-    for (int ch = 0; ch < Font_7x10.numberOfChars; ch++) {
-        int index = ch * Font_7x10.height;
-        for (int i = 0; i < Font_7x10.height; i++) {
+    for (int ch = 0; ch < Font_Small.numberOfChars; ch++) {
+        int index = ch * Font_Small.height;
+        for (int i = 0; i < Font_Small.height; i++) {
             uint32_t b = smallData[index + i];
-            for (int j = 0; j < Font_7x10.width; j++) {
-                if ((b << (j + 1)) & 0x8000) {
+            for (int j = 0; j < Font_Small.width; j++) {
+                if ((b << j) & 0x8000) {
                     tftForeground[tftTmpIndex++] = 0xff;
                 } else {
                     tftForeground[tftTmpIndex++] = 0x0;
@@ -454,14 +454,14 @@ void TftDisplay::processActionStep() {
             MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_A8);
             WRITE_REG(hdma2d.Instance->BGCOLR, tftPalette[currentAction_.param5]);
             offset = currentAction_.param2 * 240 + currentAction_.param1;
-            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 7);
+            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 8);
             MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
-            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (10 | (7 << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgSmallChars_ + currentAction_.param3 * 10 * 7));
+            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (12 | (8 << DMA2D_POSITION_NLR_PL)));
+            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgSmallChars_ + currentAction_.param3 * 12 * 8));
             WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)bgCharAlpha_);
             WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
 
-            setDirtyArea(currentAction_.param2, 10);
+            setDirtyArea(currentAction_.param2, 12);
 
             currentAction_.actionType = 0;
             PFM_START_DMA2D();
@@ -852,13 +852,13 @@ void TftDisplay::pushToTftError() {
 }
 
 void TftDisplay::setCursor(uint8_t x, uint16_t y) {
-    cursorX_ = x * Font_11x18.stepX;
-    cursorY_ = y * Font_11x18.stepY;
+    cursorX_ = x * Font_Large.stepX;
+    cursorY_ = y * Font_Large.stepY;
 }
 
 void TftDisplay::setCursorSmallChar(uint8_t x, uint16_t y) {
-    cursorX_ = x * Font_7x10.stepX;
-    cursorY_ = y * Font_7x10.stepY;
+    cursorX_ = x * Font_Small.stepX;
+    cursorY_ = y * Font_Small.stepY;
 }
 
 void TftDisplay::setCursorInPixel(uint8_t x, uint16_t y) {
@@ -990,7 +990,7 @@ void TftDisplay::print(const char* str, TFT_COLOR color, TFT_COLOR bgColor) {
 }
 
 void TftDisplay::printSpaceTillEndOfLine() {
-    while (this->cursorX_ <= 240 - Font_11x18.stepX) {
+    while (this->cursorX_ <= 240 - Font_Large.stepX) {
         print(' ');
     }
 }
@@ -1056,7 +1056,7 @@ void TftDisplay::print(char c, TFT_COLOR color, TFT_COLOR bgColor) {
     newAction.param4 = color;
     newAction.param5 = bgColor;
     tftActions_.insert(newAction);
-    cursorX_ += Font_11x18.stepX;
+    cursorX_ += Font_Large.stepX;
 }
 
 void TftDisplay::print(char c) {
@@ -1064,7 +1064,7 @@ void TftDisplay::print(char c) {
     newAction.actionType = TFT_DISPLAY_ONE_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c <= 32 + Font_11x18.numberOfChars)) {
+    if ((c >= 32) && (c <= 32 + Font_Large.numberOfChars)) {
         newAction.param3 = c - 32;
     } else {
         newAction.param3 = 3;
@@ -1072,7 +1072,7 @@ void TftDisplay::print(char c) {
     newAction.param4 = charColor_;
     newAction.param5 = charBackgroundColor_;
     tftActions_.insert(newAction);
-    cursorX_ += Font_11x18.stepX;
+    cursorX_ += Font_Large.stepX;
 }
 
 void TftDisplay::printSmallChar(char c) {
@@ -1080,7 +1080,7 @@ void TftDisplay::printSmallChar(char c) {
     newAction.actionType = TFT_DISPLAY_ONE_SMALL_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c < 32 + Font_7x10.numberOfChars)) {
+    if ((c >= 32) && (c < 32 + Font_Small.numberOfChars)) {
         newAction.param3 = c - 32;
     } else {
         newAction.param3 = 3;
@@ -1088,7 +1088,7 @@ void TftDisplay::printSmallChar(char c) {
     newAction.param4 = charColor_;
     newAction.param5 = charBackgroundColor_;
     tftActions_.insert(newAction);
-    cursorX_ += Font_7x10.stepX;
+    cursorX_ += Font_Small.stepX;
 }
 
 void TftDisplay::oscilloRrefresh() {
@@ -1436,7 +1436,7 @@ void TftDisplay::drawButton(const char* label, uint16_t y, uint8_t dyLine2, uint
     while (label[++len] != 0)
         ;
 
-    x = x - len * Font_11x18.stepX / 2;
+    x = x - len * Font_Large.stepX / 2;
     y = y + 1;
 
     if (numberOfStates > 0) {
@@ -1462,7 +1462,7 @@ void TftDisplay::drawSimpleButton(const char* label, uint16_t y, uint8_t dyLine2
     while (label[++len] != 0)
         ;
 
-    x = x - len * Font_11x18.stepX / 2;
+    x = x - len * Font_Large.stepX / 2;
     y = y + 1;
 
     setCharColor(color);
@@ -1531,7 +1531,7 @@ void TftDisplay::drawSimpleBorderButton(const char* label, uint16_t y, uint8_t d
     while (label[++len] != 0)
         ;
 
-    x = x - len * Font_11x18.stepX / 2;
+    x = x - len * Font_Large.stepX / 2;
     y = y + 1;
 
     setCharColor(color);
@@ -1583,21 +1583,73 @@ void TftDisplay::printFloatWithSpace(float value) {
     }
 }
 
-void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint8_t pixelPerDb, float volume, bool isComp,
-                                 float gr, float thresholdDb) {
+void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, const MeterColors& colors, float volume,
+                                 bool isComp, float gr, float thresholdDb, bool vertical) {
     const uint8_t x0 = (uint8_t)x;
 
-    // Empty rectangle: gray outline, black inside.
-    fillArea(x0, y, (uint8_t)width, 1, COLOR_GRAY_DARK);
-    fillArea(x0, y + height - 1, (uint8_t)width, 1, COLOR_GRAY_DARK);
-    fillArea(x0, y, 1, height, COLOR_GRAY_DARK);
-    fillArea(x0 + width - 1, y, 1, height, COLOR_GRAY_DARK);
-    fillArea(x0 + 1, y + 1, (uint8_t)(width - 2), height - 2, COLOR_BLACK);
+    // One fill for the whole rectangle: the 1 px border stays visible, the
+    // interior is fully repainted by the bar and the black remainder below.
+    fillArea(x0, y, (uint8_t)width, height, COLOR_GRAY_DARK);
 
     const int innerX = x0 + 1;
     const int innerY = y + 1;
     const int innerWidth = width - 2;
     const int innerHeight = height - 2;
+
+    if (vertical) {
+        const float pixelPerDb = (float)innerHeight / METER_DB_RANGE;
+
+        int barH = (int)(innerHeight + (volume + gr) * pixelPerDb);
+        if (barH < 0) {
+            barH = 0;
+        } else if (barH > innerHeight) {
+            barH = innerHeight;
+        }
+
+        const int lowEnd = innerHeight * 70 / 100;
+        const int midEnd = innerHeight * 90 / 100;
+
+        if (barH > 0) {
+            int lowH = barH < lowEnd ? barH : lowEnd;
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - lowH), (uint8_t)innerWidth, lowH, colors.low);
+        }
+        if (barH > lowEnd) {
+            int midH = (barH < midEnd ? barH : midEnd) - lowEnd;
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - lowEnd - midH), (uint8_t)innerWidth, midH, colors.mid);
+        }
+        if (barH > midEnd) {
+            int highH = barH - midEnd;
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - barH), (uint8_t)innerWidth, highH, colors.high);
+        }
+        if (barH < innerHeight) {
+            fillArea((uint8_t)innerX, (uint16_t)innerY, (uint8_t)innerWidth, innerHeight - barH, COLOR_BLACK);
+        }
+
+        // Gain reduction shown at the start (bottom) of the bar.
+        if (gr < -.5f) {
+            int grH = (int)(-gr * pixelPerDb);
+            if (grH > innerHeight) {
+                grH = innerHeight;
+            }
+            if (grH > 0) {
+                fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - grH), (uint8_t)innerWidth, grH, COLOR_ORANGE);
+            }
+        }
+
+        // Compressor threshold marker: 2 px tall line.
+        if (isComp) {
+            int threshH = (int)(innerHeight + thresholdDb * pixelPerDb);
+            if (threshH < 0) {
+                threshH = 0;
+            } else if (threshH > innerHeight - 2) {
+                threshH = innerHeight - 2;
+            }
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - threshH - 2), (uint8_t)innerWidth, 2, COLOR_WHITE);
+        }
+        return;
+    }
+
+    const float pixelPerDb = (float)innerWidth / METER_DB_RANGE;
 
     int maxX = (int)(innerWidth + (volume + gr) * pixelPerDb);
     if (maxX < 0) {
@@ -1611,14 +1663,17 @@ void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_
 
     if (maxX > 0) {
         int greenWidth = maxX < greenEnd ? maxX : greenEnd;
-        fillArea((uint8_t)innerX, innerY, (uint8_t)greenWidth, innerHeight, COLOR_GREEN);
+        fillArea((uint8_t)innerX, innerY, (uint8_t)greenWidth, innerHeight, colors.low);
     }
     if (maxX > greenEnd) {
         int yellowWidth = (maxX < yellowEnd ? maxX : yellowEnd) - greenEnd;
-        fillArea((uint8_t)(innerX + greenEnd), innerY, (uint8_t)yellowWidth, innerHeight, COLOR_YELLOW);
+        fillArea((uint8_t)(innerX + greenEnd), innerY, (uint8_t)yellowWidth, innerHeight, colors.mid);
     }
     if (maxX > yellowEnd) {
-        fillArea((uint8_t)(innerX + yellowEnd), innerY, (uint8_t)(maxX - yellowEnd), innerHeight, COLOR_RED);
+        fillArea((uint8_t)(innerX + yellowEnd), innerY, (uint8_t)(maxX - yellowEnd), innerHeight, colors.high);
+    }
+    if (maxX < innerWidth) {
+        fillArea((uint8_t)(innerX + maxX), innerY, (uint8_t)(innerWidth - maxX), innerHeight, COLOR_BLACK);
     }
 
     // Gain reduction shown at the start of the bar.

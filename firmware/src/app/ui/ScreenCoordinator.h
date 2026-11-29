@@ -51,6 +51,7 @@ public:
     }
 
     void refreshAllScreenByStep();
+    void refreshMeter();
     void displayInstrumentNumber();
 
     void checkPresetModified(int timbre);
@@ -94,6 +95,10 @@ private:
 
     // Local value preset modified to know whether it's currently showing up
     int currentTimbre_;
+    // Next timbre to check when refreshing level meters.
+    int nextMeterTimbre_;
+
+    void forceAllMetterRedraw();
     // Midi info
     int noteOnCounter_[NUMBER_OF_TIMBRES];
 

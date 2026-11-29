@@ -117,7 +117,12 @@ EditorByos::EditorByos() {
     theme_.paramValueColor = COLOR_GREEN_LIGHT;
     theme_.paramValueChangedColor = COLOR_GREEN;
 
-    theme_.oscilloX = 8;
+    theme_.meterVertical = true;
+    theme_.meterRect.x = 226; // 240 - 12 - 2
+    theme_.meterRect.y = 160;
+    theme_.meterRect.w = 12;
+    theme_.meterRect.h = 100;
+    theme_.meterColors = {COLOR_YELLOW, COLOR_ORANGE, COLOR_RED};  
 }
 
 void EditorByos::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
@@ -331,13 +336,15 @@ void EditorByos::drawAlgorithm() {
     static const char* lines[] = {"Your", "Synth", "Here"};
     static const TFT_COLOR colors[] = {COLOR_YELLOW, COLOR_YELLOW_LIGHT, COLOR_YELLOW_DARK};
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
+    int startX = theme_.oscilloX + 160;
+    int areaWidth = 240 - startX - 16;
     for (int i = 0; i < 3; i++) {
         tft_->setCharColor(colors[(algoColorPhase_ + i) % 3]);
         int length = -1;
         while (lines[i][++length] != 0) {
         }
-        const int x = 168 + (72 - length * Font_11x18.stepX) / 2;
-        tft_->setCursorInPixel(x, 180 + i * Font_11x18.stepY);
+        const int x = startX + (areaWidth - length * Font_Large.stepX) / 2;
+        tft_->setCursorInPixel(x, 180 + i * Font_Large.stepY);
         tft_->print(lines[i]);
     }
 }
@@ -345,7 +352,7 @@ void EditorByos::drawAlgorithm() {
 void EditorByos::displayEditorTitle() {
     static const char* title = "B.Y.O.S.";
     static const int length = 8;
-    tft_->setCursorInPixel(120 - (length * Font_11x18.stepX) / 2, 60);
+    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
     tft_->print(title, COLOR_YELLOW, getTheme().backgroundColor);
 }
 

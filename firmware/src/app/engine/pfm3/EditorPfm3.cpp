@@ -45,6 +45,13 @@ EditorPfm3::EditorPfm3() {
     theme_.buttonBackground = COLOR_BLUE_DARK;
     theme_.buttonBackgroundInactive = COLOR_BLUE_VERY_DARK;
     theme_.buttonSelectorFilled = false;
+    theme_.oscilloY = 150;
+    theme_.algoY = 150;
+    theme_.meterRect.x = 0;
+    theme_.meterRect.y = 254;
+    theme_.meterRect.w = 240;
+    theme_.meterRect.h = 10;
+    theme_.meterColors = {COLOR_WHITE, COLOR_YELLOW, COLOR_RED};
 }
 
 const char* syncNames[] = {"Int", "Ext"};

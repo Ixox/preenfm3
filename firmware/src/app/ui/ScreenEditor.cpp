@@ -230,12 +230,12 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             const EditorTheme& engineTheme = engineEditor->getTheme();
             const TFT_COLOR background = engineTheme.backgroundColor;
             const TFT_COLOR labelBackground = engineTheme.pageLabelBackground;
-            const int pageLabelY = LINE_ROW_NAME * Font_11x18.stepY - 8;
+            const int pageLabelY = engineTheme.pageLabelPosY;
             const TFT_COLOR labelColor = labelBackground != COLOR_NONE ? labelBackground : background;
             tft_->pauseRefresh();
             tft_->fillArea(0, 40, 240, 120, background);
             tft_->fillArea(0, 270, 240, 30, background);
-            tft_->fillArea(0, pageLabelY - 1, 240, Font_11x18.stepY, labelColor);
+            tft_->fillArea(0, pageLabelY - 1, 240, Font_Large.stepY, labelColor);
             tft_->setCursorInPixel(0, pageLabelY);
             tft_->setCharBackgroundColor(labelColor);
             tft_->setCharColor(theme.pageLabelColor);
@@ -293,6 +293,39 @@ void ScreenEditor::slowTick() {
     if (engineEditor != nullptr && engineEditor != editor) {
         engineEditor->slowTick();
     }
+}
+
+bool ScreenEditor::getMeterGeometry(int timbre, Rect& rect) {
+    if (timbre != currentTimbre_) {
+        return false;
+    }
+    EditorEngine* editor = activeEditor();
+    if (editor != nullptr && editor->getMeterGeometry(timbre, rect)) {
+        return true;
+    }
+    EditorEngine* engineEditor = editorForEngine();
+    if (engineEditor != nullptr && engineEditor != editor) {
+        return engineEditor->getMeterGeometry(timbre, rect);
+    }
+    return false;
+}
+
+void ScreenEditor::getMeterColors(int timbre, MeterColors& colors) {
+    if (timbre != currentTimbre_) {
+        return;
+    }
+    EditorEngine* engineEditor = editorForEngine();
+    if (engineEditor != nullptr) {
+        engineEditor->getMeterColors(colors);
+    }
+}
+
+bool ScreenEditor::getMeterVertical(int timbre) {
+    if (timbre != currentTimbre_) {
+        return false;
+    }
+    EditorEngine* engineEditor = editorForEngine();
+    return engineEditor != nullptr && engineEditor->getMeterVertical();
 }
 
 struct Pfm3Preset* ScreenEditor::pfm3Preset() const {

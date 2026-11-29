@@ -2,8 +2,8 @@
 """Regenerate preenFM3 fonts from a TTF/OTF.
 
 Targets (one is required):
-  -l      large font (Font11x18)
-  -s      small font (Font7x10)
+  -l      large font (FontLarge)
+  -s      small font (FontSmall)
   -d      segment digits (segmentFont)
   -all    large, small and digit
 
@@ -42,10 +42,10 @@ ASCII_COUNT = ASCII_END - ASCII_START + 1
 SPECS = {
     "large": {
         "file": os.path.join("third_party", "fonts", "font_large.c"),
-        "array": "Font11x18",
-        "def": "FontDef Font_11x18",
-        "decl": "static const uint16_t Font11x18[] = {",
-        "data": "Font11x18",
+        "array": "FontLarge",
+        "def": "FontDef Font_Large",
+        "decl": "static const uint16_t FontLarge[] = {",
+        "data": "FontLarge",
         "width": 11,
         "height": 18,
         "count": 116,
@@ -62,18 +62,18 @@ SPECS = {
     },
     "small": {
         "file": os.path.join("third_party", "fonts", "font_small.c"),
-        "array": "Font7x10",
-        "def": "FontDef Font_7x10",
-        "decl": "static const uint16_t Font7x10[] = {",
-        "data": "Font7x10",
-        "width": 7,
-        "height": 10,
+        "array": "FontSmall",
+        "def": "FontDef Font_Small",
+        "decl": "static const uint16_t FontSmall[] = {",
+        "data": "FontSmall",
+        "width": 8,
+        "height": 12,
         "count": 96,
-        "stepX": 7,
-        "stepY": 10,
-        "size": 10,
+        "stepX": 8,
+        "stepY": 12,
+        "size": 12,
         "xoff": 0,
-        "baseline": 8,
+        "baseline": 10,
         "shift": 8,
         "ascii_count": 95,
         "kind": "row16",
@@ -152,10 +152,10 @@ def format_params(cfg):
     return "// font-params: " + " ".join(parts)
 
 
-def find_array(text, name):
-    match = re.search(r"%s\s*\[\s*\]\s*=\s*\{(.*?)\n\};" % re.escape(name), text, re.S)
+def find_array(text, decl):
+    match = re.search(r"%s(.*?)\n\};" % re.escape(decl), text, re.S)
     if not match:
-        sys.exit("%s array not found" % name)
+        sys.exit("%s array not found" % decl)
     return match
 
 
@@ -293,7 +293,7 @@ def process_target(target, font_path, threshold):
     if custom_count < 0:
         sys.exit("%s: count must be >= ascii_count" % target)
 
-    match = find_array(text, cfg["array"])
+    match = find_array(text, cfg["decl"])
     body = match.group(1)
     old_block = match.group(0)
     old_glyphs, old_comments = parse_glyphs(body, cfg["height"])
@@ -355,7 +355,7 @@ def build_parser():
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
-        "-l", "--large", action="store_true", help="large font (Font11x18)"
+        "-l", "--large", action="store_true", help="large font (FontLarge)"
     )
     group.add_argument("-s", "--small", action="store_true", help="small font")
     group.add_argument("-d", "--digit", action="store_true", help="segment digits")
