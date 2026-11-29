@@ -52,6 +52,8 @@ struct EditorTheme {
     uint8_t oscilloY = 160;
     uint8_t algoX = 160;
     uint8_t algoY = 160;
+    uint8_t oscilloW = 160;
+    uint8_t oscilloH = 100;
     // Level meter for the editor screen. Width 0 = no meter.
     Rect meterRect = {0, 0, 0, 0};
     MeterColors meterColors;

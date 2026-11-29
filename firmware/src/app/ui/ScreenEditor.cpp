@@ -147,6 +147,7 @@ void ScreenEditor::newTimbre(int timbre) {
     if (editor != nullptr) {
         const EditorTheme& theme = editor->getTheme();
         tft_->setOscilloPosition(theme.oscilloX, theme.oscilloY);
+        tft_->setOscilloSize(theme.oscilloW, theme.oscilloH);
         tft_->setAlgoPosition(theme.algoX, theme.algoY);
         editor->newTimbre();
     }
@@ -166,6 +167,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
     }
 
     tft_->setOscilloPosition(engineEditor->getTheme().oscilloX, engineEditor->getTheme().oscilloY);
+    tft_->setOscilloSize(engineEditor->getTheme().oscilloW, engineEditor->getTheme().oscilloH);
     tft_->setAlgoPosition(engineEditor->getTheme().algoX, engineEditor->getTheme().algoY);
 
     // The selected page may not exist for the current engine (e.g. after an
@@ -233,7 +235,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             const int pageLabelY = engineTheme.pageLabelPosY;
             const TFT_COLOR labelColor = labelBackground != COLOR_NONE ? labelBackground : background;
             tft_->pauseRefresh();
-            tft_->fillArea(0, 40, 240, 120, background);
+            tft_->fillArea(0, 40, 240, 100, background);
             tft_->fillArea(0, 270, 240, 30, background);
             tft_->fillArea(0, pageLabelY - 1, 240, Font_Large.stepY, labelColor);
             tft_->setCursorInPixel(0, pageLabelY);

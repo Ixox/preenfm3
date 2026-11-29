@@ -117,10 +117,13 @@ EditorByos::EditorByos() {
     theme_.paramValueColor = COLOR_GREEN_LIGHT;
     theme_.paramValueChangedColor = COLOR_GREEN;
 
+    theme_.oscilloX = 8;
+    theme_.oscilloW = 142;
+
     theme_.meterVertical = true;
-    theme_.meterRect.x = 226; // 240 - 12 - 2
+    theme_.meterRect.x = 216; // 208 + 8 
     theme_.meterRect.y = 160;
-    theme_.meterRect.w = 12;
+    theme_.meterRect.w = 16;
     theme_.meterRect.h = 100;
     theme_.meterColors = {COLOR_YELLOW, COLOR_ORANGE, COLOR_RED};  
 }
@@ -336,8 +339,8 @@ void EditorByos::drawAlgorithm() {
     static const char* lines[] = {"Your", "Synth", "Here"};
     static const TFT_COLOR colors[] = {COLOR_YELLOW, COLOR_YELLOW_LIGHT, COLOR_YELLOW_DARK};
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    int startX = theme_.oscilloX + 160;
-    int areaWidth = 240 - startX - 16;
+    int startX = theme_.oscilloX + theme_.oscilloW;
+    int areaWidth = 66;
     for (int i = 0; i < 3; i++) {
         tft_->setCharColor(colors[(algoColorPhase_ + i) % 3]);
         int length = -1;

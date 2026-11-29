@@ -11,9 +11,13 @@
 
 #include <string.h>
 
+#ifdef IMAGE_909
 #include "Drum909Logo.h"
+#endif
 #include "Drum909Params.h"
+#ifdef IMAGE_909
 #include "Drum909TitleLogo.h"
+#endif
 #include "ScreenEditor.h"
 #include "SynthState.h"
 #include "Timbre.h"
@@ -186,8 +190,18 @@ EditorDrum909::EditorDrum909() {
     theme_.buttonIndicatorActive = COLOR_WHITE;
     theme_.buttonIndicatorInactive = COLOR_BLACK;
 
-    theme_.oscilloX = 40;
-    theme_.oscilloY = 160;
+    // Logo starts at 17,145 and is 206x120
+    theme_.oscilloX = 17 + 50;
+    theme_.oscilloY = 145 + 37;
+    theme_.oscilloW = 111;
+    theme_.oscilloH = 48;
+
+    theme_.meterVertical = true;
+    theme_.meterRect.x = 17 + 170;
+    theme_.meterRect.y = 145 + 12;
+    theme_.meterRect.w = 14;
+    theme_.meterRect.h = 52;
+    theme_.meterColors = {COLOR_ORANGE_DARK, COLOR_ORANGE, COLOR_RED};
 }
 
 void EditorDrum909::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
@@ -227,14 +241,22 @@ Timbre* EditorDrum909::timbre() {
 }
 
 void EditorDrum909::drawAlgorithm() {
-    const EditorTheme& theme = getTheme();
-    tft_->drawLogoAt(&drum909LogoLeft, 0, theme.oscilloY);
-    tft_->drawLogoAt(&drum909LogoRight, 200, theme.oscilloY);
+#ifdef IMAGE_909
+    tft_->drawLogoAt(&drum909BgLogo, 17, 145);
+#else
+    tft_->fillArea(17, 145, 200, 117, COLOR_GRAY_MEDIUM);
+#endif
 }
 
 void EditorDrum909::displayEditorTitle() {
+#ifdef IMAGE_909
     // 240x64 asset centred in the free title band (y=21..159).
     tft_->drawLogoAt(&drum909TitleLogo, 0, 58);
+#else
+    const int length = sizeof("9 0 9") - 1;
+    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
+    tft_->print("9 0 9", COLOR_ORANGE, getTheme().backgroundColor);
+#endif
 }
 
 void EditorDrum909::drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) {

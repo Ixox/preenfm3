@@ -19,6 +19,7 @@
 #include "ili9341.h"
 #include "stm32h7xx_hal.h"
 #include "stm32h7xx_hal_rng.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,13 +30,13 @@
 #define TFT_FOREGROUND_BIG_CHARS (116 * 11 * 18)
 // Static buffer must fit Font_Small.numberOfChars (96).
 #define TFT_FOREGROUND_SMALL_CHARS (96 * 8 * 12)
-#define TFT_FOREGROUND_OSCILLO     (160 * 101)
+#define TFT_FOREGROUND_OSCILLO     (OSCILLO_MAX_WIDTH * (OSCILLO_MAX_HEIGHT + 2))
 #define TFT_FOREGROUND_ALGO        (80 * 100)
 #define TFT_FOREGROUND_ENTRIES     (TFT_FOREGROUND_BIG_CHARS + TFT_FOREGROUND_SMALL_CHARS + TFT_FOREGROUND_OSCILLO + TFT_FOREGROUND_ALGO)
 // Round up to 32 bytes (uint8_t entries) so the next buffer is 32-byte aligned.
 #define TFT_FOREGROUND_SIZE (((TFT_FOREGROUND_ENTRIES + 31) / 32) * 32)
 
-#define TFT_BACKGROUND_ENTRIES (160 * 100 + 80 * 100)
+#define TFT_BACKGROUND_ENTRIES (OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT + 80 * 100)
 // Round up to 16 uint16_t entries so the next buffer starts on a 32-byte boundary.
 #define TFT_BACKGROUND_SIZE (((TFT_BACKGROUND_ENTRIES + 15) / 16) * 16)
 
@@ -78,7 +79,7 @@ TftDisplay::TftDisplay() {
     currentActionStep_ = 0;
 
     oscilloSamplePeriod_ = PREENFM_FREQUENCY / 440;
-    oscilloSampleInc_ = oscilloSamplePeriod_ / OSCILLO_WIDTH;
+    oscilloSampleInc_ = oscilloSamplePeriod_ / oscilloW_;
     oscilloPhaseIndex_ = 0.0f;
     oscilloLowerFrequency_ = 440.0f;
     oscilloSmoothedValid_ = false;
@@ -204,8 +205,8 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
 
     fgOscillo_ = &tftForeground[tftTmpIndex];
 
-    memset(fgOscillo_, 0, 160 * 101);
-    tftTmpIndex += 160 * 101;
+    memset(fgOscillo_, 0, TFT_FOREGROUND_OSCILLO);
+    tftTmpIndex += TFT_FOREGROUND_OSCILLO;
 
     fgAlgo_ = &tftForeground[tftTmpIndex];
     memset(fgAlgo_, 0, 80 * 100);
@@ -224,17 +225,8 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     // BG OScillo
     bgOscillo_ = &tftBackground[bgIndex];
 
-    memset(bgOscillo_, 0, 160 * 100 * 2);
-    uint16_t oscilloColor = 0x0842;
-    for (int x = 0; x < 160; x++) {
-        bgOscillo_[x] = oscilloColor;
-        bgOscillo_[x + 99 * 160] = oscilloColor;
-    }
-    for (int y = 0; y < 100; y++) {
-        bgOscillo_[y * 160] = oscilloColor;
-        bgOscillo_[y * 160 + 159] = oscilloColor;
-    }
-    bgIndex += 160 * 100;
+    drawOscilloBorder();
+    bgIndex += OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT;
 
     bgAlgo_ = &tftBackground[bgIndex];
 
@@ -433,6 +425,7 @@ void TftDisplay::processActionStep() {
             offset = currentAction_.param2 * 240 + currentAction_.param1;
             MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 11);
             MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
+            MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
             MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (18 | (11 << DMA2D_POSITION_NLR_PL)));
             WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgBigChars_ + currentAction_.param3 * 18 * 11));
             WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)bgCharAlpha_);
@@ -456,6 +449,7 @@ void TftDisplay::processActionStep() {
             offset = currentAction_.param2 * 240 + currentAction_.param1;
             MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 8);
             MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
+            MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
             MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (12 | (8 << DMA2D_POSITION_NLR_PL)));
             WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgSmallChars_ + currentAction_.param3 * 12 * 8));
             WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)bgCharAlpha_);
@@ -484,6 +478,12 @@ void TftDisplay::processActionStep() {
         }
         break;
     case TFT_DRAW_OSCILLO:
+        // Drop a stale oscillo action (e.g. after leaving the editor) so it
+        // cannot overwrite the screen that is currently being drawn.
+        if (!oscilloEnabled_) {
+            currentAction_.actionType = 0;
+            break;
+        }
         // 2 steps
         // 0 : copy oscillo+background => tftMemory
         // 1 : copy back background=>oscillo
@@ -506,9 +506,10 @@ void TftDisplay::processActionStep() {
                 MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
 
                 offset = oscilloY_ * 240 + oscilloX_;
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 160);
-                MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (160 << DMA2D_POSITION_NLR_PL)));
+                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - oscilloW_);
+                MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, OSCILLO_MAX_WIDTH - oscilloW_);
+                MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, OSCILLO_MAX_WIDTH - oscilloW_);
+                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (oscilloH_ | (oscilloW_ << DMA2D_POSITION_NLR_PL)));
                 WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgOscillo_));
                 MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_RGB565);
                 WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)(bgOscillo_));
@@ -525,11 +526,12 @@ void TftDisplay::processActionStep() {
 
                 MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
                 // Output is rgb565 (16 bits) and we fill A8 (8 bits) so we can divide the height by 2
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (50 | (160 << DMA2D_POSITION_NLR_PL)));
+                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
+                           (((OSCILLO_MAX_HEIGHT + 2) / 2) | (OSCILLO_MAX_WIDTH << DMA2D_POSITION_NLR_PL)));
                 WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(fgOscillo_));
                 PFM_START_DMA2D();
                 currentAction_.actionType = 0;
-                setDirtyArea(oscilloY_, 100);
+                setDirtyArea(oscilloY_, oscilloH_);
             }
             break;
         }
@@ -585,6 +587,7 @@ void TftDisplay::processActionStep() {
                 MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
 
                 MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
+                MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
                 MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 80);
                 MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (80 << DMA2D_POSITION_NLR_PL)));
                 WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)fgAlgo_);
@@ -725,8 +728,9 @@ void TftDisplay::processActionStep() {
             // Load the 16-entry ARGB8888 CLUT into the foreground layer.
             if (PFM_IS_DMA2D_READY() && (hdma2d.Instance->FGPFCCR & DMA2D_FGPFCCR_START) == 0) {
                 WRITE_REG(hdma2d.Instance->FGCMAR, (uint32_t)logo->clut);
+                // CS is the number of 32-bit CLUT entries minus 1 (16 entries here).
                 MODIFY_REG(hdma2d.Instance->FGPFCCR, (DMA2D_FGPFCCR_CS | DMA2D_FGPFCCR_CCM),
-                           (64 << DMA2D_FGPFCCR_CS_Pos) | (DMA2D_CCM_ARGB8888 << DMA2D_FGPFCCR_CCM_Pos));
+                           (15 << DMA2D_FGPFCCR_CS_Pos) | (DMA2D_CCM_ARGB8888 << DMA2D_FGPFCCR_CCM_Pos));
                 SET_BIT(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_START);
 
                 currentAction_.param3 = 2;
@@ -1092,34 +1096,51 @@ void TftDisplay::printSmallChar(char c) {
 }
 
 void TftDisplay::oscilloRrefresh() {
-    float oscilloSampleReadPtr = oscilloSamplePeriod_ - oscilloPhaseIndexToUse_;
-    bool saturate = false;
-    int32_t maxYValue = 0;
-    float multiplier = olscilloYScale_ * 50.0f;
-    uint32_t total = 0;
-    for (int x = 0; x < 160; x++) {
-        // Use _usat on value before multiplying ?????
-        int8_t oValue = (int8_t)(oscilloFullPeriodSampl_[(int)oscilloSampleReadPtr] * multiplier);
-        total += abs(oValue);
-        if (unlikely(oValue > 50)) {
-            saturate = true;
-            oscilloYValue_[x] = 50;
-        } else if (unlikely(oValue < -50)) {
-            saturate = true;
-            oscilloYValue_[x] = -50;
-        } else {
-            oscilloYValue_[x] = oValue;
-        }
+    const int half = oscilloH_ / 2;
+    const int width = oscilloW_;
 
-        if (oValue > 0) {
-            if (unlikely(maxYValue < oValue)) {
-                maxYValue = oValue;
-            }
-        } else if (oValue < 0) {
-            if (unlikely(maxYValue < -oValue)) {
-                maxYValue = -oValue;
-            }
+    // Measure the raw peak before scaling, so autoscale still works when the
+    // sample is below one pixel.
+    float probePtr = oscilloSamplePeriod_ - oscilloPhaseIndexToUse_;
+    float peak = 0.0f;
+    for (int x = 0; x < width; x++) {
+        float v = fabsf(oscilloFullPeriodSampl_[(int)probePtr]);
+        if (unlikely(v > peak)) {
+            peak = v;
         }
+        probePtr += oscilloSampleInc_;
+    }
+
+    static constexpr float PEAK_FLOOR = 1e-4f;
+    static constexpr float TARGET_FRAC = 0.85f;
+    static constexpr float MIN_GAIN = 0.25f;
+    static constexpr float MAX_GAIN = 256.0f;
+    static constexpr float ATTACK = 0.5f;
+    static constexpr float RELEASE = 0.15f;
+
+    if (peak >= PEAK_FLOOR) {
+        float desired = TARGET_FRAC / peak;
+        if (desired < MIN_GAIN) {
+            desired = MIN_GAIN;
+        } else if (desired > MAX_GAIN) {
+            desired = MAX_GAIN;
+        }
+        float k = (desired > olscilloYScale_) ? ATTACK : RELEASE;
+        olscilloYScale_ += (desired - olscilloYScale_) * k;
+    }
+
+    float oscilloSampleReadPtr = oscilloSamplePeriod_ - oscilloPhaseIndexToUse_;
+    float multiplier = olscilloYScale_ * (float)half;
+    uint32_t total = 0;
+    for (int x = 0; x < width; x++) {
+        int oValue = (int)lrintf(oscilloFullPeriodSampl_[(int)oscilloSampleReadPtr] * multiplier);
+        if (unlikely(oValue > half)) {
+            oValue = half;
+        } else if (unlikely(oValue < -half)) {
+            oValue = -half;
+        }
+        oscilloYValue_[x] = (int8_t)oValue;
+        total += abs(oValue);
 
         oscilloSampleReadPtr += oscilloSampleInc_;
     }
@@ -1129,12 +1150,12 @@ void TftDisplay::oscilloRrefresh() {
     // Low-pass the displayed trace per column (alpha = 0.5). Reset on the
     // first frame or when the trace goes flat, so it never fades from zeros.
     if (resetTrace) {
-        for (int x = 0; x < OSCILLO_WIDTH; x++) {
+        for (int x = 0; x < width; x++) {
             oscilloSmoothedY_[x] = oscilloYValue_[x];
         }
         oscilloSmoothedValid_ = (total > 0);
     } else {
-        for (int x = 0; x < OSCILLO_WIDTH; x++) {
+        for (int x = 0; x < width; x++) {
             oscilloSmoothedY_[x] = (int8_t)(oscilloSmoothedY_[x] + (oscilloYValue_[x] - oscilloSmoothedY_[x]) / 2);
         }
     }
@@ -1142,11 +1163,11 @@ void TftDisplay::oscilloRrefresh() {
     // Keep the last frames for the phosphor trail.
     if (resetTrace) {
         for (int h = 0; h < OSCILLO_TRAIL_FRAMES; h++) {
-            memcpy(oscilloHistory_[h], oscilloSmoothedY_, OSCILLO_WIDTH);
+            memcpy(oscilloHistory_[h], oscilloSmoothedY_, width);
         }
         oscilloHistoryIndex_ = 0;
     } else {
-        memcpy(oscilloHistory_[oscilloHistoryIndex_], oscilloSmoothedY_, OSCILLO_WIDTH);
+        memcpy(oscilloHistory_[oscilloHistoryIndex_], oscilloSmoothedY_, width);
         oscilloHistoryIndex_ = (oscilloHistoryIndex_ + 1) % OSCILLO_TRAIL_FRAMES;
     }
 
@@ -1161,7 +1182,7 @@ void TftDisplay::oscilloRrefresh() {
     }
 
     if (total > 0) {
-        int indexMiddle = 50 * 160;
+        int indexMiddle = half * OSCILLO_MAX_WIDTH;
 
         // Draw the older frames first (oldest to newest) as dim points.
 #ifdef OSCILLO_TRAIL_FRAMES_NO
@@ -1170,42 +1191,31 @@ void TftDisplay::oscilloRrefresh() {
         for (int age = OSCILLO_TRAIL_FRAMES - 1; age >= 1; age--) {
             uint8_t slot = (latestSlot + OSCILLO_TRAIL_FRAMES - age) % OSCILLO_TRAIL_FRAMES;
             uint8_t alpha = trailAlpha[age];
-            for (int x = 0; x < OSCILLO_WIDTH; x++) {
-                fgOscillo_[indexMiddle + x + oscilloHistory_[slot][x] * 160] = alpha;
+            for (int x = 0; x < width; x++) {
+                fgOscillo_[indexMiddle + x + oscilloHistory_[slot][x] * OSCILLO_MAX_WIDTH] = alpha;
             }
         }
 #endif
 
-        for (int x = 0; x < 159; x++) {
+        for (int x = 0; x < width - 1; x++) {
             if (oscilloSmoothedY_[x] < (oscilloSmoothedY_[x + 1] - 1)) {
                 for (int oy = oscilloSmoothedY_[x]; oy < oscilloSmoothedY_[x + 1]; oy++) {
-                    fgOscillo_[indexMiddle + x + oy * 160] = 0xff;
+                    fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
                 }
             } else if (oscilloSmoothedY_[x] > (oscilloSmoothedY_[x + 1] + 1)) {
                 for (int oy = oscilloSmoothedY_[x]; oy > oscilloSmoothedY_[x + 1]; oy--) {
-                    fgOscillo_[indexMiddle + x + oy * 160] = 0xff;
+                    fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
                 }
             } else {
-                fgOscillo_[indexMiddle + x + oscilloSmoothedY_[x] * 160] = 0xff;
+                fgOscillo_[indexMiddle + x + oscilloSmoothedY_[x] * OSCILLO_MAX_WIDTH] = 0xff;
             }
         }
         // Ask for tft push and refresh
         TFTAction newAction;
         newAction.actionType = TFT_DRAW_OSCILLO;
-        // We don't want oscillo in red when saturation since we have olscilloYScale
-        // newAction.param1 = saturate ? 1 : 0;
         newAction.param1 = 0;
         newAction.param3 = 0;
         tftActions_.insert(newAction);
-
-        // Dynamically adjust olscilloYScale
-        if (saturate) {
-            olscilloYScale_ -= 1.0f;
-        } else {
-            if (maxYValue < 25 && olscilloYScale_ < 8.0f) {
-                olscilloYScale_ += 1.0f;
-            }
-        }
     }
     // We can start filling again the oscillo buffer
     oscilloDataWritePtr_ = 0;
@@ -1228,7 +1238,7 @@ void TftDisplay::oscilloNewLowerFrequency(float lf) {
     if (oscilloSamplePeriod_ > OSCILLO_BUFFER_SIZE / 2) {
         oscilloSamplePeriod_ = OSCILLO_BUFFER_SIZE / 2;
     }
-    oscilloSampleInc_ = (float)oscilloSamplePeriod_ / OSCILLO_WIDTH;
+    oscilloSampleInc_ = (float)oscilloSamplePeriod_ / oscilloW_;
 
     // Re-anchor the display low-pass on a note change (> 5%).
     if (oscilloLowerFrequency_ > 0.0f && (lf > oscilloLowerFrequency_ * 1.05f || lf < oscilloLowerFrequency_ * 0.95f)) {
@@ -1255,6 +1265,53 @@ void TftDisplay::oscilloRecord32Samples(float* samples) {
 void TftDisplay::setOscilloPosition(uint8_t x, uint8_t y) {
     oscilloX_ = x;
     oscilloY_ = y;
+}
+
+void TftDisplay::setOscilloEnabled(bool enabled) {
+    oscilloEnabled_ = enabled;
+}
+
+void TftDisplay::setOscilloSize(uint8_t w, uint8_t h) {
+    if (w < 3) {
+        w = 3;
+    }
+    if (w > OSCILLO_MAX_WIDTH) {
+        w = OSCILLO_MAX_WIDTH;
+    }
+    if (h < 3) {
+        h = 3;
+    }
+    if (h > OSCILLO_MAX_HEIGHT) {
+        h = OSCILLO_MAX_HEIGHT;
+    }
+    if (oscilloX_ + w > 240) {
+        w = 240 - oscilloX_;
+    }
+    if (oscilloY_ + h > 320) {
+        h = 320 - oscilloY_;
+    }
+    if (w == oscilloW_ && h == oscilloH_) {
+        return;
+    }
+    oscilloW_ = w;
+    oscilloH_ = h;
+    oscilloSampleInc_ = oscilloSamplePeriod_ / oscilloW_;
+    oscilloSmoothedValid_ = false;
+    oscilloHistoryIndex_ = 0;
+    drawOscilloBorder();
+}
+
+void TftDisplay::drawOscilloBorder() {
+    memset(bgOscillo_, 0, OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT * 2);
+    const uint16_t oscilloColor = 0x0842;
+    for (int x = 0; x < oscilloW_; x++) {
+        bgOscillo_[x] = oscilloColor;
+        bgOscillo_[x + (oscilloH_ - 1) * OSCILLO_MAX_WIDTH] = oscilloColor;
+    }
+    for (int y = 0; y < oscilloH_; y++) {
+        bgOscillo_[y * OSCILLO_MAX_WIDTH] = oscilloColor;
+        bgOscillo_[y * OSCILLO_MAX_WIDTH + oscilloW_ - 1] = oscilloColor;
+    }
 }
 
 void TftDisplay::setAlgoPosition(uint8_t x, uint8_t y) {

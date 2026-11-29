@@ -140,7 +140,9 @@ struct TFTAction {
     };
 };
 
-#define OSCILLO_WIDTH 160
+#define OSCILLO_WIDTH      160
+#define OSCILLO_MAX_WIDTH  200
+#define OSCILLO_MAX_HEIGHT 100
 // Two periods, so the displayed trace never has to wrap inside the buffer.
 #define OSCILLO_BUFFER_SIZE 2048
 // Stored frames for the phosphor trail (1 = no trail; max 5 with trailAlpha).
@@ -226,6 +228,8 @@ public:
     void oscilloNewLowerFrequency(float lf);
     void oscilloRecord32Samples(float* samples);
     void setOscilloPosition(uint8_t x, uint8_t y);
+    void setOscilloSize(uint8_t w, uint8_t h);
+    void setOscilloEnabled(bool enabled);
     void setAlgoPosition(uint8_t x, uint8_t y);
 
     void drawAlgoTable(const uint8_t* algoTable);
@@ -276,12 +280,14 @@ public:
     void reset();
 
 protected:
-    int8_t oscilloYValue_[OSCILLO_WIDTH];
-    int8_t oscilloSmoothedY_[OSCILLO_WIDTH];
-    int8_t oscilloHistory_[OSCILLO_TRAIL_FRAMES][OSCILLO_WIDTH];
+    int8_t oscilloYValue_[OSCILLO_MAX_WIDTH];
+    int8_t oscilloSmoothedY_[OSCILLO_MAX_WIDTH];
+    int8_t oscilloHistory_[OSCILLO_TRAIL_FRAMES][OSCILLO_MAX_WIDTH];
     uint8_t oscilloHistoryIndex_;
     bool oscilloSmoothedValid_;
     uint16_t* bgOscillo_;
+    uint8_t oscilloW_ = OSCILLO_WIDTH;
+    uint8_t oscilloH_ = OSCILLO_MAX_HEIGHT;
     RingBuffer<TFTAction, TFTACTION_BUFFER_SIZE> tftActions_;
     TFTAction currentAction_;
     uint8_t currentActionStep_;
@@ -295,6 +301,7 @@ private:
     void oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color);
 
     void processActionStep();
+    void drawOscilloBorder();
     void markRows(uint16_t y0, uint16_t y1);
     void clearRows(uint16_t y0, uint16_t y1);
     void markAllDirty();
@@ -302,6 +309,7 @@ private:
     bool findNextDirtyRun(uint16_t startRow, uint16_t& y0, uint16_t& y1) const;
 
     uint32_t lastOscilloSaturateTic_;
+    bool oscilloEnabled_ = false;
     uint32_t tftGetStatusMillis_;
     uint8_t* fgBigChars_;
     uint8_t* fgSmallChars_;

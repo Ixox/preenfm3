@@ -15,6 +15,7 @@
  */
 
 #include "ScreenMixer.h"
+#include "PersistenceMagic.h"
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
@@ -557,6 +558,21 @@ void ScreenMixer::displayMixerValue(int timbre) {
     }
 }
 
+static void engineMagic4(char* out, uint32_t magic) {
+    if (magic == PRESET_VERSION1 || magic == PRESET_VERSION2) {
+        out[0] = 'p';
+        out[1] = 'f';
+        out[2] = 'm';
+        out[3] = '3';
+    } else {
+        out[0] = (char)((magic >> 24) & 0xFF);
+        out[1] = (char)((magic >> 16) & 0xFF);
+        out[2] = (char)((magic >> 8) & 0xFF);
+        out[3] = (char)(magic & 0xFF);
+    }
+    out[4] = '\0';
+}
+
 void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus) {
     const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit];
     bool isGlobalSettings = currentButton->state[0]->mixerValueType == MIXER_VALUE_GLOBAL_SETTINGS_1;
@@ -585,8 +601,8 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
             break;
         }
 
-        // Number/name/meter-left only; the value area starts at x=160.
-        tft_->fillArea(0, Y_MIXER + timbre * HEIGHT_MIXER_LINE, 160, HEIGHT_MIXER_LINE, mixerTheme.screenBackground);
+        // Number/name/meter/magic only; the value area starts at x=170.
+        tft_->fillArea(0, Y_MIXER + timbre * HEIGHT_MIXER_LINE, 170, HEIGHT_MIXER_LINE, mixerTheme.screenBackground);
         tft_->setCharBackgroundColor(mixerTheme.screenBackground);
 
         // Big timbre number, top left.
@@ -611,6 +627,11 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
             } else {
                 tft_->printSmallChars(synthState_->getTimbreName(timbre));
             }
+            char magic[5];
+            engineMagic4(magic, synthState_->getTimbre(timbre)->getStorageMagic());
+            tft_->setCharColor(COLOR_GREEN_DARK);
+            tft_->setCursorInPixel(170 - 4 * Font_Small.stepX, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
+            tft_->printSmallChars(magic, 4);
         } else {
             tft_->setCursorInPixel(22, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
             refreshMixerRowGlobalOptions(globalSettingPage, timbre);
@@ -777,6 +798,8 @@ void ScreenMixer::refreshMixerRowGlobalOptions(int page, int row) {
 void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldValue, float newValue, int& refreshStatus) {
     if (mixerValue == MIXER_VALUE_ENGINE && oldValue != newValue) {
         synthState_->fullState_.mainPage = -1;
+        // Redraw this row so the engine magic follows the new engine.
+        refresh(19 - timbre, 19 - timbre);
     }
     tft_->setCharBackgroundColor(COLOR_BLACK);
     if (oldValue != newValue) {

@@ -21,6 +21,11 @@
 #include <stdint.h>
 #include <string.h>
 
+// Logo images. Comment out to compile the logo out and use a text/placeholder.
+#define IMAGE_PFM3
+#define IMAGE_909
+#define IMAGE_DX7
+
 // #define DEBUG 1
 
 #define likely(x)     __builtin_expect((x), 1)

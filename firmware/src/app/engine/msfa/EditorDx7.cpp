@@ -19,7 +19,9 @@
 
 #include "EditorDx7.h"
 
+#ifdef IMAGE_DX7
 #include "Dx7Logo.h"
+#endif
 #include "EditorDx7Algo.h"
 #include "ScreenEditor.h"
 
@@ -379,8 +381,14 @@ void EditorDx7::drawAlgorithm() {
 }
 
 void EditorDx7::displayEditorTitle() {
+#ifdef IMAGE_DX7
     // 240x52 asset centred in the free title band (y=21..159).
     tft_->drawLogoAt(&dx7Logo, 0, 64);
+#else
+    const int length = sizeof("DX7 / MSFA") - 1;
+    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
+    tft_->print("DX7 / MSFA", COLOR_GRAY_LIGHT, getTheme().backgroundColor);
+#endif
 }
 
 EditorSelectorKind EditorDx7::selectorKind(int button) const {

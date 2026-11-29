@@ -233,6 +233,7 @@ void ScreenCoordinator::newMixerValueFromExternal(int timbre, int mixerValueType
  */
 
 void ScreenCoordinator::newSynthMode(FullState* fullState) {
+    tft_->setOscilloEnabled(fullState->synthMode == SYNTH_MODE_EDITOR);
     forceAllMetterRedraw();
     endRefreshStatus_ = 0;
 

@@ -19,7 +19,9 @@
 
 #include "EditorPfm3.h"
 #include "EditorPfm3Algo.h"
+#ifdef IMAGE_PFM3
 #include "Pfm3Logo.h"
+#endif
 #include "Pfm3ParamUiData.h"
 #include "Pfm3Preset.h"
 #include "ScreenEditor.h"
@@ -45,13 +47,21 @@ EditorPfm3::EditorPfm3() {
     theme_.buttonBackground = COLOR_BLUE_DARK;
     theme_.buttonBackgroundInactive = COLOR_BLUE_VERY_DARK;
     theme_.buttonSelectorFilled = false;
-    theme_.oscilloY = 150;
-    theme_.algoY = 150;
-    theme_.meterRect.x = 0;
-    theme_.meterRect.y = 254;
-    theme_.meterRect.w = 240;
-    theme_.meterRect.h = 10;
-    theme_.meterColors = {COLOR_WHITE, COLOR_YELLOW, COLOR_RED};
+
+    theme_.oscilloX = 8;
+    theme_.oscilloY = 156;
+    theme_.oscilloW = 128;
+    theme_.oscilloH = 100;
+
+    theme_.algoX = 136;
+    theme_.algoY = 156;
+
+    theme_.meterVertical = true;
+    theme_.meterRect.x = 216; // 240 - (16 + 8);
+    theme_.meterRect.y = 156;
+    theme_.meterRect.w = 16;
+    theme_.meterRect.h = 100;
+    theme_.meterColors = {COLOR_BLUE, COLOR_YELLOW, COLOR_RED};
 }
 
 const char* syncNames[] = {"Int", "Ext"};
@@ -599,8 +609,14 @@ const char* EditorPfm3::getEngineName() const {
 }
 
 void EditorPfm3::displayEditorTitle() {
+#ifdef IMAGE_PFM3
     // 100x100 asset centred in the free title band (y=21..159).
     tft_->drawLogoAt(&pfm3Logo, 70, 40);
+#else
+    const int length = sizeof("preenfm3") - 1;
+    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
+    tft_->print("preenfm3", COLOR_BLUE_LIGHT, getTheme().backgroundColor);
+#endif
 }
 
 const struct EditorMenu* EditorPfm3::getEngineMenu(int page) const {
