@@ -1,25 +1,168 @@
 # Adding a new engine
 
-This is the short checklist for adding an engine beside PFM3 and DX7.
-The examples use **NewEngine**. A complete working third engine lives in
-`firmware/src/app/engine/byos/` (see its `README.md`).
+Adding an engine beside PFM3, DX7, BYOS and 909 is a folder plus **one line**.
+A complete working example lives in
+[`firmware/src/app/engine/byos/`](../firmware/src/app/engine/byos/): its
+`README.md` is the template to copy.
 
 An engine has two sides:
 
 - a **sound engine** (`SynthEngine`) that renders voices and owns its params;
 - an **editor** (`EditorEngine`) that draws and edits its pages.
 
-## Files to add
+The engine folder owns both, plus its registration, its `CMakeLists.txt` and any
+vendored DSP. The build and the core screens are driven by one central list.
+
+## What to add
 
 | File | Purpose |
 |------|---------|
 | `firmware/src/app/engine/newengine/NewEngine.h/.cpp` | `NewEngine : public SynthEngine` |
 | `firmware/src/app/engine/newengine/EditorNewEngine.h/.cpp` | `EditorNewEngine : public EditorEngine` (or `EditorParamPage`) |
+| `firmware/src/app/engine/newengine/NewEngineRegistration.cpp` | `EngineDescriptor` and the editor singleton |
+| `firmware/src/app/engine/newengine/CMakeLists.txt` | Sources, include dirs and optional deps |
 | optional `NewEngineParams.h` / `NewEngineVoiceState.h` | Engine params and per-voice state |
+| optional `newengine/third_party/` | Vendored DSP, assets or generators |
+
+## The one line: `EngineList.def`
+
+Add one line to
+[`firmware/src/app/engine/EngineList.def`](../firmware/src/app/engine/EngineList.def):
+
+```
+X(NEWENGINE, newengine, NewEngine, 4, newengine)
+```
+
+The fields are:
+
+- `ENUM` — suffix for `SYNTH_ENGINE_<ENUM>`.
+- `prefix` — symbol prefix for the descriptor (`<prefix>EngineDescriptor`).
+- `ClassName` — the `SynthEngine` subclass, used for `friend` declarations.
+- `stableId` — the byte stored in `MixerInstrumentState::engine`. Choose a free
+  value once and never change it.
+- `folder` — directory under `firmware/src/app/engine/`, used by CMake.
+
+The file has no include guard (it is included several times with a different
+`X`) and each `X(...)` line starts at column 0. Adding an engine is one line;
+removing it is deleting that line.
+
+## `EngineDescriptor` and registration
+
+[`EngineDescriptor.h`](../firmware/src/app/engine/EngineDescriptor.h) defines
+what the firmware consumes:
+
+```cpp
+struct EngineDescriptor {
+    SynthEngineType type;
+    const char* displayName;
+    const PresetMagicInfo* magics;
+    uint8_t magicCount;
+    SynthEngine* (*engineFor)(int timbre);
+    void (*initDsp)();
+    EditorEngine* (*editor)();
+    const EngineUiHooks* ui;
+    const EngineStorageHooks* storage;
+    const EngineConsoleHooks* console;
+};
+```
+
+The registration file provides it. Keep the magic constant in the engine header
+so the engine and the descriptor share it:
+
+```cpp
+// NewEngine.h
+constexpr uint32_t NEWENGINE_PRESET_MAGIC = 0x4E455731; // "NEW1"
+```
+
+```cpp
+// NewEngineRegistration.cpp
+#include "NewEngine.h"
+#include "EditorNewEngine.h"
+#include "engine/EngineDescriptor.h"
+
+static SynthEngine* newEngineFor(int timbre) {
+    static NewEngine engines[NUMBER_OF_TIMBRES];
+    return &engines[timbre];
+}
+
+static EditorNewEngine editorNewEngineInstance;
+static EditorEngine* newEngineEditorFactory() {
+    return &editorNewEngineInstance;
+}
+
+static const PresetMagicInfo newEngineMagics[] = {
+    {NEWENGINE_PRESET_MAGIC, SYNTH_ENGINE_NEWENGINE, "NEW"},
+};
+
+extern const EngineDescriptor newengineEngineDescriptor = {
+    SYNTH_ENGINE_NEWENGINE, "NEW",
+    newEngineMagics, 1,
+    newEngineFor, nullptr, newEngineEditorFactory,
+    nullptr, nullptr, nullptr
+};
+```
+
+Rules:
+
+- The descriptor must be `extern const`. A namespace-scope `const` object has
+  internal linkage in C++, so without `extern` the factory's own `extern`
+  declaration would not resolve.
+- Engine objects are function-local statics in the engine file. Do not put them
+  in the factory.
+- There is no init hook: `SynthEngine::init()` is virtual; the factory calls
+  `engineFor(t)->init(t, synthState)`.
+- `initDsp` is `nullptr` unless the engine has global DSP tables. Only DX7 has
+  one today (`Dx7SynthEngine::initGlobal()`).
+- `displayName` feeds the mixer selector; keep it short for the TFT big font.
+- The editor singleton lives next to the descriptor. `ScreenEditor` walks the
+  descriptor table and calls `editor()`; an engine without an editor sets it to
+  `nullptr`.
+- Each editor's `init()` inserts itself with `parent->insertEditor(this)`;
+  `ScreenEditor` does **not** insert it again.
+
+## The engine's `CMakeLists.txt`
+
+The folder declares its own build. Globs keep the source list current; vendored
+or generated inputs stay explicit:
+
+```cmake
+# firmware/src/app/engine/newengine/CMakeLists.txt
+file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+
+target_sources(preenfm3_firmware PRIVATE ${ENGINE_SOURCES})
+target_include_directories(preenfm3_firmware PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR})
+```
+
+For vendored code put it in a subdirectory (for example `third_party/`) and add
+that include dir, link target or generation step here. `*.cc` must be in the
+glob: some vendored engines use that extension. A generator (like the 909 WAV
+tool) also lives in this file, so it only runs when the engine is enabled.
+
+## What the core generates (no other edits)
+
+`firmware/CMakeLists.txt` excludes `src/app/engine/`, reads `EngineList.def`,
+and calls `add_subdirectory()` only for the listed folders. The same list
+generates:
+
+- the `SynthEngineType` enum, with explicit stable ids;
+- the factory descriptor table and `count/at/get/isEnabled/indexOf/init/initDsp`;
+- preset magic lookup (`PersistenceMagic.h` declares it, the factory implements
+  it);
+- the `Timbre`/`Voice` `friend class` declarations;
+- the `ScreenEditor` editor registration loop;
+- the `ScreenMixer` engine names and selector index↔type mapping.
+
+So a new engine needs no edits to `Common.h`, `PersistenceMagic.h`,
+`SynthEngineFactory`, `ScreenMixer`, `ScreenEditor`, `Timbre.h` or `Voice.h`.
 
 ## Sound engine
 
-Implement the core `SynthEngine` methods:
+Implement the core `SynthEngine` methods
+([interface](../firmware/src/app/synth/SynthEngine.h)):
 
 - `init(timbre, synthState)`
 - `afterNewParamsLoad()`
@@ -37,8 +180,8 @@ Implement the core `SynthEngine` methods:
 - `getStorageBlob()` / `loadStorageBlob()`
 
 Most other `SynthEngine` methods have default no-op implementations and can be
-ignored until needed (`setParamValue`, `serializePfm3Preset`,
-`loadDx7Patch`, MIDI clock, LFO helpers, ...).
+ignored until needed (`setParamValue`, `serializePfm3Preset`, `loadDx7Patch`,
+MIDI clock, LFO helpers, ...).
 
 Per-voice state: keep one static array indexed by `voice->slot()` and bind it
 from `bindVoice()`, like `Pfm3VoiceState` / the DX7 voice state.
@@ -46,6 +189,8 @@ from `bindVoice()`, like `Pfm3VoiceState` / the DX7 voice state.
 The engine owns its own parameter state. `Timbre` only owns
 `TimbreSharedParams` (arp, FX1/FX2, preset name); it never touches
 engine-specific parameters.
+
+`getStorageMagic()` must return the same value as the descriptor's magic.
 
 ## Arp/Fx (shared)
 
@@ -55,7 +200,7 @@ Arp, FX1 and FX2 are timbre-wide, not engine features. They live in
 If the engine should expose them:
 
 - In the editor, return `COMMON_PAGE_ARP_FX` from `getCommonPage(page)` for the
-  main page that should host the shared page (see Editor below).
+  main page that should host the shared page.
 - In `voicesNextBlock()`, after rendering each voice, call
   `voice->fxAfterBlock(matrixFilterFrequency, matrixFilterParam2,
   matrixFilterAmp)`. Use `0.0f, 0.0f, 0.0f` when the engine has no per-voice
@@ -93,9 +238,9 @@ opts in. Shared controls (Arp, FX1/FX2, mixer, sequencer) are handled by
 `MidiDecoder` and `Timbre::midiData()`: `Timbre::midiData()` intercepts
 `MIDI_DATA_CC` events with `decodeSharedControlChange()` +
 `getSharedParamId()` using the ids in `SharedParams.h` and applies them
-through `setSharedParamFromMidi(CommonParamId, value)`. Only unhandled CCs are forwarded to the
-engine. `MIDI_DATA_USER_CC` bypasses the shared decode so user CCs keep
-priority.
+through `setSharedParamFromMidi(CommonParamId, value)`. Only unhandled CCs are
+forwarded to the engine. `MIDI_DATA_USER_CC` bypasses the shared decode so user
+CCs keep priority.
 
 Notes and clock are generic. Pitch bend, aftertouch, NRPN and MPE are forwarded
 to the engine through `midiData()`.
@@ -161,11 +306,13 @@ editor.
 
 ## Editor
 
-Add `EditorNewEngine` and implement the required `EditorEngine` methods:
+Add `EditorNewEngine` and implement the required `EditorEngine` methods
+([interface](../firmware/src/app/ui/EditorEngine.h)):
 
-- `getEngineType()` → `SYNTH_ENGINE_NEWENGINE`
+- `getEngineType()` → `SYNTH_ENGINE_NEWENGINE` (generated by the `.def`)
 - `getEngineName()` → display name
-- `theme_` → engine UI colours (`EditorTheme`: page label, button background/text/state indicators, parameter names/values)
+- `theme_` → engine UI colours (`EditorTheme`: page label, button
+  background/text/state indicators, parameter names/values)
 - `getEngineMenu(page)` → menu for each engine page, or `nullptr`
 - `init(parent, synthState, tft)` → must call `parent->insertEditor(this)`
 - `drawEditorButton()`
@@ -179,9 +326,9 @@ Add `EditorNewEngine` and implement the required `EditorEngine` methods:
 Optional hooks:
 
 - `drawAlgorithm()`, `printPageHeader()`, `preparePage()`. If the engine draws
-  its algorithm diagram, put the command-stream tables in an `Editor<Engine>Algo`
-  helper class (see `EditorPfm3Algo`, `EditorDx7Algo`) and call
-  `tft_->drawAlgoTable(Editor<Engine>Algo::table(algo))`.
+  its algorithm diagram, put the command-stream tables in an
+  `Editor<Engine>Algo` helper class (see `EditorPfm3Algo`, `EditorDx7Algo`) and
+  call `tft_->drawAlgoTable(Editor<Engine>Algo::table(algo))`.
 - `newEngineParamValue()` for engine-specific param feedback
 - `getCommonPage(page)` to expose the shared Arp/Fx page as a main-menu
   button. Return `COMMON_PAGE_ARP_FX` for the page index that should host it
@@ -203,38 +350,38 @@ common-page behavior.
 
 `ScreenEditor` routing is automatic: `activeEditor()` uses
 `getEngineMenu()` / `getCommonPage()`, and `editorForEngine()` uses
-`getEngineType()`.
+`getEngineType()`. The editor is discovered through the descriptor, so
+`ScreenEditor.cpp` needs no edit.
 
-## Register the engine
+## Removing or disabling an engine
 
-1. `Common.h` — add `SYNTH_ENGINE_NEWENGINE` to `enum SynthEngineType`
-   **before** `SYNTH_ENGINE_COUNT`. Existing values must not change.
-2. `SynthEngineFactory.h/.cpp` — include `NewEngine.h`, add a static
-   `NewEngine newEngines_[NUMBER_OF_TIMBRES]`, init it in `init()` and return
-   it from `get()` for `SYNTH_ENGINE_NEWENGINE`. The current `get()` falls
-   back to PFM3 for unknown types, so add an explicit branch. Add a case to
-   `getEngineDisplayName()` (keep it short for the TFT big font, e.g. `"NEW"`).
-   If the engine needs one-time DSP tables, add `NewEngine::initGlobal()` and
-   call it from `SynthEngineFactory::initDsp()`.
-3. `PersistenceMagic.h` — add a `PRESET_NEWENGINE` magic and a
-   `PresetMagicInfo` row (`{ PRESET_NEWENGINE, SYNTH_ENGINE_NEWENGINE, "NEW" }`).
-   The magic must be a printable ASCII 4CC: the hex digits spell it
-   (`0x42594F53` = `"BYOS"`), even though it is stored little-endian.
-   `presetMagicInfo()` is the single source for magic → engine.
-4. `SynthEngineFactory.cpp` — no magic table change: it uses
-   `presetMagicInfo()`. `Timbre` and the storage layer then resolve the engine
-   automatically.
-5. `ScreenMixer.cpp` — no change: `engineDisplay[]` is built from
-   `SynthEngineFactory::getEngineDisplayName()`.
-6. `ScreenEditor.cpp` — include `EditorNewEngine.h`, add a static
-   `EditorNewEngine newEngineEditorInstance`, and call its `init()` in
-   `ScreenEditor::init()`.
+Delete its `X(...)` line. CMake no longer adds the folder, so the engine's
+sources, vendored DSP, generated tables and build steps disappear from the
+build; no `--gc-sections` reliance. Delete the folder or keep it dormant.
 
-CMake globs the firmware sources, so no build-file change is needed.
+Keep these when removing an engine:
+
+- **DX7**: `PRESET_DX7` (in `PersistenceMagic.h`), `DX7SysexFile` (in
+  `src/app/storage/`) and `hexter` (in `engine/pfm3/`) stay, so DX7 banks still
+  import as PFM3 patches.
+- **909**: everything is inside `engine/drum909/`; deleting the line also
+  removes the WAV generation and sample tables.
+- **PFM3**: cannot be excluded; it is the preset and parameter base.
+
+For a real exclusion check:
+
+```sh
+arm-none-eabi-nm build/firmware/preenfm3_firmware.elf | \
+    grep -E 'Dx7SynthEngine|EditorDx7|Drum909Engine|EditorDrum909|drum909_'
+arm-none-eabi-size -A build/firmware/preenfm3_firmware.elf
+```
+
+`nm` must print nothing for the removed engine, and `size -A` must show no
+`x0x_*`, `sintab`, `exp2tab` or `standardTuning`.
 
 ## Minimal smoke test
 
-- Select NewEngine in the mixer.
+- Select NewEngine in the mixer; the selector lists only built engines.
 - Play notes, check voice allocation and note off.
 - Open the editor, check every page and encoder.
 - Switch PFM3 ↔ NewEngine on the same timbre.

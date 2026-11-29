@@ -4,8 +4,8 @@ BYOS is an **example engine**, not a production engine. It is registered in the
 mixer so you can hear and edit it, but its purpose is to be copied and modified
 into your own `SynthEngine`.
 
-It is deliberately small: two additive oscillators, one linear AR envelope,
-seven parameters, a minimal editor and a simple MIDI CC map. It shows how
+It is deliberately small: one additive oscillator, one linear AR envelope,
+four parameters, a minimal editor and a simple MIDI CC map. It shows how
 little an engine needs to provide, and which files outside the engine/editor
 folder must be touched to register it.
 
@@ -14,27 +14,26 @@ folder must be touched to register it.
 | File | Content |
 |---|---|
 | `ByosParams.h` | Parameter ids, `ByosParams`, MIDI CC ids |
-| `ByosEngine.h/.cpp` | `ByosEngine : SynthEngine`, 2 × PFM3 `Osc`, AR envelope, persistence, CC |
+| `ByosEngine.h/.cpp` | `ByosEngine : SynthEngine`, one PFM3 `Osc`, AR envelope, persistence, CC |
 | `EditorByos.h/.cpp` | `EditorByos : EditorEngine`, `Engine` page (`OP`/`ENV`) and the shared `Arp/Fx` page |
 | `README.md` | This file |
 
-CMake globs `firmware/src/app/*.cpp` recursively, so no build-file change is
-needed.
+CMake adds this folder only when it is listed in `EngineList.def`; this folder's
+`CMakeLists.txt` globs its sources.
 
 ## Signal flow
 
 ```
 MIDI note → ByosEngine::noteOn
     allocate a global voice (Timbre::allocateVoice)
-    start 2 Osc (PFM3 wave tables) at the same note frequency
+    start one Osc (PFM3 wave tables) at the note frequency
     start a linear attack
 
 ByosEngine::voicesNextBlock (per block)
     per voice:
         envelope attack / sustain / release
-        op1 = Osc1.getNextSample(...)
-        op2 = Osc2.getNextSample(...)
-        out = (op1 * (1 - mix) + op2 * mix) * env * velocity
+        op1 = Osc.getNextSample(...)
+        out = op1 * env * velocity
         write the same value to L and R
 
 Timbre::voicesToTimbre mixes the voice blocks
@@ -50,33 +49,26 @@ PFM3 oscillator shapes are available (`sin`, `saw`, `square`, `sin²`,
 |---|---|---|---|---|
 | `BYOS_PARAM_OP1_WAVE` | op1 waveform | `0..OSC_SHAPE_LAST-1` | `SQUARE` | OP page, encoder 0 |
 | `BYOS_PARAM_OP1_MULTIPLIER` | op1 frequency multiplier | `0.25..4.0`, step `0.25` | `1.0` | OP page, encoder 1 |
-| `BYOS_PARAM_MIX` | `Mix 12` op1 ↔ op2 mix | `0..1`, step `0.05` | `0.5` | OP page, encoder 2 |
-| `BYOS_PARAM_OP2_WAVE` | op2 waveform | `0..OSC_SHAPE_LAST-1` | `SAW` | OP page, encoder 3 |
-| `BYOS_PARAM_OP2_MULTIPLIER` | op2 frequency multiplier | `0.25..4.0`, step `0.25` | `1.5` | OP page, encoder 4 |
 | `BYOS_PARAM_ATTACK` | attack time | `0..5 s` | `0.01 s` | ENV page, encoder 0 |
 | `BYOS_PARAM_RELEASE` | release time | `0..5 s` | `0.3 s` | ENV page, encoder 1 |
 
-`mix = 0` is op1 only, `mix = 1` is op2 only. The envelope is linear:
-0→1 on attack, current→0 on release. Velocity scales the amplitude linearly.
+The envelope is linear: 0→1 on attack, current→0 on release. Velocity scales
+the amplitude linearly.
 
 ## MIDI CC
 
 | CC | Parameter |
 |---|---|
 | 46 | op1 waveform |
-| 47 | op1 multiplier |
-| 48 | op2 waveform |
-| 49 | op2 multiplier |
-| 50 | mix |
-| 51 | attack |
-| 52 | release |
+| 48 | attack |
+| 49 | release |
 
-These are PFM3-specific CCs; they do not conflict at runtime because CC
-dispatch is per active engine. CC values are mapped linearly to each range;
-multipliers are quantized to the 16 steps `0.25..4.0`. The same CCs are sent
-back when a parameter changes in the editor (`midiParamFeedback`). Incoming
-CCs are applied with `propagateNewEngineParamValueFromExternal`, so they update
-audio and UI but are not echoed.
+These are BYOS-specific CCs; they do not conflict at runtime because CC
+dispatch is per active engine. CC values are mapped linearly to each range.
+The multiplier has no CC. The same CCs are sent back when a parameter changes
+in the editor (`midiParamFeedback`). Incoming CCs are applied with
+`propagateNewEngineParamValueFromExternal`, so they update audio and UI but are
+not echoed.
 
 There is no NRPN map and no `midiPatchParam()` patch dump.
 
@@ -85,9 +77,7 @@ There is no NRPN map and no `midiPatchParam()` patch dump.
 `EditorByos` registers two main pages (menu buttons 1 and 2):
 
 - `Engine` (button 1)
-  - `OP` — encoders 0–2 are op1 (`Wave`, `Mult`, `Mix 12`), encoders 3–4 are
-    op2 (`Wave`, `Mult`), encoder 5 is empty. `Mix 12` is the single global
-    crossfade.
+  - `OP` — encoder 0 is `Wave`, encoder 1 is `Mult`; encoders 2–5 are empty.
   - `ENV` — `Attack`, `Release`.
 - `Arp/Fx` (button 2) — the common page shared with PFM3 and DX7
   (`Arp`, `Fx1`, `Fx2`). It is not implemented by BYOS: `EditorByos` maps main
@@ -114,13 +104,13 @@ The global reverb/FX bus is applied by `Synth` as for the other engines.
 ## Persistence
 
 - Magic: `PRESET_BYOS` = `0x42594F53` (`"BYOS"`).
-- Name offset: `sizeof(ByosParams)` (28).
+- Name offset: `sizeof(ByosParams)` (16).
 - Blob layout:
 
 ```
-[0..28)   ByosParams
-[28..44)  12-byte preset name + padding
-[44..)    TimbreSharedParams (Arp, FX1, FX2, preset name)
+[0..16)   ByosParams
+[16..32)  12-byte preset name + padding
+[32..)    TimbreSharedParams (Arp, FX1, FX2, preset name)
 ```
 
 `ByosEngine::getStorageBlob()` / `loadStorageBlob()` implement it.
@@ -129,22 +119,18 @@ The global reverb/FX bus is applied by `Synth` as for the other engines.
 and restored with every BYOS preset (and with the mixer, which uses the same
 blob).
 
-## Files changed outside this folder
+## Registering this engine
 
-| File | Change |
-|---|---|
-| `firmware/src/app/synth/Common.h` | add `SYNTH_ENGINE_BYOS` before `SYNTH_ENGINE_COUNT` |
-| `firmware/src/app/synth/PersistenceMagic.h` | add `PRESET_BYOS` |
-| `firmware/src/app/synth/SynthEngineFactory.h/.cpp` | include `byos/ByosEngine.h`, add `byosEngines_`, init/get, storage magic, display name |
-| `firmware/src/app/ui/ScreenMixer.cpp` | add the BYOS entry to `engineDisplay[]` |
-| `firmware/src/app/ui/ScreenEditor.cpp` | include `byos/EditorByos.h`, add the static editor and call `init()` |
-| `firmware/src/app/synth/Timbre.h` | `friend class ByosEngine` (voice allocation, hold pedal, voice list) |
-| `firmware/src/app/synth/Voice.h` | `friend class ByosEngine` (voice state and sample block) |
-| `doc/folder_structure.md` | list this folder |
+Adding BYOS to a build is one line in
+`firmware/src/app/engine/EngineList.def`:
 
-`ScreenMixer` gets the name from
-`SynthEngineFactory::getEngineDisplayName()`, so it does not contain any BYOS
-string.
+```
+X(BYOS, byos, ByosEngine, 2, byos)
+```
+
+The folder's `CMakeLists.txt` globs its sources. `Common.h`,
+`PersistenceMagic.h`, `SynthEngineFactory`, `ScreenMixer`, `ScreenEditor`,
+`Timbre.h` and `Voice.h` all derive from that list and need no edit.
 
 ## Using BYOS as a template
 
@@ -155,7 +141,7 @@ string.
    `setMatrixPolyAfterTouch`, `noteOnMpe`, `noteOffMpe`, persistence).
 3. Implement `EditorEngine` pages, or derive from `EditorParamPage` if the
    engine reuses the flat `Pfm3Preset` layout.
-4. Apply the outside changes listed above.
+4. Add one line to `EngineList.def` (see above).
 5. Build, flash, and check the mixer, editor pages, CC and preset save/load.
 
 ## Deliberate limitations

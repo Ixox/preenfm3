@@ -15,7 +15,7 @@
 class Timbre;
 
 /*
- * Minimal BYOS editor: one "Engine" page with OP (op1/op2 rows) and ENV buttons.
+ * Minimal BYOS editor: one "Engine" page with OP (op1 wave/mult) and ENV buttons.
  */
 class EditorByos : public EditorEngine {
 public:

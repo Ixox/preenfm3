@@ -14,7 +14,7 @@
 #include "SynthState.h"
 #include "Timbre.h"
 
-static const char* byosParamNames[] = {"Wave", "Wave", "Mult", "Mult", "Mix12", "Attk", "Rel"};
+static const char* byosParamNames[] = {"Wave", "Mult", "Attk", "Rel"};
 
 static const char* byosShapeNames[] = {"sin ", "saw ", "squa", "s^2 ", "szer", "spos", "rand",
                                        "off ", "Usr1", "Usr2", "Usr3", "Usr4", "Usr5", "Usr6"};
@@ -25,9 +25,9 @@ static const struct EditorPageState byosOpState = {
     {
         BUTTON_SIMPLE_PARAM(BYOS_PARAM_OP1_WAVE),
         BUTTON_SIMPLE_PARAM(BYOS_PARAM_OP1_MULTIPLIER),
-        BUTTON_SIMPLE_PARAM(BYOS_PARAM_MIX),
-        BUTTON_SIMPLE_PARAM(BYOS_PARAM_OP2_WAVE),
-        BUTTON_SIMPLE_PARAM(BYOS_PARAM_OP2_MULTIPLIER),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
         BUTTON_EMPTY()
     }
 };
@@ -78,15 +78,9 @@ static float clampf(float value, float minValue, float maxValue) {
 static float getByosParamValue(const ByosParams* params, int paramId) {
     switch (paramId) {
     case BYOS_PARAM_OP1_WAVE:
-        return params->wave[0];
-    case BYOS_PARAM_OP2_WAVE:
-        return params->wave[1];
+        return params->wave;
     case BYOS_PARAM_OP1_MULTIPLIER:
-        return params->multiplier[0];
-    case BYOS_PARAM_OP2_MULTIPLIER:
-        return params->multiplier[1];
-    case BYOS_PARAM_MIX:
-        return params->mix;
+        return params->multiplier;
     case BYOS_PARAM_ATTACK:
         return params->attack;
     case BYOS_PARAM_RELEASE:
@@ -121,11 +115,11 @@ EditorByos::EditorByos() {
     theme_.oscilloW = 142;
 
     theme_.meterVertical = true;
-    theme_.meterRect.x = 216; // 208 + 8 
+    theme_.meterRect.x = 216; // 208 + 8
     theme_.meterRect.y = 160;
     theme_.meterRect.w = 16;
     theme_.meterRect.h = 100;
-    theme_.meterColors = {COLOR_YELLOW, COLOR_ORANGE, COLOR_RED};  
+    theme_.meterColors = {COLOR_YELLOW, COLOR_ORANGE, COLOR_RED};
 }
 
 void EditorByos::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
@@ -178,7 +172,7 @@ void EditorByos::printParameterName(int button, const EditorSlot& slot, const st
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(getTheme().paramNameColor);
     tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
-    if (slot.id != BYOS_PARAM_NONE) {
+    if (slot.kind == EditorSlotKind::Param) {
         tft_->print(byosParamNames[slot.id]);
     } else {
         tft_->print("     ");
@@ -198,16 +192,15 @@ void EditorByos::displayParamValue(int encoder, TFT_COLOR color) {
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(color);
 
-    if (slot.id == BYOS_PARAM_NONE) {
+    if (slot.kind != EditorSlotKind::Param) {
         tft_->print("     ");
         return;
     }
 
     ByosParams* params = (ByosParams*)timbre()->getPatchMemory();
     switch (slot.id) {
-    case BYOS_PARAM_OP1_WAVE:
-    case BYOS_PARAM_OP2_WAVE: {
-        int shape = (int)params->wave[slot.id == BYOS_PARAM_OP2_WAVE ? 1 : 0];
+    case BYOS_PARAM_OP1_WAVE: {
+        int shape = (int)params->wave;
         if (shape < 0) {
             shape = 0;
         } else if (shape >= OSC_SHAPE_LAST) {
@@ -217,11 +210,7 @@ void EditorByos::displayParamValue(int encoder, TFT_COLOR color) {
         break;
     }
     case BYOS_PARAM_OP1_MULTIPLIER:
-    case BYOS_PARAM_OP2_MULTIPLIER:
-        tft_->printFloatWithSpace(params->multiplier[slot.id == BYOS_PARAM_OP2_MULTIPLIER ? 1 : 0]);
-        break;
-    case BYOS_PARAM_MIX:
-        tft_->printFloatWithSpace(params->mix);
+        tft_->printFloatWithSpace(params->multiplier);
         break;
     case BYOS_PARAM_ATTACK:
         tft_->printFloatWithSpace(params->attack);
@@ -237,7 +226,7 @@ void EditorByos::displayParamValue(int encoder, TFT_COLOR color) {
 
 void EditorByos::encoderTurned(int encoder, int ticks) {
     const EditorSlot slot = slotForEncoder(encoder);
-    if (slot.id == BYOS_PARAM_NONE) {
+    if (slot.kind != EditorSlotKind::Param) {
         return;
     }
 
@@ -249,19 +238,13 @@ void EditorByos::encoderTurned(int encoder, int ticks) {
 
     switch (slot.id) {
     case BYOS_PARAM_OP1_WAVE:
-    case BYOS_PARAM_OP2_WAVE:
         step = 1.0f;
         maxValue = (float)(OSC_SHAPE_LAST - 1);
         break;
     case BYOS_PARAM_OP1_MULTIPLIER:
-    case BYOS_PARAM_OP2_MULTIPLIER:
         step = 0.25f;
         minValue = 0.25f;
         maxValue = 4.0f;
-        break;
-    case BYOS_PARAM_MIX:
-        step = 0.05f;
-        maxValue = 1.0f;
         break;
     case BYOS_PARAM_ATTACK:
     case BYOS_PARAM_RELEASE:
@@ -292,7 +275,7 @@ void EditorByos::newEngineParamValue(int& refreshStatus, int timbre, int paramId
 
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         const EditorSlot slot = page->states[getButtonState(page)]->slots[e];
-        if (slot.id == paramId) {
+        if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId) {
             displayParamValue(e, COLOR_WHITE);
         }
     }

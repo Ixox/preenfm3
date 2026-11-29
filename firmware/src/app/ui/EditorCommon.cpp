@@ -97,7 +97,7 @@ void EditorCommon::init(ScreenEditor* parent, SynthState* synthState, FirmwareTf
 }
 
 SynthEngineType EditorCommon::getEngineType() const {
-    return SYNTH_ENGINE_COUNT;
+    return SYNTH_ENGINE_INVALID;
 }
 
 const char* EditorCommon::getEngineName() const {

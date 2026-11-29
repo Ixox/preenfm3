@@ -22,6 +22,7 @@
 #include "SynthState.h"
 #include "Voice.h"
 #include "VoicePool.h"
+#include "engine/pfm3/Preenfm3Engine.h"
 #include <math.h>
 #include <string.h>
 
@@ -1123,14 +1124,14 @@ uint32_t Timbre::getStorageBlob(uint8_t* out, uint32_t maxSize) {
 
 bool Timbre::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) {
     SynthEngineType type = SynthEngineFactory::engineTypeForStorageMagic(magic);
-    if (type == SYNTH_ENGINE_COUNT) {
+    if (type == SYNTH_ENGINE_INVALID) {
         return false;
     }
     return loadStorageBlob(in, size, type, magic);
 }
 
 bool Timbre::loadStorageBlob(const uint8_t* in, uint32_t size, SynthEngineType engine, uint32_t magic) {
-    if (engine >= SYNTH_ENGINE_COUNT) {
+    if (!SynthEngineFactory::isEnabled(engine)) {
         return false;
     }
     if (engine_ != engine) {

@@ -21,6 +21,7 @@
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "Timbre.h"
+#include "engine/EngineDescriptor.h"
 
 // To access comp values
 #include "preenfm3.h"
@@ -59,9 +60,6 @@ static const MixerTheme mixerTheme;
 
 const char* outDisplay[] = {"1", "1-2", "  2", "3", "3-4", "  4", "5", "5-6", "  6"};
 const char* compDisplay[] = {"Off", "Glue", "Punch", "Tube", "Limit", "Drive", "Fuzz"};
-const char* engineDisplay[] = {
-    SynthEngineFactory::getEngineDisplayName(SYNTH_ENGINE_PFM3), SynthEngineFactory::getEngineDisplayName(SYNTH_ENGINE_DX7),
-    SynthEngineFactory::getEngineDisplayName(SYNTH_ENGINE_BYOS), SynthEngineFactory::getEngineDisplayName(SYNTH_ENGINE_DRUM909)};
 const char* enableNames[] = {"Off", "On"};
 const char* levelMeterWhere[] = {"Off", "Mix", "All"};
 const char* scalaMapNames[] = {"keyb", "cont"};
@@ -123,7 +121,7 @@ const struct Pfm3MixerButtonState voiceButtonState = {
 
 const struct Pfm3MixerButtonState engineButtonState = {
       "Engine", MIXER_VALUE_ENGINE,
-        {0, SYNTH_ENGINE_COUNT - 1, SYNTH_ENGINE_COUNT, DISPLAY_TYPE_STRINGS, engineDisplay}
+        {0, 0, 1, DISPLAY_TYPE_STRINGS, nullptr}
 };
 
 const struct Pfm3MixerButton voiceButton = {
@@ -494,6 +492,18 @@ void ScreenMixer::displayMixerValue(int timbre) {
         buttonStateParam = &globalSettings[globalSettingPage][timbre];
     }
     valueP = getValuePointer(mixerValueType, timbre);
+
+    if (mixerValueType == MIXER_VALUE_ENGINE) {
+        SynthEngineType type = (SynthEngineType)(*((uint8_t*)valueP));
+        if (!SynthEngineFactory::isEnabled(type)) {
+            type = SYNTH_ENGINE_PFM3;
+        }
+        const char* label = SynthEngineFactory::getEngineDisplayName(type);
+        const int len = getLength(label);
+        tft_->setCursorInPixel(238 - len * 11, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->print(label, 7);
+        return;
+    }
 
     // Scale particular case
     if (!synthState_->mixerState_.instrumentState_[timbre].scalaEnable &&
@@ -892,6 +902,27 @@ void ScreenMixer::encoderTurned(int encoder, int ticks) {
         buttonStateParam = &globalSettings[globalSettingPage][encoder];
     }
     valueP = getValuePointer(mixerValueType, encoder);
+
+    if (mixerValueType == MIXER_VALUE_ENGINE) {
+        int oldType = *((uint8_t*)valueP);
+        int index = SynthEngineFactory::indexOf((SynthEngineType)oldType);
+        if (index < 0) {
+            index = 0;
+        }
+        index += ticks;
+        const int count = SynthEngineFactory::count();
+        if (index < 0) {
+            index = 0;
+        } else if (index >= count) {
+            index = count - 1;
+        }
+        const int newType = (int)SynthEngineFactory::at(index)->type;
+        if (oldType != newType) {
+            *((uint8_t*)valueP) = (uint8_t)newType;
+        }
+        synthState_->propagateNewMixerValue(mixerValueType, encoder, (float)oldType, (float)newType);
+        return;
+    }
 
     switch (buttonStateParam->displayType) {
     case DISPLAY_TYPE_INT:

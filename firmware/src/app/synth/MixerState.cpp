@@ -17,6 +17,7 @@
 
 #include "MixerState.h"
 #include "FxBus.h"
+#include "SynthEngineFactory.h"
 
 MixerState::MixerState() {
 }
@@ -590,7 +591,7 @@ void MixerState::restoreFullStateVersion7(char* buffer) {
         instrumentState_[t].compressorType = buffer[index++];
         instrumentState_[t].send = 0.01f * buffer[index++];
         uint8_t engine = buffer[index++];
-        instrumentState_[t].engine = engine < SYNTH_ENGINE_COUNT ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
     }
 
     levelMeterWhere_ = buffer[index++];

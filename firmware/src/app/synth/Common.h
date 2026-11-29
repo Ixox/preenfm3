@@ -300,7 +300,12 @@ enum DestinationEnum {
 
 enum { SCALA_MAPPING_KEYB = 0, SCALA_MAPPING_CONT, SCALA_MAPPING_NUMBER_OF_OPTIONS };
 
-enum SynthEngineType { SYNTH_ENGINE_PFM3 = 0, SYNTH_ENGINE_DX7, SYNTH_ENGINE_BYOS, SYNTH_ENGINE_DRUM909, SYNTH_ENGINE_COUNT };
+enum SynthEngineType {
+#define X(ENUM, prefix, ClassName, id, folder) SYNTH_ENGINE_##ENUM = id,
+#include "engine/EngineList.def"
+#undef X
+    SYNTH_ENGINE_INVALID = 0xFF
+};
 
 enum SaturationType {
     SATURATION_OFF = 0,

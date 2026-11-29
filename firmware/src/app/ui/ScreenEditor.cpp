@@ -22,24 +22,17 @@
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "Timbre.h"
-#include "engine/byos/EditorByos.h"
-#include "engine/drum909/EditorDrum909.h"
-#include "engine/msfa/EditorDx7.h"
-#include "engine/pfm3/EditorPfm3.h"
+#include "engine/EngineDescriptor.h"
 #include "engine/pfm3/Preenfm3Engine.h"
 #include "preenfm3.h"
 #include <FirmwareTftDisplay.h>
 #include <string.h>
 
-static EditorDx7 dx7EditorInstance;
-static EditorPfm3 pfm3EditorInstance;
 static EditorCommon commonEditorInstance;
-static EditorByos byosEditorInstance;
-static EditorDrum909 drum909EditorInstance;
 
 ScreenEditor::ScreenEditor() {
     firstEditor_ = nullptr;
-    cachedEngineType_ = SYNTH_ENGINE_COUNT;
+    cachedEngineType_ = SYNTH_ENGINE_INVALID;
     cachedEditor_ = nullptr;
     currentTimbre_ = 0;
     for (int k = 0; k < NUMBER_OF_TIMBRES; k++) {
@@ -51,19 +44,22 @@ void ScreenEditor::init(SynthState* synthState, FirmwareTftDisplay* tft) {
     synthState_ = synthState;
     tft_ = tft;
     firstEditor_ = nullptr;
-    cachedEngineType_ = SYNTH_ENGINE_COUNT;
+    cachedEngineType_ = SYNTH_ENGINE_INVALID;
     cachedEditor_ = nullptr;
-    dx7EditorInstance.init(this, synthState, tft);
-    pfm3EditorInstance.init(this, synthState, tft);
     commonEditorInstance.init(this, synthState, tft);
-    byosEditorInstance.init(this, synthState, tft);
-    drum909EditorInstance.init(this, synthState, tft);
+    for (int i = 0; i < SynthEngineFactory::count(); ++i) {
+        const EngineDescriptor* descriptor = SynthEngineFactory::at(i);
+        EditorEngine* editor = descriptor->editor != nullptr ? descriptor->editor() : nullptr;
+        if (editor != nullptr) {
+            editor->init(this, synthState, tft);
+        }
+    }
 }
 
 void ScreenEditor::insertEditor(EditorEngine* editor) {
     editor->nextEditor_ = firstEditor_;
     firstEditor_ = editor;
-    cachedEngineType_ = SYNTH_ENGINE_COUNT;
+    cachedEngineType_ = SYNTH_ENGINE_INVALID;
     cachedEditor_ = nullptr;
 }
 

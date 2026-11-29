@@ -8,7 +8,7 @@ preenFM3 firmware for an STM32H753 (Cortex-M7, 480 MHz). C11 / C++11.
 - `firmware/` — main synth firmware
 - `preen_lib/` — shared display, input, board, storage library
 - `bootloader/` — standalone bootloader
-- `third_party/` — vendored HAL, CMSIS, FatFs, display, MSFA
+- `third_party/` — generic vendored HAL, CMSIS, FatFs, display
 - `hardware/` — PCB and mechanical files
 - `doc/` — hardware, compilation and design notes
 

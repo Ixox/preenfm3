@@ -8,10 +8,10 @@ for hardware see [hardware.md](hardware.md).
 
 | Path | Contents |
 |------|----------|
-| `firmware/` | Main synth firmware (PFM3 + DX7 engines, UI, MIDI, storage) |
+| `firmware/` | Main synth firmware (PFM3, DX7, BYOS and 909 engines, UI, MIDI, storage) |
 | `preen_lib/` | Shared board/display/input/storage library, linked by firmware and bootloader |
 | `bootloader/` | Standalone USB-MSC / SD-card firmware update bootloader |
-| `third_party/` | Vendored HAL, CMSIS, USB, FatFs, SD, display, fonts, MSFA, MIDI helpers |
+| `third_party/` | Generic vendored HAL, CMSIS, USB, FatFs, SD, display, fonts, MIDI helpers |
 | `hardware/` | PCB, control board and 3D case design files |
 | `doc/` | Documentation (hardware, build, design notes) |
 | `cmake/` | CMake toolchain file |
@@ -35,7 +35,7 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | Path | Contents |
 |------|----------|
 | `include/` | `preenfm3.h`, `version.h` (firmware version string) |
-| `src/app/engine/` | PFM3, DX7/MSFA and BYOS engines and their editors |
+| `src/app/engine/` | PFM3, DX7/MSFA, BYOS and 909 engines, their editors and vendored DSP |
 | `src/app/synth/` | Shared synth host, voice/timbre, FX bus and compressor |
 | `src/app/ui/` | Display screens and the firmware TFT extensions |
 | `src/app/midi/` | MIDI decoder and sequencer |
@@ -51,9 +51,10 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 
 | File(s) | Contents |
 |---------|----------|
-| `pfm3/` | PFM3 engine: `Preenfm3Engine`, `Pfm3*`, `Osc`, `Env`, `Lfo*`, `Matrix`, `Presets`, `EditorPfm3`, `EditorPfm3Algo` |
-| `msfa/` | DX7 (Dexed/MSFA) engine: `Dx7Engine`, `Dx7SynthEngine`, `Dx7Params`, `Dx7ControlChange`, `EditorDx7`, `EditorDx7Algo` |
+| `pfm3/` | PFM3 engine: `Preenfm3Engine`, `Pfm3*`, `Osc`, `Env`, `Lfo*`, `Matrix`, `Presets`, `EditorPfm3`, `EditorPfm3Algo`, vendored `hexter/` |
+| `msfa/` | DX7 (Dexed/MSFA) engine: `Dx7Engine`, `Dx7SynthEngine`, `Dx7Params`, `Dx7ControlChange`, `EditorDx7`, `EditorDx7Algo`, vendored `msfa/` |
 | `byos/` | Example third engine: `ByosEngine`, `EditorByos`, params and README |
+| `drum909/` | TR-909 engine: `Drum909Engine`, `Drum909Params`, `EditorDrum909`, vendored `9W9/` DSP, samples and generator |
 
 ### `firmware/src/app/synth/`
 
@@ -150,8 +151,6 @@ Vendored dependencies. Keep upstream headers/licences; see `third_party/NOTICE`.
 | `fatfs/` | FatFs filesystem |
 | `ili9341/` | ILI9341 display driver |
 | `fonts/` | Font tables |
-| `hexter/` | DX7 sysex unpacking used by DX7 |
-| `msfa/` | Dexed/MSFA DX7 engine (Apache-2.0) |
 | `mutable/` | Mutable Instruments MIDI-pal helpers (note stack, event scheduler) |
 
 ## `hardware/`
@@ -185,8 +184,9 @@ Vendored dependencies. Keep upstream headers/licences; see `third_party/NOTICE`.
 | `preenfm3_bootloader` | `bootloader/src/**`, `preen_lib` | `build/bootloader/p3_boot_<version>.bin` |
 
 Both targets link `preen_lib`. The firmware additionally links the STM32 USB
-audio/MIDI classes, `hexter`, `msfa`, `mutable_midipal` and `fonts`; the
-bootloader links the USB MSC class.
+audio/MIDI classes, `mutable_midipal` and `fonts`; each engine folder links its
+own vendored DSP (`hexter/`, `msfa/`, `9W9/`). The bootloader links the USB MSC
+class.
 
 ## Where to add code
 

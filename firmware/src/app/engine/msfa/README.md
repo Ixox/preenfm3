@@ -15,7 +15,7 @@ stored per timbre.
   <https://github.com/google/music-synthesizer-for-android>
 
 The vendored engine, its local changes and the build stubs are described in
-`third_party/msfa/README.md`.
+`msfa/README.md` in this folder.
 
 ## Licence
 

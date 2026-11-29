@@ -256,11 +256,11 @@ void Drum909Engine::patchMemoryChanged() {
 }
 
 uint32_t Drum909Engine::getStorageMagic() const {
-    return PRESET_DRUM909;
+    return DRUM909_PRESET_MAGIC;
 }
 
 int Drum909Engine::getStorageNameOffset(uint32_t magic) const {
-    return magic == PRESET_DRUM909 ? (int)sizeof(Drum909Params) : -1;
+    return magic == DRUM909_PRESET_MAGIC ? (int)sizeof(Drum909Params) : -1;
 }
 
 const char* Drum909Engine::getStorageDefaultName() const {
@@ -280,7 +280,7 @@ uint32_t Drum909Engine::getStorageBlob(uint8_t* out, uint32_t maxSize, const Tim
 }
 
 bool Drum909Engine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) {
-    if (magic != PRESET_DRUM909) {
+    if (magic != DRUM909_PRESET_MAGIC) {
         return false;
     }
 

@@ -17,7 +17,7 @@ samples. The DSP runs at 44.1 kHz and is resampled to `PREENFM_FREQUENCY`
   <https://github.com/charlesvestal/fm1-x0x> (`firmware/src/dsp/`)
 - 9W9 grew out of **ER-99** by Matthew Cieplak.
 
-The vendored sources, samples and generator live in `third_party/9W9/`.
+The vendored sources, samples and generator live in `9W9/` in this folder.
 
 ## Licence
 

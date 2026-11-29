@@ -23,8 +23,6 @@ enum PRESET_VERSION {
     PRESET_VERSION1 = 0,
     PRESET_VERSION2 = 292928062, // random 32 bits number for the first preenfm3
     PRESET_DX7 = 1297303090,     // random 32 bits number for DX7 presets
-    PRESET_BYOS = 0x42594F53,    // "BYOS"
-    PRESET_DRUM909 = 0x44393039  // "D909"
 };
 
 #define PRESET_CURRENT_VERSION PRESET_VERSION1
@@ -36,39 +34,11 @@ struct PresetMagicInfo {
     const char* engineName;
 };
 
-inline int presetMagicCount() {
-    return 5;
-}
-
-inline const PresetMagicInfo& presetMagicAt(int index) {
-    static const PresetMagicInfo infos[] = {
-        {PRESET_VERSION1, SYNTH_ENGINE_PFM3, "preenfm3"},
-        {PRESET_VERSION2, SYNTH_ENGINE_PFM3, "preenfm3"},
-        {PRESET_DX7, SYNTH_ENGINE_DX7, "DX7"},
-        {PRESET_BYOS, SYNTH_ENGINE_BYOS, "BYOS"},
-        {PRESET_DRUM909, SYNTH_ENGINE_DRUM909, "909"},
-    };
-    if (index < 0) {
-        index = 0;
-    } else if (index >= presetMagicCount()) {
-        index = presetMagicCount() - 1;
-    }
-    return infos[index];
-}
-
-inline const PresetMagicInfo* presetMagicInfo(uint32_t magic) {
-    for (int i = 0; i < presetMagicCount(); ++i) {
-        if (presetMagicAt(i).magic == magic) {
-            return &presetMagicAt(i);
-        }
-    }
-    return nullptr;
-}
-
-inline const char* presetEngineName(uint32_t magic) {
-    const PresetMagicInfo* info = presetMagicInfo(magic);
-    return info != nullptr ? info->engineName : nullptr;
-}
+// Implemented in SynthEngineFactory.cpp from the engine descriptor table.
+int presetMagicCount();
+const PresetMagicInfo& presetMagicAt(int index);
+const PresetMagicInfo* presetMagicInfo(uint32_t magic);
+const char* presetEngineName(uint32_t magic);
 #endif
 
 #endif /* PERSISTENCE_MAGIC_H_ */

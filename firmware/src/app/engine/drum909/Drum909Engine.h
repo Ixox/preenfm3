@@ -13,6 +13,8 @@
 #include "Drum909Params.h"
 #include "SynthEngine.h"
 
+constexpr uint32_t DRUM909_PRESET_MAGIC = 0x44393039; // "D909"
+
 struct drum909;
 
 /*

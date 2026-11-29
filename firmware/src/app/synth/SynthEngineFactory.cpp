@@ -9,66 +9,132 @@
 
 #include "SynthEngineFactory.h"
 #include "PersistenceMagic.h"
+#include "SynthEngine.h"
 #include "Timbre.h"
+#include "engine/EngineDescriptor.h"
+#include "engine/pfm3/Preenfm3Engine.h"
 
-Preenfm3Engine SynthEngineFactory::pfm3Engines_[NUMBER_OF_TIMBRES];
-Dx7SynthEngine SynthEngineFactory::dx7Engines_[NUMBER_OF_TIMBRES];
-ByosEngine SynthEngineFactory::byosEngines_[NUMBER_OF_TIMBRES];
-Drum909Engine SynthEngineFactory::drum909Engines_[NUMBER_OF_TIMBRES];
+#define X(ENUM, prefix, ClassName, id, folder) extern const EngineDescriptor prefix##EngineDescriptor;
+#include "engine/EngineList.def"
+#undef X
+
+namespace {
+const EngineDescriptor* const descriptors[] = {
+#define X(ENUM, prefix, ClassName, id, folder) &prefix##EngineDescriptor,
+#include "engine/EngineList.def"
+#undef X
+};
+constexpr int kDescriptorCount = (int)(sizeof(descriptors) / sizeof(descriptors[0]));
+} // namespace
+
+int presetMagicCount() {
+    int count = 0;
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        count += descriptors[i]->magicCount;
+    }
+    return count;
+}
+
+const PresetMagicInfo& presetMagicAt(int index) {
+    const int count = presetMagicCount();
+    if (count <= 0) {
+        static const PresetMagicInfo none = {0, SYNTH_ENGINE_INVALID, ""};
+        return none;
+    }
+    if (index < 0) {
+        index = 0;
+    } else if (index >= count) {
+        index = count - 1;
+    }
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        const EngineDescriptor* d = descriptors[i];
+        if (index < d->magicCount) {
+            return d->magics[index];
+        }
+        index -= d->magicCount;
+    }
+    return descriptors[0]->magics[0];
+}
+
+const PresetMagicInfo* presetMagicInfo(uint32_t magic) {
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        const EngineDescriptor* d = descriptors[i];
+        for (int m = 0; m < d->magicCount; ++m) {
+            if (d->magics[m].magic == magic) {
+                return &d->magics[m];
+            }
+        }
+    }
+    return nullptr;
+}
+
+const char* presetEngineName(uint32_t magic) {
+    const PresetMagicInfo* info = presetMagicInfo(magic);
+    return info != nullptr ? info->engineName : nullptr;
+}
+
+int SynthEngineFactory::count() {
+    return kDescriptorCount;
+}
+
+const EngineDescriptor* SynthEngineFactory::at(int index) {
+    if (index < 0 || index >= kDescriptorCount) {
+        return nullptr;
+    }
+    return descriptors[index];
+}
+
+int SynthEngineFactory::indexOf(SynthEngineType type) {
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        if (descriptors[i]->type == type) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool SynthEngineFactory::isEnabled(SynthEngineType type) {
+    return indexOf(type) >= 0;
+}
 
 SynthEngineType SynthEngineFactory::engineTypeForStorageMagic(uint32_t magic) {
     const PresetMagicInfo* info = presetMagicInfo(magic);
-    return info != nullptr ? info->engine : SYNTH_ENGINE_COUNT;
+    return info != nullptr ? info->engine : SYNTH_ENGINE_INVALID;
 }
 
 SynthEngine* SynthEngineFactory::getForStorageMagic(uint32_t magic, int timbreNumber) {
     SynthEngineType type = engineTypeForStorageMagic(magic);
-    if (type == SYNTH_ENGINE_COUNT) {
+    if (type == SYNTH_ENGINE_INVALID) {
         return nullptr;
     }
     return get(type, timbreNumber);
 }
 
 void SynthEngineFactory::initDsp() {
-    Dx7SynthEngine::initGlobal();
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        if (descriptors[i]->initDsp != nullptr) {
+            descriptors[i]->initDsp();
+        }
+    }
 }
 
 const char* SynthEngineFactory::getEngineDisplayName(SynthEngineType type) {
-    switch (type) {
-    case SYNTH_ENGINE_PFM3:
-        return "PFM3";
-    case SYNTH_ENGINE_DX7:
-        return "DX7";
-    case SYNTH_ENGINE_BYOS:
-        return "BYOS";
-    case SYNTH_ENGINE_DRUM909:
-        return "909";
-    default:
-        return "";
-    }
+    int index = indexOf(type);
+    return index >= 0 ? descriptors[index]->displayName : "";
 }
 
 void SynthEngineFactory::init(Timbre* timbre, SynthState* synthState) {
-    int timbreNumber = timbre->getTimbreNumber();
-    pfm3Engines_[timbreNumber].init(timbre, synthState);
-    dx7Engines_[timbreNumber].init(timbre, synthState);
-    byosEngines_[timbreNumber].init(timbre, synthState);
-    drum909Engines_[timbreNumber].init(timbre, synthState);
+    const int timbreNumber = timbre->getTimbreNumber();
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        descriptors[i]->engineFor(timbreNumber)->init(timbre, synthState);
+    }
 }
 
 SynthEngine* SynthEngineFactory::get(SynthEngineType type, int timbreNumber) {
-    if (type == SYNTH_ENGINE_DX7) {
-        return static_cast<SynthEngine*>(&dx7Engines_[timbreNumber]);
-    }
-    if (type == SYNTH_ENGINE_BYOS) {
-        return static_cast<SynthEngine*>(&byosEngines_[timbreNumber]);
-    }
-    if (type == SYNTH_ENGINE_DRUM909) {
-        return static_cast<SynthEngine*>(&drum909Engines_[timbreNumber]);
-    }
-    return static_cast<SynthEngine*>(&pfm3Engines_[timbreNumber]);
+    int index = indexOf(type);
+    return index >= 0 ? descriptors[index]->engineFor(timbreNumber) : nullptr;
 }
 
 Preenfm3Engine* SynthEngineFactory::getPfm3(int timbreNumber) {
-    return &pfm3Engines_[timbreNumber];
+    return static_cast<Preenfm3Engine*>(get(SYNTH_ENGINE_PFM3, timbreNumber));
 }

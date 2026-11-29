@@ -12,14 +12,16 @@
 
 #include "ByosParams.h"
 #include "Common.h"
+#include "SynthEngine.h"
 #include "engine/pfm3/Osc.h"
 #include "engine/pfm3/Pfm3Params.h"
-#include "SynthEngine.h"
+
+constexpr uint32_t BYOS_PRESET_MAGIC = 0x42594F53; // "BYOS"
 
 enum ByosEnvStage { BYOS_ENV_IDLE = 0, BYOS_ENV_ATTACK, BYOS_ENV_SUSTAIN, BYOS_ENV_RELEASE };
 
 struct ByosVoiceState {
-    OscState osc[2];
+    OscState osc;
     float envLevel;
     float envInc;
     float velocityGain;
@@ -27,8 +29,8 @@ struct ByosVoiceState {
 };
 
 /*
- * Minimal two-operator engine used as a BYOS (bring your own synth) example.
- * Two PFM3 oscillators, additive mix, one linear AR envelope per voice.
+ * Minimal single-operator engine used as a BYOS (bring your own synth) example.
+ * One PFM3 oscillator, one linear AR envelope per voice.
  */
 class ByosEngine : public SynthEngine {
 public:
@@ -87,8 +89,8 @@ private:
     Timbre* timbre_;
     SynthState* synthState_;
     int timbreNumber_;
-    OscillatorParams oscParams_[2];
-    Osc osc_[2];
+    OscillatorParams oscParams_;
+    Osc osc_;
     ByosParams params_;
     static ByosVoiceState voiceStates_[MAX_NUMBER_OF_VOICES];
 };

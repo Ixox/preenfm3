@@ -1115,8 +1115,8 @@ void TftDisplay::oscilloRrefresh() {
     static constexpr float TARGET_FRAC = 0.85f;
     static constexpr float MIN_GAIN = 0.25f;
     static constexpr float MAX_GAIN = 256.0f;
-    static constexpr float ATTACK = 0.5f;
-    static constexpr float RELEASE = 0.15f;
+    static constexpr float ATTACK = 0.8f;
+    static constexpr float RELEASE = 0.7f;
 
     if (peak >= PEAK_FLOOR) {
         float desired = TARGET_FRAC / peak;

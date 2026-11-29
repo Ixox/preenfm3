@@ -5,8 +5,8 @@ This file records licensing for third-party components under third_party/.
 It is informational; each vendored source file or directory keeps its own
 copyright and license notice.
 
-MSFA (Dexed) -- vendored under third_party/msfa
------------------------------------------------
+MSFA (Dexed) -- vendored under firmware/src/app/engine/msfa/msfa
+--------------------------------------------------------------
 - MSFA is the engine from Google's music-synthesizer-for-android project.
   The original files carry "Copyright 2012 Google Inc." and the Apache
   License 2.0.
@@ -16,8 +16,8 @@ MSFA (Dexed) -- vendored under third_party/msfa
 - Dexed's own plugin/application code and its patch/Cartridge code are
   GPL-3.0.
 - The vendored copy keeps the upstream license headers. The Apache-2.0 text
-  is in third_party/msfa/LICENSE, and the local changes/stubs are described in
-  third_party/msfa/README.md.
+  is in firmware/src/app/engine/msfa/msfa/LICENSE, and the local changes/stubs
+  are described in firmware/src/app/engine/msfa/msfa/README.md.
 - The preenFM3 firmware as a whole is distributed under GPL-3.0 (see
   ../LICENSE). Apache-2.0 code can be combined with GPL-3.0; the Apache-2.0
   files remain under Apache-2.0.
@@ -29,8 +29,8 @@ doctest -- vendored under third_party/doctest
   MIT text is in third_party/doctest/LICENSE.txt.
 - It is used only by the host test target under tests/, not by the firmware.
 
-9W9 / X0X -- vendored under third_party/9W9
--------------------------------------------
+9W9 / X0X -- vendored under firmware/src/app/engine/drum909/9W9
+--------------------------------------------------------------
 - 9W9 is a TR-909 emulation by athousanddetails (schwung-9W9). The vendored
   DSP is the bare-metal C port from X0X (charlesvestal/fm1-x0x),
   firmware/src/dsp/.
@@ -39,6 +39,12 @@ doctest -- vendored under third_party/doctest
   whole is GPL-3.0, so the licenses are compatible.
 - assets/909/{hh,ride,crash}.wav and tools/gen_drum_samples.py also come from
   X0X; see assets/909/README.txt for the sample credits.
+
+Hexter -- vendored under firmware/src/app/engine/pfm3/hexter
+------------------------------------------------------------
+- Hexter is Sean Bolton's DX7 patch loader, adapted for the PreenFM by
+  Xavier Hosxe. It keeps its GPL-2.0-or-later headers.
+- It is used by the PFM3 engine to convert DX7 patches into PFM3 parameters.
 
 Other components
 ----------------

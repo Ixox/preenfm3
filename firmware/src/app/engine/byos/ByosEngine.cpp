@@ -36,21 +36,16 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
 
-    memset(oscParams_, 0, sizeof(oscParams_));
-    oscParams_[0].frequencyType = OSC_FT_KEYBOARD;
-    oscParams_[1].frequencyType = OSC_FT_KEYBOARD;
+    memset(&oscParams_, 0, sizeof(oscParams_));
+    oscParams_.frequencyType = OSC_FT_KEYBOARD;
 
-    params_.wave[0] = OSC_SHAPE_SQUARE;
-    params_.wave[1] = OSC_SHAPE_SAW;
-    params_.multiplier[0] = 1.0f;
-    params_.multiplier[1] = 1.5f;
-    params_.mix = 0.5f;
+    params_.wave = OSC_SHAPE_SQUARE;
+    params_.multiplier = 1.0f;
     params_.attack = 0.01f;
     params_.release = 0.3f;
     applyParams();
 
-    osc_[0].init(synthState, &oscParams_[0], OSC1_FREQ);
-    osc_[1].init(synthState, &oscParams_[1], OSC2_FREQ);
+    osc_.init(synthState, &oscParams_, OSC1_FREQ);
 
     memset(voiceStates_, 0, sizeof(voiceStates_));
     for (int slot = 0; slot < MAX_NUMBER_OF_VOICES; slot++) {
@@ -59,10 +54,8 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
 }
 
 void ByosEngine::applyParams() {
-    oscParams_[0].shape = params_.wave[0];
-    oscParams_[0].frequencyMul = params_.multiplier[0];
-    oscParams_[1].shape = params_.wave[1];
-    oscParams_[1].frequencyMul = params_.multiplier[1];
+    oscParams_.shape = params_.wave;
+    oscParams_.frequencyMul = params_.multiplier;
 }
 
 void ByosEngine::afterNewParamsLoad() {
@@ -105,8 +98,7 @@ void ByosEngine::startVoice(Voice* voice, int note, int velocity, uint32_t index
         state.envInc = 1.0f / (params_.attack * PREENFM_FREQUENCY);
     }
 
-    osc_[0].newNote(&state.osc[0], noteFrequency, 0.0f);
-    osc_[1].newNote(&state.osc[1], noteFrequency, 0.0f);
+    osc_.newNote(&state.osc, noteFrequency, 0.0f);
 
     voice->note_ = (char)note;
     voice->midiVelocity_ = (char)velocity;
@@ -213,8 +205,7 @@ void ByosEngine::renderVoice(Voice* voice) {
     }
 
     ByosVoiceState& state = voiceStates_[voice->slot()];
-    const struct WaveTable* waveTable0 = osc_[0].getWaveTable();
-    const struct WaveTable* waveTable1 = osc_[1].getWaveTable();
+    const struct WaveTable* waveTable = osc_.getWaveTable();
     float* out = voice->getSampleBlock();
 
     for (int k = 0; k < BLOCK_SIZE; k++) {
@@ -236,9 +227,8 @@ void ByosEngine::renderVoice(Voice* voice) {
 
         float sample = 0.0f;
         if (voice->playing_) {
-            float op1 = osc_[0].getNextSample(&state.osc[0], waveTable0);
-            float op2 = osc_[1].getNextSample(&state.osc[1], waveTable1);
-            sample = (op1 * (1.0f - params_.mix) + op2 * params_.mix) * state.envLevel * state.velocityGain;
+            float op1 = osc_.getNextSample(&state.osc, waveTable);
+            sample = op1 * state.envLevel * state.velocityGain;
         }
         *out++ = sample;
         *out++ = sample;
@@ -267,21 +257,12 @@ void ByosEngine::engineParamChanged(int paramId, int context, float oldValue, fl
 
     switch (paramId) {
     case BYOS_PARAM_OP1_WAVE:
-    case BYOS_PARAM_OP2_WAVE: {
-        int op = (paramId == BYOS_PARAM_OP2_WAVE) ? 1 : 0;
-        params_.wave[op] = clampf(newValue, 0.0f, (float)(OSC_SHAPE_LAST - 1));
-        oscParams_[op].shape = params_.wave[op];
+        params_.wave = clampf(newValue, 0.0f, (float)(OSC_SHAPE_LAST - 1));
+        oscParams_.shape = params_.wave;
         break;
-    }
     case BYOS_PARAM_OP1_MULTIPLIER:
-    case BYOS_PARAM_OP2_MULTIPLIER: {
-        int op = (paramId == BYOS_PARAM_OP2_MULTIPLIER) ? 1 : 0;
-        params_.multiplier[op] = clampf(newValue, 0.25f, 4.0f);
-        oscParams_[op].frequencyMul = params_.multiplier[op];
-        break;
-    }
-    case BYOS_PARAM_MIX:
-        params_.mix = clampf(newValue, 0.0f, 1.0f);
+        params_.multiplier = clampf(newValue, 0.25f, 4.0f);
+        oscParams_.frequencyMul = params_.multiplier;
         break;
     case BYOS_PARAM_ATTACK:
         params_.attack = clampf(newValue, 0.0f, 5.0f);
@@ -298,15 +279,9 @@ float ByosEngine::getParamValue(int paramId, int context) const {
     (void)context;
     switch (paramId) {
     case BYOS_PARAM_OP1_WAVE:
-        return params_.wave[0];
-    case BYOS_PARAM_OP2_WAVE:
-        return params_.wave[1];
+        return params_.wave;
     case BYOS_PARAM_OP1_MULTIPLIER:
-        return params_.multiplier[0];
-    case BYOS_PARAM_OP2_MULTIPLIER:
-        return params_.multiplier[1];
-    case BYOS_PARAM_MIX:
-        return params_.mix;
+        return params_.multiplier;
     case BYOS_PARAM_ATTACK:
         return params_.attack;
     case BYOS_PARAM_RELEASE:
@@ -331,22 +306,6 @@ bool ByosEngine::midiData(int timbre, const MidiData& data) {
     case BYOS_CC_OP1_WAVE:
         paramId = BYOS_PARAM_OP1_WAVE;
         newValue = (float)((value * (OSC_SHAPE_LAST - 1) + 63) / 127);
-        break;
-    case BYOS_CC_OP1_MULTIPLIER:
-        paramId = BYOS_PARAM_OP1_MULTIPLIER;
-        newValue = 0.25f + (float)((value * 15 + 63) / 127) * 0.25f;
-        break;
-    case BYOS_CC_OP2_WAVE:
-        paramId = BYOS_PARAM_OP2_WAVE;
-        newValue = (float)((value * (OSC_SHAPE_LAST - 1) + 63) / 127);
-        break;
-    case BYOS_CC_OP2_MULTIPLIER:
-        paramId = BYOS_PARAM_OP2_MULTIPLIER;
-        newValue = 0.25f + (float)((value * 15 + 63) / 127) * 0.25f;
-        break;
-    case BYOS_CC_MIX:
-        paramId = BYOS_PARAM_MIX;
-        newValue = (float)value * (1.0f / 127.0f);
         break;
     case BYOS_CC_ATTACK:
         paramId = BYOS_PARAM_ATTACK;
@@ -377,22 +336,6 @@ bool ByosEngine::midiParamFeedback(int paramId, int context, float newValue, str
         cc = BYOS_CC_OP1_WAVE;
         ccValue = (int)(newValue * 127.0f / (OSC_SHAPE_LAST - 1) + 0.5f);
         break;
-    case BYOS_PARAM_OP2_WAVE:
-        cc = BYOS_CC_OP2_WAVE;
-        ccValue = (int)(newValue * 127.0f / (OSC_SHAPE_LAST - 1) + 0.5f);
-        break;
-    case BYOS_PARAM_OP1_MULTIPLIER:
-        cc = BYOS_CC_OP1_MULTIPLIER;
-        ccValue = (int)((newValue - 0.25f) / 0.25f * 127.0f / 15.0f + 0.5f);
-        break;
-    case BYOS_PARAM_OP2_MULTIPLIER:
-        cc = BYOS_CC_OP2_MULTIPLIER;
-        ccValue = (int)((newValue - 0.25f) / 0.25f * 127.0f / 15.0f + 0.5f);
-        break;
-    case BYOS_PARAM_MIX:
-        cc = BYOS_CC_MIX;
-        ccValue = (int)(newValue * 127.0f + 0.5f);
-        break;
     case BYOS_PARAM_ATTACK:
         cc = BYOS_CC_ATTACK;
         ccValue = (int)(newValue * 127.0f / 5.0f + 0.5f);
@@ -418,11 +361,11 @@ bool ByosEngine::midiParamFeedback(int paramId, int context, float newValue, str
 }
 
 uint32_t ByosEngine::getStorageMagic() const {
-    return PRESET_BYOS;
+    return BYOS_PRESET_MAGIC;
 }
 
 int ByosEngine::getStorageNameOffset(uint32_t magic) const {
-    return magic == PRESET_BYOS ? (int)sizeof(ByosParams) : -1;
+    return magic == BYOS_PRESET_MAGIC ? (int)sizeof(ByosParams) : -1;
 }
 
 const char* ByosEngine::getStorageDefaultName() const {

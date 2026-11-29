@@ -21,6 +21,7 @@
 #include "ScreenMixer.h"
 #include "ScreenSequencer.h"
 #include "Synth.h"
+#include "SynthEngineFactory.h"
 #include "Timbre.h"
 #include "preenfm3.h"
 
@@ -289,9 +290,14 @@ void SynthState::loadDx7Patch(int timbre, PFM3File const* bank, int patchNumber)
 
     uint8_t* packed = storage_->getDX7SysexFile()->dx7LoadPatch(bank, patchNumber);
     if (packed != nullptr) {
-        // DX7 sysex patches always switch the target timbre to DX7.
-        mixerState_.instrumentState_[timbre].engine = SYNTH_ENGINE_DX7;
-        timbres_[timbre].setEngine(SYNTH_ENGINE_DX7);
+        // DX7 patches switch to the DX7 engine when it is built; otherwise the
+        // shared import converts them to a PFM3 patch.
+        SynthEngineType type = SynthEngineFactory::engineTypeForStorageMagic(PRESET_DX7);
+        if (type == SYNTH_ENGINE_INVALID) {
+            type = SYNTH_ENGINE_PFM3;
+        }
+        mixerState_.instrumentState_[timbre].engine = (uint8_t)type;
+        timbres_[timbre].setEngine(type);
         timbres_[timbre].loadDx7Patch(packed);
     }
 
