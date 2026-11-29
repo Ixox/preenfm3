@@ -72,6 +72,7 @@ public:
     void refreshOscilloBG();
 
 private:
+    void drawMeter();
     void buttonPressedMenuPage(int button);
     struct Pfm3Preset* pfm3Preset() const;
     FirmwareTftDisplay* tft_;

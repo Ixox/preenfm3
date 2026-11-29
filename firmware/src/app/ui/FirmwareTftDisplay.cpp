@@ -120,6 +120,13 @@ void FirmwareTftDisplay::additionalActions() {
             }
             currentAction_.actionType = 0;
             oscilloForceNextDisplay();
+            {
+                TFTAction display;
+                display.actionType = TFT_DRAW_OSCILLO;
+                display.param1 = 0;
+                display.param3 = 0;
+                tftActions_.insert(display);
+            }
             break;
         }
     }

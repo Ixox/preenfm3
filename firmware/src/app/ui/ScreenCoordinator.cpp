@@ -18,6 +18,7 @@
 #include "ScreenCoordinator.h"
 #include "ScreenEditor.h"
 #include "ScreenMenu.h"
+#include "ScreenMeter.h"
 #include "ScreenMixer.h"
 #include "ScreenSequencer.h"
 #include "ScreenTypes.h"
@@ -142,19 +143,11 @@ void ScreenCoordinator::refreshMeter() {
     }
 
     clearCompUiRedraw(timbre);
-    if (!visible || this->synthState_->mixerState_.instrumentState_[timbre].numberOfVoices == 0) {
+    if (!visible) {
         return;
     }
 
-    float volume = getCompInstrumentVolume(timbre);
-    float gr = getCompInstrumentGainReduction(timbre);
-    float threshold = getCompInstrumentThreshold(timbre);
-    bool isCompressed = this->synthState_->mixerState_.instrumentState_[timbre].compressorType > 0;
-    if (gr > -.1f) {
-        gr = 0;
-    }
-
-    tft_->drawLevelMetter(rect.x, rect.y, rect.w, rect.h, colors, volume, isCompressed, gr, threshold, vertical);
+    drawTimbreMeter(tft_, synthState_, timbre, rect, colors, vertical);
 }
 
 void ScreenCoordinator::newPresetName(int timbre) {
@@ -243,6 +236,7 @@ void ScreenCoordinator::newSynthMode(FullState* fullState) {
         break;
     case SYNTH_MODE_EDITOR:
         refreshStatus_ = 21;
+        refreshOscilloBG();
         break;
     case SYNTH_MODE_MENU:
         menu_->setPreviousSynthMode(fullState->synthModeBeforeMenu);

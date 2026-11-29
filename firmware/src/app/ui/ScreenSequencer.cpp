@@ -15,6 +15,7 @@
  */
 
 #include "ScreenSequencer.h"
+#include "ScreenMeter.h"
 #include "Sequencer.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
@@ -142,6 +143,11 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
 
         tft_->setCursorInPixel(50, Y_START_SEQ + 9 + inst * 27);
         tft_->printSmallChars(synthState_->getTimbreName(inst), 15);
+
+        Rect meterRect;
+        if (getMeterGeometry(inst, meterRect)) {
+            drawTimbreMeter(tft_, synthState_, inst, meterRect, MeterColors{}, false);
+        }
 
         tft_->setCursorInPixel(160, Y_START_SEQ + 7 + inst * 27);
         tft_->setCharColor(sequencer_->isRecording(inst) ? COLOR_RED : COLOR_GRAY);

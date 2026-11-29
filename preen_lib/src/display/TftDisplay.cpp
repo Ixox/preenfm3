@@ -1303,7 +1303,7 @@ void TftDisplay::setOscilloSize(uint8_t w, uint8_t h) {
 
 void TftDisplay::drawOscilloBorder() {
     memset(bgOscillo_, 0, OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT * 2);
-    const uint16_t oscilloColor = tftPalette565[COLOR_GRAY_DARK] ;
+    const uint16_t oscilloColor = tftPalette565[COLOR_GRAY_DARK];
     for (int x = 0; x < oscilloW_; x++) {
         bgOscillo_[x] = oscilloColor;
         bgOscillo_[x + (oscilloH_ - 1) * OSCILLO_MAX_WIDTH] = oscilloColor;
@@ -1693,6 +1693,14 @@ void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_
             }
         }
 
+        // Low/mid/high separators.
+        if (lowEnd > 0 && lowEnd < innerHeight) {
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - lowEnd), (uint8_t)innerWidth, 1, COLOR_GRAY_DARK);
+        }
+        if (midEnd > 0 && midEnd < innerHeight) {
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - midEnd), (uint8_t)innerWidth, 1, COLOR_GRAY_DARK);
+        }
+
         // Compressor threshold marker: 2 px tall line.
         if (isComp) {
             int threshH = (int)(innerHeight + thresholdDb * pixelPerDb);
@@ -1742,6 +1750,14 @@ void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_
         if (grWidth > 0) {
             fillArea((uint8_t)innerX, innerY, (uint8_t)grWidth, innerHeight, COLOR_ORANGE);
         }
+    }
+
+    // Low/mid/high separators.
+    if (greenEnd > 0 && greenEnd < innerWidth) {
+        fillArea((uint8_t)(innerX + greenEnd), innerY, 1, (uint8_t)innerHeight, COLOR_GRAY_DARK);
+    }
+    if (yellowEnd > 0 && yellowEnd < innerWidth) {
+        fillArea((uint8_t)(innerX + yellowEnd), innerY, 1, (uint8_t)innerHeight, COLOR_GRAY_DARK);
     }
 
     // Compressor threshold marker: always visible while the compressor is on.

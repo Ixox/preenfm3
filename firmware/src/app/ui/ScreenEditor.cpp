@@ -17,6 +17,7 @@
 
 #include "ScreenEditor.h"
 #include "EditorCommon.h"
+#include "ScreenMeter.h"
 #include "ScreenTypes.h"
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
@@ -138,6 +139,16 @@ void ScreenEditor::drawAlgorithm() {
     EditorEngine* editor = editorForEngine();
     if (editor != nullptr) {
         editor->drawAlgorithm();
+        drawMeter();
+    }
+}
+
+void ScreenEditor::drawMeter() {
+    Rect rect;
+    MeterColors colors;
+    if (getMeterGeometry(currentTimbre_, rect)) {
+        getMeterColors(currentTimbre_, colors);
+        drawTimbreMeter(tft_, synthState_, currentTimbre_, rect, colors, getMeterVertical(currentTimbre_));
     }
 }
 
@@ -206,6 +217,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             break;
         case 10:
             engineEditor->drawAlgorithm();
+            drawMeter();
             break;
         }
     } else {
@@ -226,6 +238,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             displayPreset();
             tft_->oscilloForceNextDisplay();
             engineEditor->drawAlgorithm();
+            drawMeter();
             break;
         case 20: {
             const EditorTheme& theme = editor->getTheme();

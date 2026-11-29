@@ -16,6 +16,7 @@
 
 #include "ScreenMixer.h"
 #include "PersistenceMagic.h"
+#include "ScreenMeter.h"
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
@@ -632,6 +633,11 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
             tft_->setCharColor(COLOR_GREEN_DARK);
             tft_->setCursorInPixel(170 - 4 * Font_Small.stepX, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
             tft_->printSmallChars(magic, 4);
+
+            Rect meterRect;
+            if (getMeterGeometry(timbre, meterRect)) {
+                drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false);
+            }
         } else {
             tft_->setCursorInPixel(22, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
             refreshMixerRowGlobalOptions(globalSettingPage, timbre);
