@@ -5,8 +5,9 @@
 extern "C" {
 #endif
 
-/* Select the duplex (audio + MIDI) or MIDI-only descriptor before tusb_init(). */
-void usbDescriptorsSetAudioEnabled(int on);
+/* Select the USB descriptor set before tusb_init():
+   0 = MIDI + CDC, 1 = MIDI + 2ch 24-bit + CDC, 2 = MIDI + 6out/2in 16-bit + CDC. */
+void usbDescriptorsSetMode(int mode);
 
 #ifdef __cplusplus
 }

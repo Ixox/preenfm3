@@ -81,6 +81,21 @@ void Preenfm3Engine::setPfm3ValueFromMidi(int index, float newValue) {
     }
 }
 
+// Console/UI entry point: apply a value to a stable parameter id as an
+// external change (same clamping and propagation path as MIDI).
+bool Preenfm3Engine::setPfm3ValueFromExternal(uint16_t paramId, float newValue) {
+    Pfm3Param id = (Pfm3Param)paramId;
+    if (pfm3ParamBlockOf(id) >= (uint8_t)Pfm3Block::Count) {
+        return false;
+    }
+    uint16_t flat = pfm3FlatIndex(id);
+    if (flat == 0xFFFF) {
+        return false;
+    }
+    setPfm3ValueFromMidi((int)flat, newValue);
+    return true;
+}
+
 // Dispatch one MIDI event: matrix sources, CC table, NRPN, aftertouch, bend and MPE.
 bool Preenfm3Engine::midiData(int timbre, const MidiData& data) {
     (void)timbre;

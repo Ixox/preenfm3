@@ -69,10 +69,15 @@ Device: `0483:5723`, `"Xavier Hosxe"` / `"preenfm3"`, USB 2.00,
 MISC/IAD.
 
 - MIDI interfaces 0/1 (bulk `0x01`/`0x81`, 64 B).
-- UAC2 audio control interface 2, streaming interface 3 alt 0/1.
-- ISO IN `0x82`, 192 B/ms (48 frames, 2 ch, 16-bit), async.
+- CDC console: interfaces 5/6 in audio modes, 2/3 in mode 0; 32-byte bulk
+  endpoints.
+- UAC2 audio control interface 2, streaming interfaces 3/4 alt 0/1.
+- Mode 1: ISO IN `0x82`, 288 B/ms (48 frames, 2 ch, 24-bit), async;
+  ISO OUT `0x02`, 288 B/ms, adaptive.
+- Mode 2: ISO IN `0x82`, 576 B/ms (48 frames, 6 ch, 16-bit); ISO OUT `0x02`,
+  192 B/ms (48 frames, 2 ch, 16-bit).
 - 48 kHz, resampled from the synth's 47916 Hz.
-- IAD groups interfaces 2/3.
+- IAD groups interfaces 2/3/4 for UAC2; CDC uses its own IAD.
 
 UAC2 control requests (`tud_audio_get_req_entity_cb`) answer the clock
 sample-frequency `GET_CUR`/`GET_RANGE`, clock valid, feature-unit mute/volume

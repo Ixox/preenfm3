@@ -2,10 +2,11 @@
 #include "main.h"
 #include "tusb.h"
 #include "usb_audio_tx.h"
+#include "usb_console.h"
 #include "usb_descriptors.h"
 #include "usb_midi.h"
 
-void usbInit(int withAudio) {
+void usbInit(int mode) {
     __HAL_RCC_GPIOA_CLK_ENABLE();
 
     GPIO_InitTypeDef gpio = {0};
@@ -21,8 +22,8 @@ void usbInit(int withAudio) {
     HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
     HAL_PWREx_EnableUSBVoltageDetector();
 
-    usbDescriptorsSetAudioEnabled(withAudio);
-    usbAudioInit();
+    usbDescriptorsSetMode(mode);
+    usbAudioInit(mode);
     tusb_init();
 }
 
@@ -30,6 +31,7 @@ void usbTask(void) {
     tud_task();
     usbMidiTask();
     usbAudioTask();
+    usbConsoleTask();
 }
 
 uint32_t tusb_time_millis_api(void) {

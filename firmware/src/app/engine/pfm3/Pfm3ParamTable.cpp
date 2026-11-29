@@ -523,6 +523,9 @@ static uint8_t ccToEntry[128];
 static uint16_t flatToEngineParam[260];
 static uint16_t flatToCommonParam[260];
 
+static uint16_t blockOrdinalBase[(int)Pfm3Block::Count];
+static uint16_t engineParamCount = 0;
+
 static bool tablesReady = false;
 
 /* Readable at runtime (gdb) to confirm Phase 1 table validation. */
@@ -557,6 +560,41 @@ uint16_t pfm3FlatIndex(Pfm3Param id) {
         return 0xFFFF;
     }
     return (uint16_t)(b.flatBase + pfm3ParamElementOf(id) * b.flatStride + pfm3ParamFieldOf(id));
+}
+
+uint16_t pfm3EngineParamCount() {
+    return engineParamCount;
+}
+
+uint16_t pfm3ParamOrdinal(Pfm3Param id) {
+    uint8_t block = pfm3ParamBlockOf(id);
+    if (block >= (uint8_t)Pfm3Block::Count) {
+        return 0xFFFF;
+    }
+    const ParamBlock& b = engineBlocks[block];
+    uint8_t element = pfm3ParamElementOf(id);
+    uint8_t field = pfm3ParamFieldOf(id);
+    if (element >= b.count || field >= b.fieldCount) {
+        return 0xFFFF;
+    }
+    return (uint16_t)(blockOrdinalBase[block] + element * b.fieldCount + field);
+}
+
+Pfm3Param pfm3ParamFromOrdinal(uint16_t ordinal) {
+    if (ordinal >= engineParamCount) {
+        return (Pfm3Param)PFM3_PARAM_NONE;
+    }
+    for (int b = 0; b < (int)Pfm3Block::Count; b++) {
+        const ParamBlock& block = engineBlocks[b];
+        uint16_t count = (uint16_t)(block.count * block.fieldCount);
+        if (ordinal < count) {
+            uint8_t element = (uint8_t)(ordinal / block.fieldCount);
+            uint8_t field = (uint8_t)(ordinal % block.fieldCount);
+            return pfm3Param((Pfm3Block)b, element, field);
+        }
+        ordinal = (uint16_t)(ordinal - count);
+    }
+    return (Pfm3Param)PFM3_PARAM_NONE;
 }
 
 float pfm3GetParam(const Pfm3TimbreParams& params, Pfm3Param id) {
@@ -853,6 +891,13 @@ void pfm3InitTables() {
         return;
     }
     tablesReady = true;
+
+    uint16_t ordinal = 0;
+    for (int b = 0; b < (int)Pfm3Block::Count; b++) {
+        blockOrdinalBase[b] = ordinal;
+        ordinal = (uint16_t)(ordinal + engineBlocks[b].count * engineBlocks[b].fieldCount);
+    }
+    engineParamCount = ordinal;
 
     for (int i = 0; i < 260; i++) {
         flatToEngineParam[i] = PFM3_PARAM_NONE;

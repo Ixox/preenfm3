@@ -168,6 +168,8 @@ exprs = [
     ("fullState_", "offsetof(SynthState, fullState_)"),
     ("currentTimbre_", "offsetof(SynthState, currentTimbre_)"),
     ("fullStateSize", "sizeof(FullState)"),
+    ("midiConfigValue", "offsetof(FullState, midiConfigValue)"),
+    ("midiConfigSize", "sizeof(((FullState*)0)->midiConfigValue)"),
     ("synthMode", "offsetof(FullState, synthMode)"),
     ("synthModeBeforeMenu", "offsetof(FullState, synthModeBeforeMenu)"),
     ("menuSelect", "offsetof(FullState, menuSelect)"),

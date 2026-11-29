@@ -24,25 +24,35 @@ extern "C" {
 #define CFG_TUD_MIDI_RX_BUFSIZE 64
 #define CFG_TUD_MIDI_TX_BUFSIZE 128
 
-/* UAC2 duplex: capture (device -> host) + playback (host -> device), 24-bit */
+/* CDC-ACM console (all USB Audio modes).
+   32-byte bulk endpoints keep the DFIFO budget within 320 words in 2/6 mode. */
+#define CFG_TUD_CDC            1
+#define CFG_TUD_CDC_TX_BUFSIZE 1024
+#define CFG_TUD_CDC_RX_BUFSIZE 256
+#define CFG_TUD_CDC_TX_EPSIZE  32
+#define CFG_TUD_CDC_RX_EPSIZE  32
+#define CFG_TUD_CDC_NOTIFY     0
+
+/* UAC2: mode 1 = one duplex 2ch 24-bit function; mode 2 = one duplex function
+   with 6ch 16-bit capture + 2ch 16-bit playback. The descriptors carry the
+   real format/sizes; these are the maximum buffers. */
 #define CFG_TUD_AUDIO                              1
 #define CFG_TUD_AUDIO_ENABLE_EP_IN                 1
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT                1
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP           0
 #define CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE           48000
 #define CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_TX 3
-#define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX         2
+#define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX         6
 #define CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_RX 3
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX         2
-#define CFG_TUD_AUDIO_EP_SZ_IN                     288 /* 48 frames * 2 ch * 3 B */
+#define CFG_TUD_AUDIO_EP_SZ_IN                     576 /* 6 ch * 2 B * 48 frames */
 #define CFG_TUD_AUDIO_EP_SZ_OUT                    288
-#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX          288
-#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SW_BUF_SZ       1152
+#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX          576
+#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SW_BUF_SZ       1728
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX         288
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ      1152
 
 #define CFG_TUD_MSC    0
-#define CFG_TUD_CDC    0
 #define CFG_TUD_HID    0
 #define CFG_TUD_VENDOR 0
 

@@ -30,7 +30,8 @@ const char* midiReceives[] = {"None", "CC", "NRPN", "CC & NRPN"};
 const char* midiSends[] = {"None", "CC", "NRPN"};
 const char* encoderType[] = {"12", "24", "12i", "24i"};
 const char* usbMidiText[] = {"Off", "In", "In/Out"};
-const char* usbAudioText[] = {"Off", "On"};
+const char* usbAudioText[] = {"Off", "2/2 24b", "2/6 16b"};
+const char* usbAudioOutText[] = {"out 1-2", "out 3-4", "out 5-6"};
 const char* version[] = {PFM3_FIRMWARE_VERSION};
 const char* tftAutoReinit[] = {"Off", "Auto"};
 const char* reverbParam[] = {"Hide", "Show"};
@@ -368,17 +369,17 @@ const struct MidiConfig midiConfig[]  = {
         {
                 "Usb Audio",
                 "usbaudio",
-                2,
+                3,
                 usbAudioText
         },
         {
-                "Receives",
+                "Midi in",
                 "midireceives",
                 4,
                 midiReceives
         },
         {
-                "Sends",
+                "Midi out",
                 "midisend",
                 3,
                 midiSends
@@ -388,6 +389,12 @@ const struct MidiConfig midiConfig[]  = {
                 "programchange",
                 2,
                 noYes
+        },
+        {
+                "Usb route",
+                "usbaudioout",
+                3,
+                usbAudioOutText
         },
         {
                 "Encoder Driver",

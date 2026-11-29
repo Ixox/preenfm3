@@ -60,14 +60,13 @@ private:
     void handleConfigButton(int currentTimbre, int button);
     void resetConfigPage();
     void requestConfigRefresh();
-    void requestConfigButtons();
     int configDisplayValue(uint8_t index);
     bool configIsEditable(uint8_t index);
-    bool configIsDirty();
     void applyConfigSideEffects(uint8_t index);
     void drawConfigRowTitle(uint8_t row);
     void drawConfigRowValue(uint8_t row);
     void drawConfigValueLine();
+    void drawConfigEncoderHints();
 
     TftDisplay* tft_;
     SynthState* synthState_;
@@ -80,13 +79,6 @@ private:
     uint8_t configPrevSelect_;
     uint8_t configPrevOffset_;
     uint8_t configPrevValue_;
-    bool configPrevEditMode_;
-    bool configPrevDirty_;
-    bool configEditMode_;
-    uint8_t configEditOldValue_;
-    uint8_t configEditValue_;
-    uint8_t configSaved_[MIDICONFIG_SIZE];
-    bool configBaselineValid_;
     bool configPendingClear_;
     uint8_t configPendingRows_;
     bool configPendingValue_;

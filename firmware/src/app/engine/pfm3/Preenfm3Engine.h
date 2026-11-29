@@ -84,6 +84,7 @@ public:
     void paramChanged(Pfm3Param id, float oldValue, float newValue);
     void engineParamChanged(int paramId, int context, float oldValue, float newValue) override;
     void setParamValue(int index, float value) override;
+    bool setPfm3ValueFromExternal(uint16_t paramId, float value);
     bool isUnisonMode() const override;
     void setStepSequencerSteps(int which, const struct StepSequencerSteps& steps) override;
     void serializePfm3Preset(struct Pfm3Preset& out) const override;

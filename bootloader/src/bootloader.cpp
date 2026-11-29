@@ -126,24 +126,24 @@ void bootloaderInit() {
 void displayFile(int fileNumber) {
 
     if (sdError != 0) {
-        tft.fillArea(0, 98, 240, 22, COLOR_RED);
+        tft.fillArea(0, 118, 240, 22, COLOR_RED);
         tft.setCharBackgroundColor(COLOR_RED);
         tft.setCharColor(COLOR_BLACK);
-        tft.setCursor(5, 5);
+        tft.setCursor(5, 6);
         tft.print("SD CARD ERROR");
         tft.setCharBackgroundColor(COLOR_BLACK);
     } else if (firmwares.getNumberOfFiles() == 0) {
-        tft.fillArea(0, 98, 240, 22, COLOR_BLACK);
+        tft.fillArea(0, 118, 240, 22, COLOR_BLACK);
         tft.setCharBackgroundColor(COLOR_BLACK);
         tft.setCharColor(COLOR_RED);
-        tft.setCursor(2, 5);
+        tft.setCursor(2, 6);
         tft.print("No firmware in '/'");
         tft.setCharBackgroundColor(COLOR_BLACK);
     } else {
-        tft.fillArea(0, 100, 240, 20, COLOR_BLACK);
+        tft.fillArea(0, 120, 240, 20, COLOR_BLACK);
         tft.setCharBackgroundColor(COLOR_BLACK);
         tft.setCharColor(COLOR_CYAN_LIGHT);
-        tft.setCursor(5, 5);
+        tft.setCursor(5, 6);
         tft.print(firmwares.getFile(fileNumber)->name);
     }
 }
@@ -154,39 +154,40 @@ void bootloaderLoop() {
         tft.fillArea(0, 24, 240, 320 - 24, COLOR_BLACK);
 
         tft.setCharColor(COLOR_YELLOW);
-        tft.setCursorSmallChar(11, 5);
+        tft.setCursorSmallChar(7, 6);
         tft.printSmallChars("- / + : ");
         tft.setCharColor(COLOR_WHITE);
         tft.printSmallChars("SELECT");
         HAL_Delay(25);
 
+
+        tft.setCharColor(COLOR_GRAY_LIGHT);
+        tft.setCursorSmallChar(7, 8);
+        tft.printSmallChars("Firmware to flash");
+        HAL_Delay(25);
+
         tft.setCharColor(COLOR_YELLOW);
-        tft.setCursorSmallChar(8, 6);
+        tft.setCursorSmallChar(4, 14);
         tft.printSmallChars("Button 1 : ");
         tft.setCharColor(COLOR_WHITE);
         tft.printSmallChars("FLASH");
         HAL_Delay(25);
 
-        tft.setCharColor(COLOR_GRAY_LIGHT);
-        tft.setCursorSmallChar(8, 8);
-        tft.printSmallChars("Firmware to flash");
-        HAL_Delay(25);
-
-        tft.setCursorSmallChar(8, 14);
+        tft.setCursorSmallChar(4, 16);
         tft.setCharColor(COLOR_YELLOW);
         tft.printSmallChars("Button 2 : ");
         tft.setCharColor(COLOR_WHITE);
         tft.printSmallChars("DFU Mode");
         HAL_Delay(25);
 
-        tft.setCursorSmallChar(8, 16);
+        tft.setCursorSmallChar(4, 18);
         tft.setCharColor(COLOR_YELLOW);
         tft.printSmallChars("Button 3 : ");
         tft.setCharColor(COLOR_WHITE);
         tft.printSmallChars("SD card access");
         HAL_Delay(25);
 
-        tft.setCursorSmallChar(8, 18);
+        tft.setCursorSmallChar(4, 20);
         tft.setCharColor(COLOR_YELLOW);
         tft.printSmallChars("Button 6 : ");
         tft.setCharColor(COLOR_WHITE);
@@ -463,9 +464,9 @@ void SDCardAccess() {
     tft.print("SD CARD ACCESS");
 
     tft.setCharColor(COLOR_WHITE);
-    tft.setCursorSmallChar(4, 14);
+    tft.setCursorInPixel(20, 168);
     tft.printSmallChars("Unmount the drive on your");
-    tft.setCursorSmallChar(4, 15);
+    tft.setCursorInPixel(24, 180);
     tft.printSmallChars("computer before exiting.");
 
     tft.setCharColor(COLOR_YELLOW);

@@ -43,6 +43,7 @@ target_sources(tinyusb INTERFACE
     ${TP}/tinyusb/src/common/tusb_fifo.c
     ${TP}/tinyusb/src/device/usbd.c
     ${TP}/tinyusb/src/class/audio/audio_device.c
+    ${TP}/tinyusb/src/class/cdc/cdc_device.c
     ${TP}/tinyusb/src/class/midi/midi_device.c
     ${TP}/tinyusb/src/class/msc/msc_device.c
     ${TP}/tinyusb/src/portable/synopsys/dwc2/dcd_dwc2.c

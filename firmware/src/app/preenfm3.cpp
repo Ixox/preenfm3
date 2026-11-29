@@ -31,6 +31,8 @@
 #include "ili9341.h"
 #include "stm32h7xx_hal.h"
 #include "usb_audio.h"
+#include "usb_audio_tx.h"
+#include "usb_console.h"
 #include "usb_glue.h"
 
 extern UART_HandleTypeDef huart1;
@@ -110,10 +112,11 @@ void preenfm3Init() {
     SynthEngineFactory::initDsp();
 
     dependencyInjection();
+    usbConsoleInit();
 
-    // The "Usb Audio" config is read at boot: it selects the duplex or the
-    // MIDI-only USB descriptor. A reboot is required to apply a change.
-    usbInit(synthState.fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO] != 0);
+    // The "Usb Audio" config is read at boot: it selects the descriptor set
+    // (Off / 2ch 24-bit / 6out/2in 16-bit). A reboot is required to apply a change.
+    usbInit(synthState.fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO]);
 
     fmDisplay3.setRefreshStatus(20);
 
@@ -188,118 +191,120 @@ void preenfm3Loop() {
     // Always process actions if any from the encoders and button
     encoders.processActions();
 
-    bool tftHasJustBeenCleared = tft.hasJustBeenCleared();
+    if (!usbConsoleHoldScreen()) {
+        bool tftHasJustBeenCleared = tft.hasJustBeenCleared();
 
-    if (unlikely(saturatedOutput > 0)) {
-        saturatedOutputMillis = currentMillis + 500;
-        saturatedOutputMem = saturatedOutput;
-        saturatedOutput = 0;
-    }
-    if (unlikely(saturatedOutputMillis > currentMillis)) {
-        if (unlikely(!saturatedOutputDisplayed)) {
-            tft.fillArea(0, 20, 240, 20, COLOR_RED);
+        if (unlikely(saturatedOutput > 0)) {
+            saturatedOutputMillis = currentMillis + 500;
+            saturatedOutputMem = saturatedOutput;
+            saturatedOutput = 0;
+        }
+        if (unlikely(saturatedOutputMillis > currentMillis)) {
+            if (unlikely(!saturatedOutputDisplayed)) {
+                tft.fillArea(0, 20, 240, 20, COLOR_RED);
 
-            tft.setCharBackgroundColor(COLOR_RED);
-            tft.setCharColor(COLOR_BLACK);
+                tft.setCharBackgroundColor(COLOR_RED);
+                tft.setCharColor(COLOR_BLACK);
 
-            tft.setCursor(6, 1);
-            tft.print("CLIPPING ");
-            for (int o = 0; o < 3; o++) {
-                if ((saturatedOutputMem & (1 << o)) > 0) {
-                    tft.print(o + 1);
+                tft.setCursor(6, 1);
+                tft.print("CLIPPING ");
+                for (int o = 0; o < 3; o++) {
+                    if ((saturatedOutputMem & (1 << o)) > 0) {
+                        tft.print(o + 1);
+                    }
                 }
+                saturatedOutputDisplayed = true;
             }
-            saturatedOutputDisplayed = true;
+        } else {
+            if (unlikely(saturatedOutputDisplayed)) {
+                tft.fillArea(0, 20, 240, 20, COLOR_BLACK);
+                saturatedOutputDisplayed = false;
+            }
         }
-    } else {
-        if (unlikely(saturatedOutputDisplayed)) {
-            tft.fillArea(0, 20, 240, 20, COLOR_BLACK);
-            saturatedOutputDisplayed = false;
+
+        if (unlikely(tftHasJustBeenCleared)) {
+            tft.resetHasJustBeenCleared();
+            // force cpu usage refresh
+            cpuUsageMillis = 0;
+            previousCpuUsage = 101;
         }
-    }
 
-    if (unlikely(tftHasJustBeenCleared)) {
-        tft.resetHasJustBeenCleared();
-        // force cpu usage refresh
-        cpuUsageMillis = 0;
-        previousCpuUsage = 101;
-    }
-
-    if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
-        while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
-            fmDisplay3.refreshAllScreenByStep();
+        if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
+            while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
+                fmDisplay3.refreshAllScreenByStep();
+            }
         }
-    }
 
-    if (synthState.fullState_.synthMode == SYNTH_MODE_EDITOR) {
-        // Oscillo refresh: 20 Hz = 50 ms
-        if (unlikely((currentMillis - oscilloMillis) >= 100)) {
+        if (synthState.fullState_.synthMode == SYNTH_MODE_EDITOR) {
+            // Oscillo refresh: 20 Hz = 50 ms
+            if (unlikely((currentMillis - oscilloMillis) >= 100)) {
+                oscilloMillis = currentMillis;
+                tft.oscilloRrefresh();
+                float lf = synth.getLowerNoteFrequency(synthState.getCurrentTimbre());
+                tft.oscilloNewLowerFrequency(lf);
+                timbreSamples = synth.getTimbre(synthState.getCurrentTimbre())->getSampleBlock();
+            }
+        } else {
+            tft.oscilloForceNextDisplay();
+            // Leave some time before redrawing the oscillo when whe are back to EDIT mode
+            // so that it's not erased just after beeing displayed once
             oscilloMillis = currentMillis;
-            tft.oscilloRrefresh();
-            float lf = synth.getLowerNoteFrequency(synthState.getCurrentTimbre());
-            tft.oscilloNewLowerFrequency(lf);
-            timbreSamples = synth.getTimbre(synthState.getCurrentTimbre())->getSampleBlock();
-        }
-    } else {
-        tft.oscilloForceNextDisplay();
-        // Leave some time before redrawing the oscillo when whe are back to EDIT mode
-        // so that it's not erased just after beeing displayed once
-        oscilloMillis = currentMillis;
-    }
-
-    if (synthState.fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1) {
-        // Detect TFT errors
-        if (unlikely(tft.mustBeReset())) {
-            tft.reset();
-            fmDisplay3.setRefreshStatus(21);
-            ili9341NumberOfErrors++;
         }
 
-        if (ili9341NumberOfErrors != ili9341NumberOfErrorsOnScreen || tftHasJustBeenCleared) {
-            ili9341NumberOfErrorsOnScreen = ili9341NumberOfErrors;
-            tft.setCharColor(COLOR_GRAY);
-            tft.setCursorInPixel(5, 25);
-            tft.printSmallChar(ili9341NumberOfErrors);
-        }
-    }
-
-    if (unlikely((currentMillis - meterMillis) >= 25)) {
-        meterMillis = currentMillis;
-        fmDisplay3.refreshMeter();
-    }
-
-    tft.processActions(TFT_MAX_ACTIONS_PER_LOOP);
-
-    if (synthState.fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE]) {
-        if (unlikely((currentMillis - cpuUsageMillis) > 1000)) {
-            cpuUsageMillis = currentMillis;
-            int cpuUsage = (int)(synth.getCpuUsage() * 10.0f);
-            uint8_t numberOfPlayingVoices = synth.getNumberOfPlayingVoices();
-            if (cpuUsage != previousCpuUsage) {
-                previousCpuUsage = cpuUsage;
-                tft.setCharBackgroundColor(COLOR_BLACK);
-                tft.setCharColor(COLOR_GRAY);
-                tft.setCursorInPixel(90, 25);
-                int cpuUsage10 = cpuUsage / 10;
-                if (cpuUsage10 < 10) {
-                    tft.printSmallChar('0');
-                }
-                tft.printSmallChar(cpuUsage10);
-                tft.printSmallChar('.');
-                cpuUsage -= cpuUsage10 * 10.0f;
-                tft.printSmallChar((int)cpuUsage);
-                tft.printSmallChar('%');
+        if (synthState.fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1) {
+            // Detect TFT errors
+            if (unlikely(tft.mustBeReset())) {
+                tft.reset();
+                fmDisplay3.setRefreshStatus(21);
+                ili9341NumberOfErrors++;
             }
 
-            if (numberOfPlayingVoices != previousNumberOfPlayingVoices || tftHasJustBeenCleared) {
-                tft.setCharBackgroundColor(COLOR_BLACK);
+            if (ili9341NumberOfErrors != ili9341NumberOfErrorsOnScreen || tftHasJustBeenCleared) {
+                ili9341NumberOfErrorsOnScreen = ili9341NumberOfErrors;
                 tft.setCharColor(COLOR_GRAY);
-                previousNumberOfPlayingVoices = numberOfPlayingVoices;
-                tft.setCursorInPixel(150, 25);
-                if (numberOfPlayingVoices < 10) {
-                    tft.printSmallChar(' ');
+                tft.setCursorInPixel(5, 25);
+                tft.printSmallChar(ili9341NumberOfErrors);
+            }
+        }
+
+        if (unlikely((currentMillis - meterMillis) >= 25)) {
+            meterMillis = currentMillis;
+            fmDisplay3.refreshMeter();
+        }
+
+        tft.processActions(TFT_MAX_ACTIONS_PER_LOOP);
+
+        if (synthState.fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE]) {
+            if (unlikely((currentMillis - cpuUsageMillis) > 1000)) {
+                cpuUsageMillis = currentMillis;
+                int cpuUsage = (int)(synth.getCpuUsage() * 10.0f);
+                uint8_t numberOfPlayingVoices = synth.getNumberOfPlayingVoices();
+                if (cpuUsage != previousCpuUsage) {
+                    previousCpuUsage = cpuUsage;
+                    tft.setCharBackgroundColor(COLOR_BLACK);
+                    tft.setCharColor(COLOR_GRAY);
+                    tft.setCursorInPixel(90, 25);
+                    int cpuUsage10 = cpuUsage / 10;
+                    if (cpuUsage10 < 10) {
+                        tft.printSmallChar('0');
+                    }
+                    tft.printSmallChar(cpuUsage10);
+                    tft.printSmallChar('.');
+                    cpuUsage -= cpuUsage10 * 10.0f;
+                    tft.printSmallChar((int)cpuUsage);
+                    tft.printSmallChar('%');
                 }
-                tft.printSmallChar((int)numberOfPlayingVoices);
+
+                if (numberOfPlayingVoices != previousNumberOfPlayingVoices || tftHasJustBeenCleared) {
+                    tft.setCharBackgroundColor(COLOR_BLACK);
+                    tft.setCharColor(COLOR_GRAY);
+                    previousNumberOfPlayingVoices = numberOfPlayingVoices;
+                    tft.setCursorInPixel(150, 25);
+                    if (numberOfPlayingVoices < 10) {
+                        tft.printSmallChar(' ');
+                    }
+                    tft.printSmallChar((int)numberOfPlayingVoices);
+                }
             }
         }
     }
@@ -323,6 +328,8 @@ void preenfm3Loop() {
 // Historical note: the old TftDisplay::tic() was split into ticTimer()
 // (ISR-safe timing) and processActions() (main-loop drawing).
 void preenfm3Tic() {
+
+    usbAudioPlaybackDrain();
 
     if (unlikely(!readyForTFT)) {
         return;
@@ -379,11 +386,14 @@ void preenfm3DecodeMidiIn() {
 // produce every sample the synth plays, so they are the hardest real-time
 // path in the firmware: short, non-blocking, allocation-free.
 
-// Add the USB playback stream (host -> device) to DAC1. The capture push is
-// done before this, so the host never records itself (no loopback).
-static void mixUsbPlayback(int32_t* dst) {
+// Add the USB playback stream (host -> device) to the selected DAC pair
+// (default DAC1). The capture push is done before this, so the host never
+// records itself (no loopback) whatever the destination.
+static void mixUsbPlayback(int32_t* w1, int32_t* w2, int32_t* w3) {
     int32_t pb[BLOCK_SIZE * 2];
     usbAudioPlaybackPull(pb, BLOCK_SIZE);
+    uint8_t out = synthState.fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT];
+    int32_t* dst = (out == 1) ? w2 : ((out == 2) ? w3 : w1);
     for (int i = 0; i < BLOCK_SIZE * 2; i++) {
         int32_t v = dst[i] + pb[i];
         if (v > 0x7FFFFF00) {
@@ -403,7 +413,7 @@ void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef* hsai) {
 
         saturatedOutput |= synth.buildNewSampleBlock(&waveform1[64], &waveform2[64], &waveform3[64]);
         usbAudioPush(&waveform1[64], &waveform2[64], &waveform3[64], BLOCK_SIZE);
-        mixUsbPlayback(&waveform1[64]);
+        mixUsbPlayback(&waveform1[64], &waveform2[64], &waveform3[64]);
         __DSB();
         tft.oscilloRecord32Samples(timbreSamples);
     }
@@ -418,7 +428,7 @@ void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef* hsai) {
 
         saturatedOutput |= synth.buildNewSampleBlock(waveform1, waveform2, waveform3);
         usbAudioPush(waveform1, waveform2, waveform3, BLOCK_SIZE);
-        mixUsbPlayback(waveform1);
+        mixUsbPlayback(waveform1, waveform2, waveform3);
         __DSB();
         tft.oscilloRecord32Samples(timbreSamples);
     }

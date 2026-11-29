@@ -3,14 +3,13 @@
 #include "tusb.h"
 #include "usb_audio.h"
 
-#define AUDIO_AS_IN_ITF      3U
-#define AUDIO_AS_OUT_ITF     4U
-#define AUDIO_FRAMES_PER_MS  48
-#define AUDIO_TX_BYTES       288 /* 48 frames * 2 ch * 3 B */
-#define AUDIO_RX_FRAME_BYTES 6   /* 2 ch * 3 B */
+#define AUDIO_FRAMES_PER_MS 48
+#define AUDIO_TX_BYTES_24   288 /* 48 frames * 2 ch * 3 B */
+#define AUDIO_TX_BYTES_16   576 /* 48 frames * 6 ch * 2 B */
 
-static volatile uint8_t captureStreaming = 0;
-static volatile uint8_t playbackStreaming = 0;
+static uint8_t audioMode = 1;
+static volatile uint8_t captureStreaming;
+static volatile uint8_t playbackStreaming;
 
 static bool mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX + 1];
 static uint16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX + 1];
@@ -18,13 +17,36 @@ static uint32_t sampFreq;
 static uint8_t clkValid;
 static audio20_control_range_4_n_t(1) sampleFreqRng;
 
-void usbAudioInit(void) {
+static int captureChannels(void) {
+    return audioMode == 2 ? 6 : 2;
+}
+
+static int txBytes(void) {
+    return audioMode == 2 ? AUDIO_TX_BYTES_16 : AUDIO_TX_BYTES_24;
+}
+
+static int rxFrameBytes(void) {
+    return audioMode == 2 ? 4 : 6;
+}
+
+void usbAudioInit(int mode) {
+    audioMode = (uint8_t)mode;
+    usbAudioSetMode(mode);
+
     sampFreq = CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE;
     clkValid = 1;
     sampleFreqRng.wNumSubRanges = 1;
     sampleFreqRng.subrange[0].bMin = CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE;
     sampleFreqRng.subrange[0].bMax = CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE;
     sampleFreqRng.subrange[0].bRes = 0;
+    for (int c = 0; c <= CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX; c++) {
+        mute[c] = false;
+        volume[c] = 0;
+    }
+    captureStreaming = 0;
+    playbackStreaming = 0;
+
+    usbAudioReset();
     usbAudioPlaybackReset();
 }
 
@@ -34,7 +56,7 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const* r
     uint8_t ctrlSel = TU_U16_HIGH(req->wValue);
     uint8_t entityID = TU_U16_HIGH(req->wIndex);
 
-    if (req->bRequest != AUDIO20_CS_REQ_CUR || entityID != 0x02 || channelNum > CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX) {
+    if (req->bRequest != AUDIO20_CS_REQ_CUR || entityID != 0x02 || channelNum > captureChannels()) {
         return false;
     }
 
@@ -63,14 +85,14 @@ bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const* r
 
     if (entityID == 0x01 && ctrlSel == AUDIO20_TE_CTRL_CONNECTOR) {
         audio20_desc_channel_cluster_t ret = {
-            .bNrChannels = CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX,
+            .bNrChannels = (uint8_t)captureChannels(),
             .bmChannelConfig = (audio20_channel_config_t)0,
             .iChannelNames = 0,
         };
         return tud_audio_buffer_and_schedule_control_xfer(rhport, req, &ret, sizeof(ret));
     }
 
-    if (entityID == 0x02 && channelNum <= CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX) {
+    if (entityID == 0x02 && channelNum <= captureChannels()) {
         switch (ctrlSel) {
         case AUDIO20_FU_CTRL_MUTE:
             return tud_audio_buffer_and_schedule_control_xfer(rhport, req, &mute[channelNum], sizeof(mute[channelNum]));
@@ -120,7 +142,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const* req) {
     uint8_t itf = (uint8_t)(req->wIndex & 0xFFU);
     uint8_t alt = (uint8_t)(req->wValue & 0xFFU);
 
-    if (itf == AUDIO_AS_IN_ITF) {
+    if (itf == 3U) {
         if (alt == 1U) {
             usbAudioReset();
             usbAudioSetStreaming(1);
@@ -130,7 +152,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const* req) {
             captureStreaming = 0;
             usbAudioSetStreaming(0);
         }
-    } else if (itf == AUDIO_AS_OUT_ITF) {
+    } else if (itf == 4U) {
         if (alt == 1U) {
             usbAudioPlaybackReset();
             usbAudioSetPlaybackStreaming(1);
@@ -144,33 +166,41 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const* req) {
     return true;
 }
 
-void usbAudioTask(void) {
-    if (captureStreaming) {
-        tu_fifo_t* ff = tud_audio_n_get_ep_in_ff(0);
-        while (ff != NULL && tu_fifo_remaining(ff) >= AUDIO_TX_BYTES) {
-            uint8_t pkt[AUDIO_TX_BYTES];
-            usbAudioPullPacked(pkt, AUDIO_FRAMES_PER_MS);
-            if (tud_audio_n_write(0, pkt, AUDIO_TX_BYTES) != AUDIO_TX_BYTES) {
-                break;
-            }
-        }
+void usbAudioPlaybackDrain(void) {
+    if (!playbackStreaming) {
+        return;
     }
 
-    if (playbackStreaming) {
-        uint8_t rx[AUDIO_TX_BYTES];
-        uint16_t avail = tud_audio_n_available(0);
-        while (avail >= AUDIO_RX_FRAME_BYTES) {
-            uint16_t n = (avail > sizeof(rx)) ? (uint16_t)sizeof(rx) : avail;
-            n = (uint16_t)(n - (n % AUDIO_RX_FRAME_BYTES));
-            if (n == 0U) {
-                break;
-            }
-            uint16_t got = tud_audio_n_read(0, rx, n);
-            if (got < AUDIO_RX_FRAME_BYTES) {
-                break;
-            }
-            usbAudioPlaybackPush(rx, got / AUDIO_RX_FRAME_BYTES);
-            avail = tud_audio_n_available(0);
+    const int frameBytes = rxFrameBytes();
+    uint8_t rx[AUDIO_TX_BYTES_16];
+    uint16_t avail = tud_audio_n_available(0);
+    while (avail >= (uint16_t)frameBytes) {
+        uint16_t n = (avail > sizeof(rx)) ? (uint16_t)sizeof(rx) : avail;
+        n = (uint16_t)(n - (n % (uint16_t)frameBytes));
+        if (n == 0U) {
+            break;
+        }
+        uint16_t got = tud_audio_n_read(0, rx, n);
+        if (got < (uint16_t)frameBytes) {
+            break;
+        }
+        usbAudioPlaybackPush(rx, got / frameBytes);
+        avail = tud_audio_n_available(0);
+    }
+}
+
+void usbAudioTask(void) {
+    if (!captureStreaming) {
+        return;
+    }
+
+    const int tx = txBytes();
+    tu_fifo_t* ff = tud_audio_n_get_ep_in_ff(0);
+    while (ff != NULL && tu_fifo_remaining(ff) >= (uint16_t)tx) {
+        uint8_t pkt[AUDIO_TX_BYTES_16];
+        usbAudioPullPacked(pkt, AUDIO_FRAMES_PER_MS);
+        if (tud_audio_n_write(0, pkt, (uint16_t)tx) != (uint16_t)tx) {
+            break;
         }
     }
 }

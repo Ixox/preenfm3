@@ -189,6 +189,11 @@ uint16_t pfm3DescIndex(Pfm3Param id);
 uint16_t pfm3Offset(Pfm3Param id);
 uint16_t pfm3FlatIndex(Pfm3Param id);
 
+/* Dense ordinal over engine blocks (0 .. count-1), independent of flat storage. */
+uint16_t pfm3EngineParamCount();
+uint16_t pfm3ParamOrdinal(Pfm3Param id);
+Pfm3Param pfm3ParamFromOrdinal(uint16_t ordinal);
+
 float pfm3GetParam(const Pfm3TimbreParams& params, Pfm3Param id);
 void pfm3SetParam(Pfm3TimbreParams& params, Pfm3Param id, float value);
 

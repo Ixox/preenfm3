@@ -79,8 +79,6 @@ struct MenuTheme {
     TFT_COLOR buttonBackground = COLOR_RED_DARK;
     TFT_COLOR buttonText = COLOR_WHITE;
     TFT_COLOR buttonTextInactive = COLOR_GRAY;
-    TFT_COLOR buttonTextDisabled = COLOR_GRAY;
-    TFT_COLOR buttonTextDanger = COLOR_RED;
     TFT_COLOR secondaryButtonText = COLOR_RED;
     TFT_COLOR mutedButtonText = COLOR_GRAY;
     TFT_COLOR confirmButtonText = COLOR_YELLOW;
@@ -88,14 +86,13 @@ struct MenuTheme {
 
     // Config headers
     TFT_COLOR configValueTitle = COLOR_GRAY;
-    TFT_COLOR configValueTitleEditing = COLOR_WHITE;
-    TFT_COLOR configValue = COLOR_GRAY_MEDIUM;
-    TFT_COLOR configValueEditing = COLOR_YELLOW;
+    TFT_COLOR configValue = COLOR_WHITE;
     // Config the rows
     TFT_COLOR configRowTitle = COLOR_GRAY;
     TFT_COLOR configRowTitleSelected = COLOR_YELLOW;
     TFT_COLOR configRowValue = COLOR_GRAY;
-    TFT_COLOR configRowValueEditing = COLOR_YELLOW;
+    TFT_COLOR configRowValueSelected = COLOR_YELLOW;
+    TFT_COLOR configEncoderHint = COLOR_RED;
 };
 
 static const MenuTheme menuTheme;
@@ -110,12 +107,6 @@ void ScreenMenu::init(SynthState* synthState, TftDisplay* tft, Storage* storage)
     configPrevSelect_ = 0xFF;
     configPrevOffset_ = 0;
     configPrevValue_ = 0;
-    configPrevEditMode_ = false;
-    configPrevDirty_ = false;
-    configEditMode_ = false;
-    configEditOldValue_ = 0;
-    configEditValue_ = 0;
-    configBaselineValid_ = false;
     configPendingClear_ = false;
     configPendingRows_ = 0;
     configPendingValue_ = false;
@@ -261,44 +252,17 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
             break;
         case MENUTYPE_SETTINGS:
             switch (button) {
-            case BUTTON_SWITCH_1:
-                tft_->drawButton("Edit", 270, 29, button, 0, 0, menuTheme.buttonBackground,
-                                 (!configEditMode_ && configIsEditable((uint8_t)synthState_->fullState_.menuSelect))
-                                     ? menuTheme.buttonText
-                                     : menuTheme.buttonTextDisabled,
-                                 menuTheme.buttonTextDanger);
-                return;
-            case BUTTON_SWITCH_2:
-                if (configEditMode_) {
-                    tft_->drawButton("OK", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText,
-                                     menuTheme.buttonTextInactive);
-                } else {
-                    tft_->drawButton("", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText,
-                                     menuTheme.buttonTextInactive);
-                }
-                return;
-            case BUTTON_SWITCH_3:
-                if (configEditMode_) {
-                    tft_->drawButton("Cancel", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText,
-                                     menuTheme.buttonTextInactive);
-                } else {
-                    tft_->drawButton("", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText,
-                                     menuTheme.buttonTextInactive);
-                }
-                return;
-            case BUTTON_SWITCH_4:
-                tft_->drawButton("", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText, menuTheme.buttonTextInactive);
-                return;
             case BUTTON_SWITCH_5:
-                tft_->drawButton("Back", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText,
-                                 menuTheme.buttonTextDanger);
+                tft_->drawButton("Exit", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText);
                 return;
             case BUTTON_SWITCH_6:
-                tft_->drawButton("Save", 270, 29, button, 0, 0, menuTheme.buttonBackground,
-                                 configIsDirty() ? menuTheme.buttonText : menuTheme.buttonTextDisabled, menuTheme.buttonTextDanger);
+                tft_->drawButton("Save", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText);
+                return;
+            default:
+                // Edit/OK/Cancel slots are gone: keep 1-4 as empty buttons.
+                tft_->drawButton("", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText);
                 return;
             }
-            return;
         case MENUTYPE_CONFIRM:
             if (button == 0) {
                 // Default Empty button
@@ -345,25 +309,22 @@ void ScreenMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
     switch (fullState->currentMenuItem->menuState) {
     case MENU_CONFIG_SETTINGS:
         if (encoder == 0) {
-            if (configEditMode_) {
-                int max = (int)midiConfig[fullState->menuSelect].maxValue - 1;
-                int newValue = (int)configEditValue_ + ticks;
+            if (changePresetSelect(&fullState->menuSelect, ticks, MIDICONFIG_SIZE)) {
+                synthState_->propagateNewMenuSelect();
+            }
+        } else if (encoder == 1) {
+            uint8_t sel = (uint8_t)fullState->menuSelect;
+            if (configIsEditable(sel)) {
+                int max = (int)midiConfig[sel].maxValue - 1;
+                int newValue = (int)fullState->midiConfigValue[sel] + ticks;
                 if (newValue < 0) {
                     newValue = 0;
                 } else if (newValue > max) {
                     newValue = max;
                 }
-                if (newValue != (int)configEditValue_) {
-                    configEditValue_ = (uint8_t)newValue;
-                    // USB settings only apply after a reboot: keep them staged.
-                    if (fullState->menuSelect != MIDICONFIG_USB && fullState->menuSelect != MIDICONFIG_USB_AUDIO) {
-                        fullState->midiConfigValue[fullState->menuSelect] = (uint8_t)newValue;
-                        applyConfigSideEffects((uint8_t)fullState->menuSelect);
-                    }
-                    synthState_->propagateNewMenuSelect();
-                }
-            } else {
-                if (changePresetSelect(&fullState->menuSelect, ticks, MIDICONFIG_SIZE)) {
+                if (newValue != (int)fullState->midiConfigValue[sel]) {
+                    fullState->midiConfigValue[sel] = (uint8_t)newValue;
+                    applyConfigSideEffects(sel);
                     synthState_->propagateNewMenuSelect();
                 }
             }
@@ -1027,9 +988,6 @@ void ScreenMenu::newMenuState(FullState* fullState) {
         configPrevSelect_ = 0xFF;
         configPrevOffset_ = 0;
         configPrevValue_ = 0;
-        configPrevEditMode_ = false;
-        configPrevDirty_ = configBaselineValid_ ? configIsDirty() : false;
-        configEditMode_ = false;
         configPendingClear_ = false;
         configPendingRows_ = 0;
         configPendingValue_ = false;
@@ -1360,13 +1318,6 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
         }
         fullState->menuSelect = sel;
 
-        if (!configBaselineValid_) {
-            for (int i = 0; i < MIDICONFIG_SIZE; i++) {
-                configSaved_[i] = fullState->midiConfigValue[i];
-            }
-            configBaselineValid_ = true;
-        }
-
         const uint8_t maxOffset = (MIDICONFIG_SIZE + 1 > CONFIG_VISIBLE_ROWS) ? (uint8_t)(MIDICONFIG_SIZE + 1 - CONFIG_VISIBLE_ROWS) : 0;
         if (sel < configScrollOffset_) {
             configScrollOffset_ = (uint8_t)sel;
@@ -1382,8 +1333,6 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
         const bool selChanged = (sel != configPrevSelect_);
         const int value = configDisplayValue((uint8_t)sel);
         const bool valueChanged = (value != (int)configPrevValue_);
-        const bool editChanged = (configEditMode_ != configPrevEditMode_);
-        const bool dirtyChanged = (configIsDirty() != configPrevDirty_);
 
         if (entry || offsetChanged) {
             configPendingClear_ = true;
@@ -1408,25 +1357,13 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
                 }
                 configPendingValue_ = true;
             }
-            if (editChanged) {
-                int row = (int)sel - (int)configScrollOffset_;
-                if (row >= 0 && row < CONFIG_VISIBLE_ROWS) {
-                    configPendingRows_ |= (uint8_t)(1 << row);
-                }
-                configPendingValue_ = true;
-            }
         }
 
         configPrevSelect_ = (uint8_t)sel;
         configPrevOffset_ = configScrollOffset_;
         configPrevValue_ = (uint8_t)configDisplayValue((uint8_t)sel);
-        configPrevEditMode_ = configEditMode_;
-        configPrevDirty_ = configIsDirty();
 
         requestConfigRefresh();
-        if (dirtyChanged || editChanged) {
-            requestConfigButtons();
-        }
         break;
     }
 
@@ -1527,27 +1464,7 @@ bool ScreenMenu::configIsEditable(uint8_t index) {
     return index < MIDICONFIG_SIZE && midiConfig[index].maxValue > 1;
 }
 
-bool ScreenMenu::configIsDirty() {
-    // Save is disabled while a value is being edited: the value is only
-    // committed to the configuration when OK is pressed.
-    if (configEditMode_) {
-        return false;
-    }
-    if (!configBaselineValid_) {
-        return false;
-    }
-    for (int i = 0; i < MIDICONFIG_SIZE; i++) {
-        if (synthState_->fullState_.midiConfigValue[i] != configSaved_[i]) {
-            return true;
-        }
-    }
-    return false;
-}
-
 int ScreenMenu::configDisplayValue(uint8_t index) {
-    if (configEditMode_ && index == synthState_->fullState_.menuSelect) {
-        return configEditValue_;
-    }
     return synthState_->fullState_.midiConfigValue[index];
 }
 
@@ -1562,33 +1479,8 @@ void ScreenMenu::applyConfigSideEffects(uint8_t index) {
 
 void ScreenMenu::handleConfigButton(int currentTimbre, int button) {
     struct FullState* fullState = &synthState_->fullState_;
-    uint8_t sel = (uint8_t)fullState->menuSelect;
 
     switch (button) {
-    case BUTTON_SWITCH_1:
-        if (!configEditMode_ && configIsEditable(sel)) {
-            configEditMode_ = true;
-            configEditOldValue_ = fullState->midiConfigValue[sel];
-            configEditValue_ = configEditOldValue_;
-            synthState_->propagateNewMenuSelect();
-        }
-        break;
-    case BUTTON_SWITCH_2:
-        if (configEditMode_) {
-            fullState->midiConfigValue[sel] = configEditValue_;
-            applyConfigSideEffects(sel);
-            configEditMode_ = false;
-            synthState_->propagateNewMenuSelect();
-        }
-        break;
-    case BUTTON_SWITCH_3:
-        if (configEditMode_) {
-            fullState->midiConfigValue[sel] = configEditOldValue_;
-            applyConfigSideEffects(sel);
-            configEditMode_ = false;
-            synthState_->propagateNewMenuSelect();
-        }
-        break;
     case BUTTON_SWITCH_5: {
         const MenuItem* oldMenuItem = fullState->currentMenuItem;
         fullState->currentMenuItem = getMenuBack(currentTimbre);
@@ -1596,36 +1488,24 @@ void ScreenMenu::handleConfigButton(int currentTimbre, int button) {
         synthState_->propagateMenuBack(oldMenuItem);
         break;
     }
-    case BUTTON_SWITCH_6:
-        if (!configEditMode_) {
-            storage_->getConfigurationFile()->saveConfig(fullState->midiConfigValue);
-            for (int i = 0; i < MIDICONFIG_SIZE; i++) {
-                configSaved_[i] = fullState->midiConfigValue[i];
-            }
-            configBaselineValid_ = true;
-            synthState_->propagateNewMenuSelect();
-        }
+    case BUTTON_SWITCH_6: {
+        storage_->getConfigurationFile()->saveConfig(fullState->midiConfigValue);
+        const MenuItem* oldMenuItem = fullState->currentMenuItem;
+        fullState->currentMenuItem = getMenuBack(currentTimbre);
+        updatePreviousChoice(fullState->currentMenuItem->menuState);
+        synthState_->propagateMenuBack(oldMenuItem);
         break;
+    }
     default:
         break;
     }
 }
 
 void ScreenMenu::resetConfigPage() {
-    if (configEditMode_) {
-        uint16_t sel = synthState_->fullState_.menuSelect;
-        if (sel <= MIDICONFIG_SIZE) {
-            synthState_->fullState_.midiConfigValue[sel] = configEditOldValue_;
-            applyConfigSideEffects((uint8_t)sel);
-        }
-        configEditMode_ = false;
-    }
     configScrollOffset_ = 0;
     configPrevSelect_ = 0xFF;
     configPrevOffset_ = 0;
     configPrevValue_ = 0;
-    configPrevEditMode_ = false;
-    configPrevDirty_ = false;
     configPendingClear_ = false;
     configPendingRows_ = 0;
     configPendingValue_ = false;
@@ -1633,12 +1513,6 @@ void ScreenMenu::resetConfigPage() {
 
 void ScreenMenu::requestConfigRefresh() {
     if (refreshStatusP_ != nullptr && *refreshStatusP_ == 0) {
-        *refreshStatusP_ = 6;
-    }
-}
-
-void ScreenMenu::requestConfigButtons() {
-    if (refreshStatusP_ != nullptr && *refreshStatusP_ <= 6) {
         *refreshStatusP_ = 6;
     }
 }
@@ -1688,7 +1562,7 @@ void ScreenMenu::drawConfigRowValue(uint8_t row) {
 
     bool selected = (item == synthState_->fullState_.menuSelect);
     tft_->setCharBackgroundColor(menuTheme.screenBackground);
-    tft_->setCharColor((selected && configEditMode_) ? menuTheme.configRowValueEditing : menuTheme.configRowValue);
+    tft_->setCharColor(selected ? menuTheme.configRowValueSelected : menuTheme.configRowValue);
     tft_->setCursorInPixel(x, y + 5);
     if (valueName != nullptr) {
         tft_->printSmallChars(valueName);
@@ -1707,7 +1581,7 @@ void ScreenMenu::drawConfigValueLine() {
 
     tft_->setCharBackgroundColor(menuTheme.screenBackground);
 
-    tft_->setCharColor(configEditMode_ ? menuTheme.configValueTitleEditing : menuTheme.configValueTitle);
+    tft_->setCharColor(menuTheme.configValueTitle);
     int titleLength = getLength(midiConfig[item].title);
     int titleX = (240 - titleLength * Font_Small.stepX) / 2;
     if (titleX < 0) {
@@ -1718,7 +1592,7 @@ void ScreenMenu::drawConfigValueLine() {
 
     int value = configDisplayValue((uint8_t)item);
     const char* valueName = midiConfig[item].valueName != nullptr ? midiConfig[item].valueName[value] : nullptr;
-    tft_->setCharColor(configEditMode_ ? menuTheme.configValueEditing : menuTheme.configValue);
+    tft_->setCharColor(menuTheme.configValue);
 
     if (valueName != nullptr) {
         int length = getLength(valueName);
@@ -1739,6 +1613,22 @@ void ScreenMenu::drawConfigValueLine() {
         tft_->setCursorInPixel(x, CONFIG_VALUE_Y);
         tft_->print(value);
     }
+
+    drawConfigEncoderHints();
+}
+
+void ScreenMenu::drawConfigEncoderHints() {
+    const int y = CONFIG_LIST_Y - Font_Small.stepY - 4;
+    tft_->setCharBackgroundColor(menuTheme.screenBackground);
+    tft_->setCharColor(menuTheme.configEncoderHint);
+
+    tft_->setCursorInPixel(4, y);
+    tft_->printSmallChars("enc 1");
+
+    const char* enc2 = "enc 2";
+    int x = 236 - getLength(enc2) * Font_Small.stepX;
+    tft_->setCursorInPixel(x, y);
+    tft_->printSmallChars(enc2);
 }
 
 void ScreenMenu::printScalaFrequency(float value) {

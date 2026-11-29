@@ -45,6 +45,7 @@ SynthState::SynthState() {
     // Frequency of note 60 C4 :
     fullState_.midiConfigValue[MIDICONFIG_USB] = 2;
     fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO] = 1;
+    fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT] = 0;
     fullState_.midiConfigValue[MIDICONFIG_RECEIVES] = 3;
     fullState_.midiConfigValue[MIDICONFIG_SENDS] = 1;
     fullState_.midiConfigValue[MIDICONFIG_PROGRAM_CHANGE] = 1;

@@ -139,6 +139,37 @@ visual debugging.
 - Keep `doc/dx7_engine.md` up to date when changing DX7 behaviour.
 - Keep `doc/dx7_algo_drawing.md` in sync with algorithm-diagram changes.
 
+### Markdown links in `doc/`
+
+When a Markdown file under `doc/` references a source file and line, use a
+relative Markdown link with a GitHub-style line anchor:
+
+```markdown
+[Timbre.cpp:111](../firmware/src/app/synth/Timbre.cpp#L111)
+[Timbre.cpp:111-125](../firmware/src/app/synth/Timbre.cpp#L111-L125)
+```
+
+Every mention of code must be a link:
+
+- A function, class, enum or macro links to its definition line, for example
+  `[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L1035)`.
+- An external file (`.h`, `.cpp`, `.c`, script) links to the file without an
+  anchor, for example `[usb_glue.c](../firmware/src/platform/usb/usb_glue.c)`.
+- When a list or table enumerates many files, do not link each item. Put one
+  relative link on the list heading or lead-in to the directory, for example
+  `[…] ([firmware/src/platform/usb/](../firmware/src/platform/usb/))`, and
+  leave the rows as inline code.
+
+Do not use bare `path:line`, absolute paths, `file://`, `vscode://`, or
+`command:` URIs; they do not work in the documentation viewer. The path is
+relative to the Markdown file, so files in `doc/` use `../`.
+
+In chat/TUI replies, use inline code with a repo-root-relative `./` path and a
+colon line number, for example `./preen_lib/src/display/TftDisplay.cpp:46`.
+Bold and italic paths also work, but inline code is the convention because it
+is visibly distinct and remains clickable. Do not use Markdown link syntax in
+the TUI; it renders the target in parentheses.
+
 ## Git
 
 - Never create commits. The user commits themselves; an explicit request
