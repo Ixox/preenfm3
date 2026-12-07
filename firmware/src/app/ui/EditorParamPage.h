@@ -68,6 +68,9 @@ protected:
     void queueArpStepsBg(const ArpBgUpdate& update);
     void notifyCommonChanged(CommonParamId cid, float oldValue);
     struct Pfm3Preset* pfm3Preset() const;
+    // Current arp pattern, read from TimbreSharedParams (the owner).
+    int arpPatternIndex() const;
+    const TimbreSharedParams& sharedParams() const;
     void encoderTurnedFlat(int flatIndex, int ticks);
     void encoderTurnedCustomAction(EditorActionId action, int ticks);
     void applyTicks(int flatIndex, int ticks);

@@ -242,7 +242,6 @@ bool Preenfm3Engine::applyCommonParam(CommonParamId id, float value) {
     commonSetParam(shared, id, value);
     float newValue = commonGetParam(shared, id);
     if (oldValue != newValue) {
-        syncSharedParams(shared);
         synthState_->propagateNewEngineParamValueFromExternal(timbreNumber_, (int)id, CONTEXT_COMMON, oldValue, newValue);
     }
     return true;
@@ -312,8 +311,7 @@ bool Preenfm3Engine::midiNrpnData(uint16_t param, uint16_t value) {
         arp_pattern_t newWord = ARP_PATTERN_ACCENT((uint16_t)(value & 0xFFFF), ARP_PATTERN_GETACCENT(oldWord));
         if (oldWord != newWord) {
             shared.engineArpUserPatterns.patterns[pattern] = newWord;
-            syncSharedParams(shared);
-            synthState_->propagateNewEngineParamValueFromExternal(timbreNumber_, (int)commonParam(CommonBlock::ArpPattern, pattern, 0),
+                synthState_->propagateNewEngineParamValueFromExternal(timbreNumber_, (int)commonParam(CommonBlock::ArpPattern, pattern, 0),
                                                                   CONTEXT_COMMON, (float)ARP_PATTERN_GETMASK(oldWord),
                                                                   (float)ARP_PATTERN_GETMASK(newWord));
         }
@@ -645,7 +643,7 @@ bool Preenfm3Engine::midiPatchParam(int timbre, int index, struct MidiParamMessa
     // Preset name.
     if (index < nameCount) {
         out.nrpn = (1 << 7) | (100 + index);
-        out.nrpnValue = getPfm3Preset()->presetName[index];
+        out.nrpnValue = timbre_->sharedParams().presetName[index];
         return true;
     }
     index -= nameCount;

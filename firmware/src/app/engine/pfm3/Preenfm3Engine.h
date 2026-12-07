@@ -88,7 +88,6 @@ public:
     void serializePfm3Preset(struct Pfm3Preset& out) const override;
     void deserializePfm3Preset(const struct Pfm3Preset& in) override;
     void applyPfm3Preset(const struct Pfm3Preset& flat);
-    void syncSharedParams(const struct TimbreSharedParams& shared);
     bool validateParamTables();
     int getSeqStepValue(int which, int step) const;
     void setSeqStepValue(int which, int step, int value);

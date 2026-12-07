@@ -45,7 +45,7 @@ static const char* const sampInfoLines[] = {
     "the SD pressure indicator.",
     "",
     "Use preferably",
-    "32KHz/16bits/PCM",
+    "32KHz/16bits/Mono/PCM",
     "for better performance.",
     "",
     "Use web editor to",
@@ -1629,7 +1629,7 @@ void EditorPreenSamp::drawRecordStatus() {
 }
 
 static const EditorInfo sampInfo = {
-    "PFM3 PreenSamp",
+    "PreenSamp",
     sampInfoLines,
 };
 

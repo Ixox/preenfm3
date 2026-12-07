@@ -146,3 +146,9 @@ void pfm3DeserializePreset(const Pfm3Preset& in, Pfm3TimbreParams& pfm3, TimbreS
     shared.arpAdvanced = in.arpAdvanced;
     memcpy(shared.presetName, in.presetName, sizeof(shared.presetName));
 }
+
+// Engine half of pfm3DeserializePreset(): the shared block is left untouched.
+void pfm3DeserializeEngineParams(const Pfm3Preset& in, Pfm3TimbreParams& pfm3) {
+    TimbreSharedParams ignored;
+    pfm3DeserializePreset(in, pfm3, ignored);
+}

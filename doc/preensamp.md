@@ -19,6 +19,9 @@ Scope decided with the project owner:
   any rate).
 - **Hybrid RAM model**: load short samples whole, stream long ones.
 
+Arp, Fx1 and Fx2 are engine-neutral and shared with every other engine; see
+[common_params.md](common_params.md) for where that data lives.
+
 ## Streaming buffer — engine-level double buffer
 
 Long samples stream through a **double buffer owned by the engine**: two halves

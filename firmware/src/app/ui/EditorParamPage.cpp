@@ -53,6 +53,17 @@ struct Pfm3Preset* EditorParamPage::pfm3Preset() const {
     return SynthEngineFactory::getPfm3(currentTimbre())->getPfm3Preset();
 }
 
+// Arp pattern index: Arp/Fx are engine-neutral, so the owner is the source of
+// truth, not the PFM3 preset mirror.
+int EditorParamPage::arpPatternIndex() const {
+    return (int)synthState_->getTimbre(currentTimbre())->sharedParams().engineArp2.pattern;
+}
+
+// Arp/Fx owner for the current timbre.
+const TimbreSharedParams& EditorParamPage::sharedParams() const {
+    return synthState_->getTimbre(currentTimbre())->sharedParams();
+}
+
 EditorParamPage::EditorParamPage() {
     for (int i = 0; i < NUMBER_OF_ENCODERS; i++) {
         hideParam_[i] = false;
@@ -79,8 +90,7 @@ bool EditorParamPage::isInArpPatternPage() const {
 }
 
 bool EditorParamPage::copyArpUserPattern() {
-    Pfm3Preset* preset = pfm3Preset();
-    const int pattern = (int)preset->engineArp2.pattern;
+    const int pattern = arpPatternIndex();
     if (pattern < 0 || pattern >= ARPEGGIATOR_PATTERN_COUNT) {
         parent_->displayPopup(COLOR_RED, "Cannot", 6);
         return false;
@@ -114,8 +124,7 @@ void EditorParamPage::notifyCommonChanged(CommonParamId cid, float oldValue) {
 }
 
 bool EditorParamPage::pasteArpUserPattern() {
-    Pfm3Preset* preset = pfm3Preset();
-    const int pattern = (int)preset->engineArp2.pattern;
+    const int pattern = arpPatternIndex();
     if (pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT || !arpPatternBufferValid_) {
         parent_->displayPopup(COLOR_RED, "Cannot", 6);
         return false;
@@ -203,7 +212,7 @@ static TFT_COLOR arpStepColor(int mode, bool accentOn) {
 }
 
 void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask, uint16_t& accent, int& length, int modes[16]) const {
-    Pfm3Preset* preset = pfm3Preset();
+    const TimbreSharedParams& shared = sharedParams();
     for (int k = 0; k < 16; k++) {
         modes[k] = ARP_STEP_MODE_NORM;
     }
@@ -212,7 +221,7 @@ void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask,
             index = 0;
         }
         uint16_t tie = 0, oct = 0, rt = 0, octDown = 0, dyad = 0, chord = 0, slap = 0;
-        const int seed = arpAdvancedGetEuclideanSeed(preset->arpAdvanced);
+        const int seed = arpAdvancedGetEuclideanSeed(shared.arpAdvanced);
         arpComputePresetMasks(ARP_PATTERN_GETMASK(lut_res_arpeggiator_patterns[index]),
                               ARP_PATTERN_GETACCENT(lut_res_arpeggiator_patterns[index]), lut_res_arpeggiator_ties[index], seed, &accent,
                               &tie, &oct, &rt, &octDown, &dyad, &chord, &slap);
@@ -240,24 +249,22 @@ void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask,
     }
 
     const int user = index - ARPEGGIATOR_PRESET_PATTERN_COUNT;
-    const arp_pattern_t word = preset->engineArpUserPatterns.patterns[user];
+    const arp_pattern_t word = shared.engineArpUserPatterns.patterns[user];
     mask = ARP_PATTERN_GETMASK(word);
     accent = ARP_PATTERN_GETACCENT(word);
-    length = arpAdvancedGetUserLength(preset->arpAdvanced, user);
+    length = arpAdvancedGetUserLength(shared.arpAdvanced, user);
     for (int k = 0; k < 16; k++) {
-        modes[k] = arpAdvancedGetStepMode(preset->arpAdvanced, user, k);
+        modes[k] = arpAdvancedGetStepMode(shared.arpAdvanced, user, k);
     }
 }
 
 void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot) {
-    Pfm3Preset* preset = pfm3Preset();
-
-    const int index = (int)preset->engineArp2.pattern;
+    const int index = arpPatternIndex();
     const bool factory = index < ARPEGGIATOR_PRESET_PATTERN_COUNT;
     const int sel = (int)patternSelect_;
 
     if (slot.context == (uint8_t)EditorCustomContext::ArpAdvanced) {
-        const ArpAdvancedParams& adv = preset->arpAdvanced;
+        const ArpAdvancedParams& adv = sharedParams().arpAdvanced;
         switch (slot.id) {
         case 0:
             tft_->printValueWithSpace(arpAdvancedGetSwing(adv));
@@ -307,16 +314,15 @@ void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot) {
     }
 
     if (factory) {
-        tft_->printValueWithSpace(arpAdvancedGetEuclideanSeed(preset->arpAdvanced));
+        tft_->printValueWithSpace(arpAdvancedGetEuclideanSeed(sharedParams().arpAdvanced));
     } else {
         tft_->printValueWithSpace(length);
     }
 }
 
 void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot, int ticks) {
-    Pfm3Preset* preset = pfm3Preset();
     Timbre* timbre = synthState_->getTimbre(currentTimbre());
-    const int index = (int)preset->engineArp2.pattern;
+    const int index = arpPatternIndex();
     const bool factory = index < ARPEGGIATOR_PRESET_PATTERN_COUNT;
     const int dir = (ticks > 0) ? 1 : -1;
 
@@ -369,7 +375,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             return;
         }
         const int user = index - ARPEGGIATOR_PRESET_PATTERN_COUNT;
-        arp_pattern_t word = preset->engineArpUserPatterns.patterns[user];
+        arp_pattern_t word = sharedParams().engineArpUserPatterns.patterns[user];
         uint16_t mask = ARP_PATTERN_GETMASK(word);
         uint16_t accent = ARP_PATTERN_GETACCENT(word);
         const int sel = (int)patternSelect_;
@@ -482,7 +488,7 @@ void EditorParamPage::printParameterName(int button, const EditorSlot& slot, con
             static const char* names[3] = {"Swing", "Grve", "Humn"};
             tft_->print(names[slot.id < 3 ? slot.id : 0]);
         } else {
-            const bool factory = (int)pfm3Preset()->engineArp2.pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT;
+            const bool factory = arpPatternIndex() < ARPEGGIATOR_PRESET_PATTERN_COUNT;
             if (factory && (slot.id == 1 || slot.id == 2)) {
                 tft_->setCharColor(COLOR_GRAY_DARK);
             }
@@ -511,7 +517,8 @@ void EditorParamPage::printParameterName(int button, const EditorSlot& slot, con
     CommonParamId cid = (CommonParamId)slot.id;
     CommonBlock block = (CommonBlock)commonBlockOf(cid);
     if (block == CommonBlock::Effect1 || block == CommonBlock::Effect2) {
-        int effect = (block == CommonBlock::Effect1) ? (int)pfm3Preset()->effect1.type : (int)pfm3Preset()->effect2.type;
+        const TimbreSharedParams& shared = synthState_->getTimbre(currentTimbre())->sharedParams();
+        int effect = (int)commonGetParam(shared, commonParam(block, 0, 0));
         int field = commonFieldOf(cid);
         if (field == 0) {
             tft_->print(paramInfoFor(button).name);
@@ -551,7 +558,9 @@ void EditorParamPage::displayParamValueImpl(int encoder, bool changed) {
     if (flatIndex == 0xFFFF) {
         return;
     }
-    float value = ((float*)pfm3Preset())[flatIndex];
+    // Read the owner (TimbreSharedParams), not the PFM3 mirror: this page is
+    // shared by every engine.
+    float value = commonGetParam(synthState_->getTimbre(currentTimbre())->sharedParams(), (CommonParamId)slot.id);
     EditorParamInfo info = paramInfoFor(encoder);
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
     tft_->setCharColor(color);
@@ -768,6 +777,11 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
     }
     float inc = desc.step;
 
+    // Arp/Fx live in TimbreSharedParams (the owner); PFM3 parameters live in the
+    // engine's preset. Read and write through the matching side only.
+    const bool isCommon = (cid != COMMON_PARAM_NONE);
+    Timbre* timbre = synthState_->getTimbre(synthState_->getCurrentTimbre());
+
     float newValue;
     float oldValue;
 
@@ -775,6 +789,8 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
         // Do not use encoder acceleration
         ticks = ticks > 0 ? 1 : -1;
     }
+
+    float value = isCommon ? commonGetParam(timbre->sharedParams(), cid) : ((float*)pfm3Preset())[flatIndex];
 
     if (ui.valueOrder == NULL) {
         // Not string parameters
@@ -785,7 +801,6 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
             return;
         }
 
-        float& value = ((float*)pfm3Preset())[flatIndex];
         oldValue = value;
 
         // Slow down LFO frequency
@@ -804,14 +819,12 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
         if (newValue < desc.min) {
             newValue = desc.min;
         }
-        value = newValue;
     } else {
-        float* value = &((float*)pfm3Preset())[flatIndex];
-        newValue = oldValue = (*value);
+        newValue = oldValue = value;
 
         // Must use newValue (int) so that the minValue comparaison works
         // Is there any other order than the default one
-        int pos = ui.valueOrderReversed[(int)(*value)];
+        int pos = ui.valueOrderReversed[(int)value];
 
         if (ticks > 0 && pos < maxValue) {
             newValue = ui.valueOrder[pos + 1];
@@ -819,15 +832,19 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
         if (ticks < 0 && pos > desc.min) {
             newValue = ui.valueOrder[pos - 1];
         }
-
-        (*value) = (float)newValue;
+        newValue = (float)newValue;
     }
-    if (newValue != oldValue) {
-        if ((uint16_t)pid != PFM3_PARAM_NONE) {
-            synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)pid, 0, oldValue, newValue);
-        } else {
-            synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)cid, CONTEXT_COMMON, oldValue, newValue);
-        }
+
+    if (newValue == oldValue) {
+        return;
+    }
+    if (isCommon) {
+        // The propagation is the write: Synth -> Timbre::engineParamChanged ->
+        // setCommonParamValue(), so the side effects run exactly once.
+        synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)cid, CONTEXT_COMMON, oldValue, newValue);
+    } else {
+        ((float*)pfm3Preset())[flatIndex] = newValue;
+        synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)pid, 0, oldValue, newValue);
     }
 }
 
@@ -886,8 +903,7 @@ void EditorParamPage::queueArpStepsBg(const ArpBgUpdate& update) {
     if (!isInArpPatternPage()) {
         return;
     }
-    Pfm3Preset* preset = pfm3Preset();
-    const int index = (int)preset->engineArp2.pattern;
+    const int index = arpPatternIndex();
     const bool factory = index < ARPEGGIATOR_PRESET_PATTERN_COUNT;
     uint16_t mask = 0;
     uint16_t accent = 0;

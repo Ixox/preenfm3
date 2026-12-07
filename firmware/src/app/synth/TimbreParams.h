@@ -97,7 +97,10 @@ struct Pfm3TimbreParams {
 };
 
 static_assert(sizeof(float) == 4, "float must be 32-bit");
+// Pfm3TimbreParams is indexed with the flat Pfm3Preset indices (engine block),
+// so the two must stay aligned. TimbreSharedParams is addressed by field offset
+// through commonOffset(), so it is deliberately NOT constrained to the flash
+// layout: Arp/Fx belong to every engine, not to PFM3.
 static_assert(offsetof(Pfm3TimbreParams, osc1) / sizeof(float) == Pfm3PresetLayout::sharedBlockStart, "Pfm3TimbreParams layout changed");
-static_assert(offsetof(TimbreSharedParams, effect2) / sizeof(float) == Pfm3PresetLayout::sharedGap, "TimbreSharedParams layout changed");
 
 #endif

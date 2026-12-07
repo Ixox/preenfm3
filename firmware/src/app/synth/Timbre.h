@@ -64,6 +64,9 @@ public:
     // PFM3 implementations called by Preenfm3Engine.
     void afterNewParamsLoad();
     void setParamValue(int index, float oldValue, float newValue);
+    // Arp/Fx write path: addresses the parameter directly, no flat layout index.
+    void setCommonParamValue(CommonParamId cid, float newValue);
+    void applyCommonSideEffects(CommonParamId cid, float newValue);
     void setSharedParamFromMidi(CommonParamId cid, float newValue);
     CommonParamId getSharedParamId(SharedParamId param) const;
     bool decodeSharedControlChange(uint8_t cc, uint8_t value, SharedParamId& param, float& scaledValue) const;

@@ -420,7 +420,7 @@ void ScreenEditor::displayPreset() {
     tft_->print((char)('0' + currentTimbre_ + 1));
     tft_->print(' ');
     tft_->setCharColor(presetNameColor);
-    tft_->print(pfm3Preset()->presetName);
+    tft_->print(synthState_->getTimbre(currentTimbre_)->getPresetName());
     tft_->setCharColor(instrumentColor);
     if (presetModifed_[currentTimbre_]) {
         tft_->print('*');

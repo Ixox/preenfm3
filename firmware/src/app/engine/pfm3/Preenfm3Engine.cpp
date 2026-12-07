@@ -4597,7 +4597,10 @@ void Preenfm3Engine::paramChanged(int index, float oldValue, float newValue) {
 }
 
 void Preenfm3Engine::engineParamChanged(int paramId, int context, float oldValue, float newValue) {
-    uint16_t flat = (context == 0) ? pfm3FlatIndex((Pfm3Param)paramId) : commonFlatIndex((CommonParamId)paramId);
+    // CONTEXT_COMMON never reaches here: Timbre::engineParamChanged() handles
+    // Arp/Fx itself, since they belong to TimbreSharedParams and not to PFM3.
+    (void)context;
+    uint16_t flat = pfm3FlatIndex((Pfm3Param)paramId);
     if (flat != 0xFFFF) {
         timbre_->setParamValue(flat, oldValue, newValue);
     }
@@ -4775,7 +4778,8 @@ bool Preenfm3Engine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t 
 
 void Preenfm3Engine::loadHexterPatch(const uint8_t* packedPatch) {
     hexter_->loadHexterPatch(const_cast<uint8_t*>(packedPatch), getPfm3Preset());
-    deserializePfm3Preset(*getPfm3Preset());
+    // Engine half only: Arp/Fx belong to TimbreSharedParams and must survive.
+    pfm3DeserializeEngineParams(*getPfm3Preset(), pfm3Params());
 }
 
 void Preenfm3Engine::loadNewPreset() {
@@ -5098,22 +5102,12 @@ void Preenfm3Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom,
         }
     }
 
-    deserializePfm3Preset(*getPfm3Preset());
+    pfm3DeserializeEngineParams(*getPfm3Preset(), pfm3Params());
 }
 
 void Preenfm3Engine::applyPfm3Preset(const Pfm3Preset& flat) {
     *pfm3Preset_ = flat;
     deserializePfm3Preset(flat);
-}
-
-void Preenfm3Engine::syncSharedParams(const TimbreSharedParams& shared) {
-    pfm3Preset_->engineArp1 = shared.engineArp1;
-    pfm3Preset_->engineArp2 = shared.engineArp2;
-    pfm3Preset_->engineArpUserPatterns = shared.engineArpUserPatterns;
-    pfm3Preset_->effect1 = shared.effect1;
-    pfm3Preset_->effect2 = shared.effect2;
-    pfm3Preset_->arpAdvanced = shared.arpAdvanced;
-    memcpy(pfm3Preset_->presetName, shared.presetName, sizeof(pfm3Preset_->presetName));
 }
 
 int Preenfm3Engine::getSeqStepValue(int which, int step) const {

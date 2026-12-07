@@ -22,5 +22,8 @@
  */
 void pfm3SerializePreset(const Pfm3TimbreParams& params, const TimbreSharedParams& shared, Pfm3Preset& out);
 void pfm3DeserializePreset(const Pfm3Preset& in, Pfm3TimbreParams& params, TimbreSharedParams& shared);
+// Engine half only: ignores the shared block, so loading a foreign preset cannot
+// overwrite Arp/Fx (they belong to TimbreSharedParams, not to PFM3).
+void pfm3DeserializeEngineParams(const Pfm3Preset& in, Pfm3TimbreParams& params);
 
 #endif /* PFM3_PRESET_IO_H_ */

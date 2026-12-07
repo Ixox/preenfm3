@@ -439,7 +439,6 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
     sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
     sharedParams().effect1 = preenMainPreset.effect1;
     sharedParams().effect2 = preenMainPreset.effect2;
-    SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
 
     engineImpl_->loadDx7Patch(packedPatch);
     SynthEngineFactory::get(SYNTH_ENGINE_PFM3, timbreNumber_)->loadHexterPatch(packedPatch);
@@ -768,6 +767,13 @@ void Timbre::setHoldPedal(int value) {
 }
 
 void Timbre::setNewBPMValue(float bpm) {
+    // A zero/negative BPM (a preset or mixer bank that never set it) would make
+    // ticksEveryNCalls_ infinite, and the arpeggiator would then never tick.
+    if (!(bpm >= 1.0f)) {
+        bpm = 1.0f;
+    } else if (bpm > 999.0f) {
+        bpm = 999.0f;
+    }
     ticksPerSecond_ = bpm * 24.0f / 60.0f;
     ticksEveryNCalls_ = CALLED_PER_SECOND / ticksPerSecond_;
     ticksEveyNCallsInteger_ = (int)ticksEveryNCalls_;
@@ -777,13 +783,22 @@ void Timbre::setArpeggiatorClock(float clockValue) {
     if (clockValue == CLOCK_OFF) {
         FlushQueue();
         note_stack_.Clear();
+        running_ = 0;
     }
     if (clockValue == CLOCK_INTERNAL) {
         setNewBPMValue(sharedParams().engineArp1.BPM);
+        // Switching the clock on must let the next note start the arpeggiator,
+        // even if notes are already held: arpeggiatorNoteOn() starts when the
+        // run is idle or not running.
+        arpegiatorStep_ = 0.0f;
+        idle_ticks_ = 96;
+        running_ = 0;
     }
     if (clockValue == CLOCK_EXTERNAL) {
         // Let's consider we're running
         running_ = 1;
+        setNewBPMValue(sharedParams().engineArp1.BPM);
+        arpegiatorStep_ = 0.0f;
     }
 }
 
@@ -986,23 +1001,13 @@ bool Timbre::midiData(const MidiData& data) {
 }
 
 void Timbre::setSharedParamFromMidi(CommonParamId cid, float newValue) {
-    uint16_t index = commonFlatIndex(cid);
-    if (index == 0xFFFF) {
+    if (commonBlockOf(cid) >= (uint8_t)CommonBlock::Count) {
         return;
     }
     const ParamDesc& d = commonDesc(cid);
     const ParamUiDesc& ui = commonFullDesc(cid).ui;
 
-    int sharedIndex;
-    if (index >= Pfm3PresetLayout::sharedBlockStart && index < Pfm3PresetLayout::sharedBlockEnd) {
-        sharedIndex = index - Pfm3PresetLayout::sharedBlockStart;
-    } else if (index >= Pfm3PresetLayout::effect2Start && index < Pfm3PresetLayout::presetNameStart) {
-        sharedIndex = index - Pfm3PresetLayout::effect2Start + Pfm3PresetLayout::sharedGap;
-    } else {
-        return;
-    }
-
-    float oldValue = ((float*)&sharedParams())[sharedIndex];
+    float oldValue = commonGetParam(sharedParams(), cid);
 
     if (newValue > d.max) {
         // in v2, matrix target were removed so some values are > to max value but we need to accept it
@@ -1020,10 +1025,10 @@ void Timbre::setSharedParamFromMidi(CommonParamId cid, float newValue) {
     } else if (newValue < d.min) {
         newValue = d.min;
     }
-    ((float*)&sharedParams())[sharedIndex] = newValue;
 
     if (oldValue != newValue) {
-        SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
+        // The propagation performs the write (Synth -> engineParamChanged ->
+        // setCommonParamValue), so the side effects run exactly once.
         synthState_->propagateNewEngineParamValueFromExternal(timbreNumber_, (int)cid, CONTEXT_COMMON, oldValue, newValue);
     }
 }
@@ -1063,50 +1068,49 @@ CommonParamId Timbre::getSharedParamId(SharedParamId param) const {
     }
 }
 
+// Engine parameter write, addressed by the engine's own flat index. Arp/Fx go
+// through setCommonParamValue() and never reach here.
 void Timbre::setParamValue(int index, float oldValue, float newValue) {
-    if (index >= Pfm3PresetLayout::presetNameStart) {
-        return;
-    }
-    if (index >= Pfm3PresetLayout::sharedBlockStart && index < Pfm3PresetLayout::sharedBlockEnd) {
-        ((float*)&sharedParams())[index - Pfm3PresetLayout::sharedBlockStart] = newValue;
-    } else if (index >= Pfm3PresetLayout::effect2Start && index < Pfm3PresetLayout::presetNameStart) {
-        ((float*)&sharedParams())[index - Pfm3PresetLayout::effect2Start + Pfm3PresetLayout::sharedGap] = newValue;
-    } else {
-        engineImpl_->setParamValue(index, newValue);
-    }
-
+    engineImpl_->setParamValue(index, newValue);
     engineImpl_->paramChanged(index, oldValue, newValue);
+}
 
-    CommonParamId commonId = commonFlatToParam(index);
-    if (commonId != COMMON_PARAM_NONE) {
-        switch ((CommonBlock)commonBlockOf(commonId)) {
-        case CommonBlock::Arp1:
-            switch (commonFieldOf(commonId)) {
-            case 0: // clock
-                allNoteOff();
-                setArpeggiatorClock((uint8_t)newValue);
-                break;
-            case 1: // BPM
-                setNewBPMValue((uint8_t)newValue);
-                break;
-            case 2: // direction
-                setDirection((uint8_t)newValue);
-                break;
-            default:
-                break;
-            }
+// Write one Arp/Fx parameter into the owner (TimbreSharedParams), refresh the
+// PFM3 mirror, and run the engine-neutral side effects. `cid` addresses the
+// parameter directly, so no flat PFM3 layout index is involved.
+void Timbre::setCommonParamValue(CommonParamId cid, float newValue) {
+    commonSetParam(sharedParams(), cid, newValue);
+    applyCommonSideEffects(cid, newValue);
+}
+
+void Timbre::applyCommonSideEffects(CommonParamId commonId, float newValue) {
+    switch ((CommonBlock)commonBlockOf(commonId)) {
+    case CommonBlock::Arp1:
+        switch (commonFieldOf(commonId)) {
+        case 0: // clock
+            allNoteOff();
+            setArpeggiatorClock((uint8_t)newValue);
             break;
-        case CommonBlock::Arp2:
-            if (commonFieldOf(commonId) == 3) { // latch
-                setLatchMode((uint8_t)newValue);
-            }
+        case 1: // BPM
+            setNewBPMValue((uint8_t)newValue);
             break;
-        case CommonBlock::Effect1:
-            setNewEffectParam(commonFieldOf(commonId));
+        case 2: // direction
+            setDirection((uint8_t)newValue);
             break;
         default:
             break;
         }
+        break;
+    case CommonBlock::Arp2:
+        if (commonFieldOf(commonId) == 3) { // latch
+            setLatchMode((uint8_t)newValue);
+        }
+        break;
+    case CommonBlock::Effect1:
+        setNewEffectParam(commonFieldOf(commonId));
+        break;
+    default:
+        break;
     }
 }
 
@@ -1116,10 +1120,7 @@ void Timbre::engineParamChanged(int paramId, int context, float oldValue, float 
     // Common params use CONTEXT_COMMON so they are never confused with an
     // engine's own context values (909 drum groups, DX7 operators...).
     if (context == CONTEXT_COMMON) {
-        uint16_t flat = commonFlatIndex((CommonParamId)paramId);
-        if (flat != 0xFFFF) {
-            setParamValue(flat, oldValue, newValue);
-        }
+        setCommonParamValue((CommonParamId)paramId, newValue);
         return;
     }
     engineImpl_->engineParamChanged(paramId, context, oldValue, newValue);
@@ -1127,7 +1128,6 @@ void Timbre::engineParamChanged(int paramId, int context, float oldValue, float 
 
 void Timbre::setPresetNameChar(int index, char c) {
     sharedParams().presetName[index] = c;
-    SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
 }
 
 void Timbre::setPresetName(const char* name, bool notify) {
@@ -1139,7 +1139,6 @@ void Timbre::setPresetName(const char* name, bool notify) {
         char c = k < length ? name[k] : 0;
         sharedParams().presetName[k] = c;
     }
-    SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
     if (notify && synthState_ != nullptr) {
         synthState_->propagateNewPresetName(timbreNumber_);
     }
@@ -1206,12 +1205,10 @@ const char* Timbre::getStorageDefaultName(uint32_t magic) const {
 
 void Timbre::setSharedParams(const TimbreSharedParams& shared) {
     sharedParams() = shared;
-    SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(shared);
 }
 
 void Timbre::setArpAdvanced(const ArpAdvancedParams& arp) {
     sharedParams().arpAdvanced = arp;
-    SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
 }
 
 void Timbre::setArpUserPattern(int index, arp_pattern_t pattern) {
@@ -1219,7 +1216,6 @@ void Timbre::setArpUserPattern(int index, arp_pattern_t pattern) {
         return;
     }
     sharedParams().engineArpUserPatterns.patterns[index] = pattern;
-    SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
 }
 
 void Timbre::setNewEffectParam(int encoder) {
