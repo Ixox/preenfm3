@@ -27,7 +27,7 @@
 enum class EditorActionId : uint8_t { LfoSync = 0, StepSync = 1 };
 
 // `Custom` slot families, selected by EditorSlot::context.
-enum class EditorCustomContext : uint8_t { ArpPattern = 0, ArpAdvanced = 1 };
+enum class EditorCustomContext : uint8_t { ArpPattern = 0, ArpAdvanced = 1, StepSeq = 2 };
 
 /*
  * Generic menu/encoder page mechanics over the flat Pfm3Preset model.
@@ -62,7 +62,6 @@ public:
     EditorParamInfo paramInfoFor(int encoder) const;
 
 protected:
-    void encoderTurnedForStepSequencer(int whichStepSeq, int encoder, int ticks);
     void encoderTurnedForCustom(int encoder, const EditorSlot& slot, int ticks);
     void displayCustomValue(int encoder, const EditorSlot& slot, TFT_COLOR color);
     void getArpStepDisplay(int index, bool factory, uint16_t& mask, uint16_t& accent, int& length, int modes[16]) const;

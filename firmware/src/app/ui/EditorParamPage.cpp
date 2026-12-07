@@ -74,43 +74,6 @@ int EditorParamPage::getStepSelection(int which) const {
     return synthState_->getTimbre(currentTimbre())->getStepSelection(which);
 }
 
-void EditorParamPage::encoderTurnedForStepSequencer(int whichStepSeq, int encoder, int ticks) {
-    Pfm3Preset* preset = pfm3Preset();
-    Timbre* timbre = synthState_->getTimbre(currentTimbre());
-    StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&preset->lfoSteps1))[whichStepSeq];
-
-    if (encoder == 3) {
-        int oldPos = timbre->getStepSelection(whichStepSeq);
-        int newValue = oldPos + (ticks > 0 ? 1 : -1);
-
-        if (newValue > 15) {
-            newValue = 0;
-        } else if (newValue < 0) {
-            newValue = 15;
-        }
-
-        timbre->setStepSelection(whichStepSeq, newValue);
-        synthState_->propagateNewEngineParamValue(currentTimbre(), (int)pfm3Param(Pfm3Block::StepSeq, whichStepSeq, 0), 0, oldPos,
-                                                  newValue);
-    } else if (encoder == 4) {
-        char* step = &seqSteps->steps[(int)timbre->getStepSelection(whichStepSeq)];
-        int oldValue = (int)(*step);
-        int newValue = (*step) + ticks;
-
-        if (newValue > 15) {
-            newValue = 15;
-        } else if (newValue < 0) {
-            newValue = 0;
-        }
-        if ((*step) != newValue) {
-            (*step) = newValue;
-            synthState_->propagateNewEngineParamValue(
-                currentTimbre(), (int)pfm3Param(Pfm3Block::StepSeq, whichStepSeq, timbre->getStepSelection(whichStepSeq)), 0, oldValue,
-                (int)(*step));
-        }
-    }
-}
-
 bool EditorParamPage::isInArpPatternPage() const {
     const struct EditorPageButton* page = currentPage();
     return page != nullptr && page->buttonId == BUTTONID_EDIT_ARPEGIATOR && synthState_->fullState_.buttonState[page->buttonId] == 1;
@@ -184,28 +147,6 @@ void EditorParamPage::buttonLongPressed(int instrument, int button) {
     } else if (button == BUTTON_NEXT_INSTRUMENT) {
         pasteArpUserPattern();
     }
-}
-
-static void printPaddedInt(FirmwareTftDisplay* tft, int value, int width) {
-    char buf[8];
-    if (width > 7) {
-        width = 7;
-    } else if (width < 1) {
-        width = 1;
-    }
-    for (int i = 0; i < width; i++) {
-        buf[i] = ' ';
-    }
-    buf[width] = 0;
-    int pos = width - 1;
-    if (value == 0) {
-        buf[pos--] = '0';
-    }
-    while (value > 0 && pos >= 0) {
-        buf[pos--] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-    tft->print(buf);
 }
 
 static const char* arpStepModeName(int mode) {
@@ -287,6 +228,7 @@ void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask,
 void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot, TFT_COLOR color) {
     (void)color;
     Pfm3Preset* preset = pfm3Preset();
+
     const int index = (int)preset->engineArp2.pattern;
     const bool factory = index < ARPEGGIATOR_PRESET_PATTERN_COUNT;
     const int sel = (int)patternSelect_;
@@ -295,13 +237,13 @@ void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot, TF
         const ArpAdvancedParams& adv = preset->arpAdvanced;
         switch (slot.id) {
         case 0:
-            printPaddedInt(tft_, arpAdvancedGetSwing(adv), 3);
+            tft_->printValueWithSpace(arpAdvancedGetSwing(adv));
             break;
         case 1:
-            printPaddedInt(tft_, arpAdvancedGetGroove(adv), 2);
+            tft_->printValueWithSpace(arpAdvancedGetGroove(adv));
             break;
         case 2:
-            printPaddedInt(tft_, arpAdvancedGetHumanize(adv), 3);
+            tft_->printValueWithSpace(arpAdvancedGetHumanize(adv));
             break;
         default:
             break;
@@ -318,7 +260,7 @@ void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot, TF
     if (slot.id == 0) {
         // Cursor value: selected step, 1..16. The steps themselves are drawn
         // in the oscilloscope background by queueArpStepsBg().
-        printPaddedInt(tft_, sel + 1, 3);
+        tft_->printValueWithSpace(sel + 1);
         return;
     }
 
@@ -342,9 +284,9 @@ void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot, TF
     }
 
     if (factory) {
-        printPaddedInt(tft_, arpAdvancedGetEuclideanSeed(preset->arpAdvanced), 3);
+        tft_->printValueWithSpace(arpAdvancedGetEuclideanSeed(preset->arpAdvanced));
     } else {
-        printPaddedInt(tft_, length, 3);
+        tft_->printValueWithSpace(length);
     }
 }
 
@@ -1059,55 +1001,6 @@ void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, 
     case DISPLAY_TYPE_NONE:
         tft_->print("    ");
         break;
-    case DISPLAY_TYPE_STEP_SEQ2:
-    case DISPLAY_TYPE_STEP_SEQ1: {
-        // Display the steps only once
-        if (encoder == 2) {
-            int whichStepSeq = element;
-            StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[whichStepSeq];
-
-            tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-            for (int k = 0; k < 16; k++) {
-                if (getStepSelection(whichStepSeq) == k) {
-                    tft_->setCharColor(COLOR_YELLOW);
-                } else if ((k % 4) == 0) {
-                    tft_->setCharColor(COLOR_WHITE);
-                } else {
-                    tft_->setCharColor(COLOR_GRAY);
-                }
-                tft_->print((char)(127 + seqSteps->steps[k]));
-            }
-        }
-    } break;
-    case DISPLAY_TYPE_ARP_PATTERN: {
-        // Display the steps only once
-        if (encoder == 0) {
-
-            const int index = (int)pfm3Preset()->engineArp2.pattern;
-            arp_pattern_t user_pattern;
-            bool editable = false;
-
-            if (pfm3Preset()->engineArp2.pattern >= ARPEGGIATOR_PRESET_PATTERN_COUNT) {
-                user_pattern = pfm3Preset()->engineArpUserPatterns.patterns[index - ARPEGGIATOR_PRESET_PATTERN_COUNT];
-                editable = true;
-            } else {
-                user_pattern = lut_res_arpeggiator_patterns[index];
-            }
-
-            tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-            for (int k = 0; k < 16; k++) {
-                bool stepOn = ((user_pattern >> (k)) & 0x1) > 0;
-                if (patternSelect_ == k && editable) {
-                    tft_->setCharColor(COLOR_YELLOW);
-                } else if ((k % 4) == 0) {
-                    tft_->setCharColor(COLOR_WHITE);
-                } else {
-                    tft_->setCharColor(COLOR_GRAY);
-                }
-                tft_->print((char)(127 + (stepOn ? 15 : 0)));
-            }
-        }
-    } break;
     default:
         break;
     }

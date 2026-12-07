@@ -65,6 +65,8 @@ public:
 
     void oscilloBgSetArpSteps(const uint8_t levels[16], const uint8_t colors[16], const uint8_t modeColors[16], uint16_t modeMask,
                               int selected, int length);
+    // Step sequencer grid: same bars/cursor as the arp, no mode strip, no end line.
+    void oscilloBgSetStepSeq(const uint8_t levels[16], const uint8_t colors[16], int selected);
 
     void oscilloBgSetEnvelope(float a, float d, float s, float r, float aL, float dL, float sL, float rL, int8_t aCurve, int8_t dCurve,
                               int8_t sCurve, int8_t rCurve);
@@ -162,6 +164,8 @@ private:
     uint16_t arpStepModeMask_;
     uint8_t arpStepSelected_;
     uint8_t arpStepLength_;
+    bool stepHasModes_;
+    bool stepHasEndLine_;
 
     ArpBgUpdate arpPending_;
     int envInQueue_;

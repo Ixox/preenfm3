@@ -27,6 +27,7 @@
 #include "ScreenEditor.h"
 #include "ScreenTypes.h"
 #include "SynthState.h"
+#include "Timbre.h"
 #include <FirmwareTftDisplay.h>
 
 EditorPfm3::EditorPfm3() {
@@ -239,12 +240,12 @@ static EditorPageState stepSeqPage =
          {
              EditorSlotKind::Custom,
              0,
-             0,
+             (uint8_t)EditorCustomContext::StepSeq,
          },
          {
              EditorSlotKind::Custom,
              1,
-             0,
+             (uint8_t)EditorCustomContext::StepSeq,
          },
          BUTTON_EMPTY(),
      }};
@@ -585,7 +586,10 @@ void EditorPfm3::updatePage() const {
             } else {
                 slot.id = (uint16_t)pfm3ParamWithElement(id, element);
             }
-        } else if (slot.kind == EditorSlotKind::Action || slot.kind == EditorSlotKind::Custom) {
+        } else if (slot.kind == EditorSlotKind::Action) {
+            // Action slots carry the current element (LFO / step-sequencer index).
+            // Custom slots keep their static context (ArpPattern / ArpAdvanced /
+            // StepSeq); the step sequencer reads its index from buttonState.
             slot.context = element;
         }
     }
@@ -640,6 +644,10 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
 
     if (context == 0 && pfm3ParamBlockOf((Pfm3Param)paramId) == (uint8_t)Pfm3Block::StepSeq) {
         displayParamValue(3, COLOR_WHITE);
+        displayParamValue(4, COLOR_WHITE);
+        if (synthState_->fullState_.mainPage == 3 && editPage_ == 2) {
+            queueStepSeqBg(false);
+        }
         return;
     }
     if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::ArpPattern) {
@@ -769,11 +777,17 @@ void EditorPfm3::displayParamValue(int encoder, TFT_COLOR color) {
         return;
     }
     if (slot.kind == EditorSlotKind::Custom) {
-        EditorParamInfo info = {};
-        info.displayType = (slot.id == 0) ? DISPLAY_TYPE_STEP_SEQ1 : DISPLAY_TYPE_STEP_SEQ2;
-        tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(color);
-        updateEncoderValueWithoutCursor(2 + (int)slot.id, (int)slot.context, info, 0.0f, 0.0f);
+        if (slot.context == (uint8_t)EditorCustomContext::StepSeq) {
+            const int which = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
+            StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
+            const int sel = getStepSelection(which);
+            tft_->setCharBackgroundColor(getTheme().backgroundColor);
+            tft_->setCharColor(color);
+            tft_->printValueWithSpace(slot.id == 0 ? sel + 1 : (int)seqSteps->steps[sel]);
+            return;
+        }
+        // Arp pattern / advanced slots use the shared custom-value renderer.
+        EditorParamPage::displayParamValue(encoder, color);
         return;
     }
     if (slot.kind != EditorSlotKind::Param || hideParam_[encoder]) {
@@ -807,7 +821,40 @@ void EditorPfm3::encoderTurned(int encoder, int ticks) {
         return;
     }
     if (slot.kind == EditorSlotKind::Custom) {
-        encoderTurnedForStepSequencer((int)slot.context, encoder, ticks);
+        if (slot.context == (uint8_t)EditorCustomContext::StepSeq) {
+            Timbre* timbre = synthState_->getTimbre(currentTimbre());
+            const int which = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
+            StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
+            const int sel = getStepSelection(which);
+            const int dir = (ticks > 0) ? 1 : -1;
+            if (slot.id == 0) {
+                int newPos = sel + dir;
+                if (newPos > 15) {
+                    newPos = 0;
+                } else if (newPos < 0) {
+                    newPos = 15;
+                }
+                timbre->setStepSelection(which, newPos);
+                synthState_->propagateNewEngineParamValue(currentTimbre(), (int)pfm3Param(Pfm3Block::StepSeq, which, 0), 0, sel, newPos);
+            } else {
+                char* step = &seqSteps->steps[sel];
+                int oldValue = (int)(*step);
+                int newValue = oldValue + ticks;
+                if (newValue > 15) {
+                    newValue = 15;
+                } else if (newValue < 0) {
+                    newValue = 0;
+                }
+                if (newValue != oldValue) {
+                    (*step) = (char)newValue;
+                    synthState_->propagateNewEngineParamValue(currentTimbre(), (int)pfm3Param(Pfm3Block::StepSeq, which, sel), 0, oldValue,
+                                                              newValue);
+                }
+            }
+            displayParamValue(encoder, COLOR_YELLOW);
+            return;
+        }
+        encoderTurnedForCustom(encoder, slot, ticks);
         return;
     }
     if (slot.kind == EditorSlotKind::Param) {
@@ -897,8 +944,16 @@ void EditorPfm3::printParameterName(int button, const EditorSlot& slot, const st
     tft_->setCharColor(COLOR_GRAY_MEDIUM);
     tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
 
-    if (slot.kind == EditorSlotKind::Action || slot.kind == EditorSlotKind::Custom) {
-        tft_->print(slot.kind == EditorSlotKind::Action ? "Sync" : "Steps");
+    if (slot.kind == EditorSlotKind::Action) {
+        tft_->print("Sync");
+        return;
+    }
+    if (slot.kind == EditorSlotKind::Custom) {
+        if (slot.context == (uint8_t)EditorCustomContext::StepSeq) {
+            tft_->print(slot.id == 0 ? "Cursr" : "Level");
+        } else {
+            tft_->print("Steps");
+        }
         return;
     }
     if (slot.kind != EditorSlotKind::Param) {
@@ -1201,12 +1256,31 @@ void EditorPfm3::refreshOscilloBG() {
             refreshLfoOscillator();
         } else if (editPage_ == 1) {
             refreshLfoEnv();
+        } else if (editPage_ == 2) {
+            queueStepSeqBg(true);
         } else {
             tft_->oscilloBgActionClear();
         }
     } else {
         tft_->oscilloBgActionClear();
     }
+}
+
+void EditorPfm3::queueStepSeqBg(bool full) {
+    (void)full;
+    const int which = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
+    StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
+    const int sel = synthState_->getTimbre(synthState_->getCurrentTimbre())->getStepSelection(which);
+    uint8_t levels[16];
+    uint8_t colors[16];
+    for (int k = 0; k < 16; k++) {
+        levels[k] = (uint8_t)seqSteps->steps[k];
+        colors[k] = COLOR_WHITE;
+    }
+    tft_->oscilloBgSetStepSeq(levels, colors, sel);
+    ArpBgUpdate update;
+    update.full = true;
+    tft_->oscilloBgArp(update);
 }
 
 void EditorPfm3::refreshOscillatorOperatorShape() {

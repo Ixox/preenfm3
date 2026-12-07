@@ -151,11 +151,11 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
 
         tft_->setCursorInPixel(160, Y_START_SEQ + 7 + inst * 27);
         tft_->setCharColor(sequencer_->isRecording(inst) ? COLOR_RED : COLOR_GRAY);
-        tft_->print((char)145);
+        tft_->print((char)130);
 
         tft_->setCursorInPixel(185, Y_START_SEQ + 7 + inst * 27);
         tft_->setCharColor(sequencer_->isMuted(inst) ? COLOR_GRAY : COLOR_GREEN);
-        tft_->print((char)144);
+        tft_->print((char)129);
 
         tft_->setCharColor(COLOR_WHITE);
         tft_->setCursorInPixel(210, Y_START_SEQ + 7 + inst * 27);
@@ -433,7 +433,7 @@ void ScreenSequencer::noteOn(int instrument, bool show) {
         } else {
             tft_->setCharColor(COLOR_GRAY);
         }
-        tft_->print((char)(145 + (show ? 1 : 0)));
+        tft_->print((char)(130 + (show ? 1 : 0)));
     }
 }
 

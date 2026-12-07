@@ -15,32 +15,6 @@
 #include "Tb303Params.h"
 #include "Timbre.h"
 
-// Fixed-width output so shrinking a value (e.g. 100 -> 99) does not leave stale
-// trailing digits on the 5-character value field.
-static void printPadded(FirmwareTftDisplay* tft, const char* str) {
-    tft->print(str);
-    int len = 0;
-    while (str[len] != 0) {
-        len++;
-    }
-    for (int i = len; i < 5; i++) {
-        tft->print(' ');
-    }
-}
-
-static void printPaddedInt(FirmwareTftDisplay* tft, int value) {
-    tft->print(value);
-    int digits = 1;
-    int v = value;
-    while (v >= 10) {
-        v /= 10;
-        digits++;
-    }
-    for (int i = digits; i < 5; i++) {
-        tft->print(' ');
-    }
-}
-
 static const char* tb303ParamNames[TB303_PARAM_COUNT] = {
     "Cutoff", "Reso",   "EnvMd", "Decay",  "Accent", "Volum", "Wave",  "Tuning", "Devil",
     "NDecay", "ADec", "FbHpf",  "Attack", "Slide",  "Model",  "Drive", "Mix",    "OvSmp",
@@ -207,7 +181,7 @@ void EditorTb303::printParameterName(int button, const EditorSlot& slot, const s
     tft_->setCharColor(getTheme().paramNameColor);
     tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
     if (slot.kind == EditorSlotKind::Param) {
-        printPadded(tft_, tb303ParamNames[slot.id]);
+        tft_->print(tb303ParamNames[slot.id]);
     } else {
         tft_->print("     ");
     }
@@ -236,19 +210,19 @@ void EditorTb303::displayParamValue(int encoder, TFT_COLOR color) {
 
     switch (slot.id) {
     case TB303_WAVEFORM:
-        printPadded(tft_, value >= 0.5f ? "Sqr" : "Saw");
+        tft_->printStringWithSpace(value >= 0.5f ? "Sqr" : "Saw");
         break;
     case TB303_DEVIL:
-        printPadded(tft_, value >= 0.5f ? "On" : "Off");
+        tft_->printStringWithSpace(value >= 0.5f ? "On" : "Off");
         break;
     case TB303_DRIVE_MODEL:
-        printPadded(tft_, value >= 0.5f ? "RAT" : "Soft");
+        tft_->printStringWithSpace(value >= 0.5f ? "RAT" : "Soft");
         break;
     case TB303_OVERSAMPLING:
-        printPadded(tft_, value < 0.5f ? "Off" : (value < 1.5f ? "2x" : "4x"));
+        tft_->printStringWithSpace(value < 0.5f ? "Off" : (value < 1.5f ? "2x" : "4x"));
         break;
     default:
-        printPaddedInt(tft_, (int)(value * 100.0f + 0.5f));
+        tft_->printValueWithSpace((int)(value * 100.0f + 0.5f));
         break;
     }
 }

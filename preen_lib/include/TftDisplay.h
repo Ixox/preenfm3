@@ -225,6 +225,7 @@ public:
 
     // Oscillo
     void oscilloRrefresh();
+    void oscilloDrawTrace();
     void oscilloNewLowerFrequency(float lf);
     void oscilloRecord32Samples(float* samples);
     void setOscilloPosition(uint8_t x, uint8_t y);
@@ -258,6 +259,8 @@ public:
 
     void printValueWithSpace(int value);
     void printFloatWithSpace(float value);
+    // Print a short string left-aligned in a fixed 4-character field.
+    void printStringWithSpace(const char* str);
 
     void oscilloForceNextDisplay() {
         flatOscilloAlreadyDisplayed_ = false;

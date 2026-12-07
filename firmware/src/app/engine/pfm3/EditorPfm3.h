@@ -65,6 +65,7 @@ private:
     void refreshOscillatorOperatorEnvelope();
     void refreshLfoOscillator();
     void refreshLfoEnv();
+    void queueStepSeqBg(bool full);
     bool isInOperatorPage(uint8_t pageNumber) const;
     bool isInMatrixPage(uint8_t pageNumber) const;
     bool isInModulatorPage(uint8_t pageNumber);

@@ -53,7 +53,7 @@ FONT_SPECS = {
         "array_name": "FontLarge",
         "cell_w": 11,
         "cell_h": 18,
-        "glyphs": 116,
+        "glyphs": 101,
         "lines_per_glyph": 1,
         "shift": 5,
         "token_re": HEX_TOKEN_RE,

@@ -40,6 +40,8 @@ FirmwareTftDisplay::FirmwareTftDisplay() : TftDisplay() {
     arpStepSelected_ = 0;
     arpStepLength_ = 16;
     arpStepModeMask_ = 0;
+    stepHasModes_ = true;
+    stepHasEndLine_ = true;
     for (int k = 0; k < 16; k++) {
         arpStepLevels_[k] = 0;
         arpStepColors_[k] = COLOR_WHITE;
@@ -229,6 +231,21 @@ void FirmwareTftDisplay::oscilloBgSetArpSteps(const uint8_t levels[16], const ui
     arpStepModeMask_ = modeMask;
     arpStepSelected_ = (uint8_t)((selected < 0) ? 0 : (selected > 15 ? 15 : selected));
     arpStepLength_ = (uint8_t)((length < 1) ? 1 : (length > 16 ? 16 : length));
+    stepHasModes_ = true;
+    stepHasEndLine_ = true;
+}
+
+void FirmwareTftDisplay::oscilloBgSetStepSeq(const uint8_t levels[16], const uint8_t colors[16], int selected) {
+    for (int k = 0; k < 16; k++) {
+        arpStepLevels_[k] = levels[k] > 15 ? 15 : levels[k];
+        arpStepColors_[k] = colors[k];
+        arpStepModeColors_[k] = COLOR_WHITE;
+    }
+    arpStepModeMask_ = 0;
+    arpStepSelected_ = (uint8_t)((selected < 0) ? 0 : (selected > 15 ? 15 : selected));
+    arpStepLength_ = 16;
+    stepHasModes_ = false;
+    stepHasEndLine_ = false;
 }
 
 void FirmwareTftDisplay::oscilloBgArp(const ArpBgUpdate& update) {
@@ -280,10 +297,14 @@ void FirmwareTftDisplay::queueArpSteps(bool full) {
 void FirmwareTftDisplay::drawArpStepCell(int k) {
     const int x0 = k * arpPitch();
     const int w = arpCellWidth(k);
-    const int stepH = (arpStepLevels_[k] * (arpBarHeight() - ARP_STEP_BAR_MODE_SIZE)) / 15;
+    // The arp reserves the top ARP_STEP_BAR_MODE_SIZE rows for the mode strip;
+    // the step sequencer has no mode strip, so level 15 fills the full height.
+    const int drawTop = stepHasModes_ ? arpModeBottom() : (arpBandTop() + 1);
+    const int usable = drawTop - arpBandBottom();
+    const int stepH = (arpStepLevels_[k] * usable) / 15;
     const uint16_t color = tftPalette565[arpStepColors_[k]];
     const uint16_t black = tftPalette565[COLOR_BLACK];
-    for (int y = arpBandBottom(); y < arpModeBottom(); y++) {
+    for (int y = arpBandBottom(); y < drawTop; y++) {
         uint16_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
         const uint16_t c = (y < arpBandBottom() + stepH) ? color : black;
         for (int x = 0; x < w; x++) {
@@ -389,9 +410,13 @@ void FirmwareTftDisplay::drawArpStepsFull() {
     drawArpBaselineSeparators();
     for (int k = 0; k < 16; k++) {
         drawArpStepCell(k);
-        drawArpModeCell(k);
+        if (stepHasModes_) {
+            drawArpModeCell(k);
+        }
     }
-    drawArpEndLine(arpStepLength_, true);
+    if (stepHasEndLine_) {
+        drawArpEndLine(arpStepLength_, true);
+    }
     drawArpArrow(arpStepSelected_);
 }
 
@@ -401,13 +426,15 @@ void FirmwareTftDisplay::drawArpStepsPartial() {
         if ((d.stepMask >> k) & 0x1u) {
             drawArpStepCell(k);
         }
-        if ((d.modeMask >> k) & 0x1u) {
+        if (stepHasModes_ && ((d.modeMask >> k) & 0x1u)) {
             drawArpModeCell(k);
         }
     }
-    for (int l = 0; l < 16; l++) {
-        if ((d.lengthMask >> l) & 0x1u) {
-            drawArpEndLine(l + 1, false);
+    if (stepHasEndLine_) {
+        for (int l = 0; l < 16; l++) {
+            if ((d.lengthMask >> l) & 0x1u) {
+                drawArpEndLine(l + 1, false);
+            }
         }
     }
     for (int k = 0; k < 16; k++) {
@@ -416,7 +443,9 @@ void FirmwareTftDisplay::drawArpStepsPartial() {
         }
     }
     // Draw the current end line before the arrow so the arrow stays on top.
-    drawArpEndLine(arpStepLength_, true);
+    if (stepHasEndLine_) {
+        drawArpEndLine(arpStepLength_, true);
+    }
     drawArpArrow(arpStepSelected_);
     arpPending_ = ArpBgUpdate();
 }

@@ -415,7 +415,7 @@ void ScreenCoordinator::playNote(int timbre, char note, char velocity) {
     tft_->setCharBackgroundColor(COLOR_BLACK);
     tft_->setCharColor(COLOR_YELLOW);
     tft_->setCursorInPixel(227, 22);
-    tft_->print((char)143);
+    tft_->print((char)128);
 }
 
 void ScreenCoordinator::stopNote(int timbre, char note) {

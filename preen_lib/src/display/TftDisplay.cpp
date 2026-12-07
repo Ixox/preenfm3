@@ -26,8 +26,8 @@
 #define likely(x)   __builtin_expect((x), 1)
 #define unlikely(x) __builtin_expect((x), 0)
 
-// Static buffer must fit Font_Large.numberOfChars (116).
-#define TFT_FOREGROUND_BIG_CHARS (116 * 11 * 18)
+// Static buffer must fit Font_Large.numberOfChars (101).
+#define TFT_FOREGROUND_BIG_CHARS (101 * 11 * 18)
 // Static buffer must fit Font_Small.numberOfChars (96).
 #define TFT_FOREGROUND_SMALL_CHARS (96 * 8 * 12)
 #define TFT_FOREGROUND_OSCILLO     (OSCILLO_MAX_WIDTH * (OSCILLO_MAX_HEIGHT + 2))
@@ -484,11 +484,32 @@ void TftDisplay::processActionStep() {
             currentAction_.actionType = 0;
             break;
         }
-        // 2 steps
-        // 0 : copy oscillo+background => tftMemory
-        // 1 : copy back background=>oscillo
+        // 3 steps
+        // 0 : DMA2D clear foreground trace buffer
+        // 1 : CPU draw trace into foreground
+        // 2 : DMA2D blend foreground+background => tftMemory
         switch (currentAction_.param3) {
         case 0:
+            // Clear the foreground trace buffer (hardware, no CPU).
+            if (PFM_IS_DMA2D_READY()) {
+                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
+                WRITE_REG(hdma2d.Instance->OCOLR, 0);
+
+                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
+                // Output is rgb565 (16 bits) and we fill A8 (8 bits) so we can divide the height by 2
+                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
+                           (((OSCILLO_MAX_HEIGHT + 2) / 2) | (OSCILLO_MAX_WIDTH << DMA2D_POSITION_NLR_PL)));
+                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(fgOscillo_));
+                PFM_START_DMA2D();
+                currentAction_.param3 = 1;
+            }
+            break;
+        case 1:
+            // Draw the current trace into the freshly cleared foreground.
+            oscilloDrawTrace();
+            currentAction_.param3 = 2;
+            break;
+        case 2:
             // Display Oscilloscope
             if (PFM_IS_DMA2D_READY()) {
                 uint32_t currentTic = HAL_GetTick();
@@ -514,21 +535,6 @@ void TftDisplay::processActionStep() {
                 MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_RGB565);
                 WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)(bgOscillo_));
                 WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
-                PFM_START_DMA2D();
-                currentAction_.param3 = 1;
-            }
-            break;
-        case 1:
-            // Clear Oscilloscope
-            if (PFM_IS_DMA2D_READY()) {
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
-                WRITE_REG(hdma2d.Instance->OCOLR, 0);
-
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
-                // Output is rgb565 (16 bits) and we fill A8 (8 bits) so we can divide the height by 2
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
-                           (((OSCILLO_MAX_HEIGHT + 2) / 2) | (OSCILLO_MAX_WIDTH << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(fgOscillo_));
                 PFM_START_DMA2D();
                 currentAction_.actionType = 0;
                 setDirtyArea(oscilloY_, oscilloH_);
@@ -1181,36 +1187,10 @@ void TftDisplay::oscilloRrefresh() {
         flatOscilloAlreadyDisplayed_ = false;
     }
 
+    // Queue the refresh only when there is a trace to show (or the one-shot
+    // first flat frame). The actual clear/draw/blend runs as a multi-step
+    // TFT_DRAW_OSCILLO action so the DMA2D ordering is controlled.
     if (total > 0) {
-        int indexMiddle = half * OSCILLO_MAX_WIDTH;
-
-        // Draw the older frames first (oldest to newest) as dim points.
-#ifdef OSCILLO_TRAIL_FRAMES_NO
-        static const uint8_t trailAlpha[5] = {0xff, 0x50, 0x40, 0x30, 0x20};
-        static_assert(OSCILLO_TRAIL_FRAMES <= 5, "trailAlpha table too small");
-        for (int age = OSCILLO_TRAIL_FRAMES - 1; age >= 1; age--) {
-            uint8_t slot = (latestSlot + OSCILLO_TRAIL_FRAMES - age) % OSCILLO_TRAIL_FRAMES;
-            uint8_t alpha = trailAlpha[age];
-            for (int x = 0; x < width; x++) {
-                fgOscillo_[indexMiddle + x + oscilloHistory_[slot][x] * OSCILLO_MAX_WIDTH] = alpha;
-            }
-        }
-#endif
-
-        for (int x = 0; x < width - 1; x++) {
-            if (oscilloSmoothedY_[x] < (oscilloSmoothedY_[x + 1] - 1)) {
-                for (int oy = oscilloSmoothedY_[x]; oy < oscilloSmoothedY_[x + 1]; oy++) {
-                    fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
-                }
-            } else if (oscilloSmoothedY_[x] > (oscilloSmoothedY_[x + 1] + 1)) {
-                for (int oy = oscilloSmoothedY_[x]; oy > oscilloSmoothedY_[x + 1]; oy--) {
-                    fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
-                }
-            } else {
-                fgOscillo_[indexMiddle + x + oscilloSmoothedY_[x] * OSCILLO_MAX_WIDTH] = 0xff;
-            }
-        }
-        // Ask for tft push and refresh
         TFTAction newAction;
         newAction.actionType = TFT_DRAW_OSCILLO;
         newAction.param1 = 0;
@@ -1219,6 +1199,41 @@ void TftDisplay::oscilloRrefresh() {
     }
     // We can start filling again the oscillo buffer
     oscilloDataWritePtr_ = 0;
+}
+
+// Draws the current smoothed trace into the foreground (alpha) buffer. Called
+// from the TFT_DRAW_OSCILLO action, after the DMA2D has cleared fgOscillo_.
+void TftDisplay::oscilloDrawTrace() {
+    const int half = oscilloH_ / 2;
+    const int width = oscilloW_;
+    int indexMiddle = half * OSCILLO_MAX_WIDTH;
+
+    // Draw the older frames first (oldest to newest) as dim points.
+#ifdef OSCILLO_TRAIL_FRAMES_NO
+    static const uint8_t trailAlpha[5] = {0xff, 0x50, 0x40, 0x30, 0x20};
+    static_assert(OSCILLO_TRAIL_FRAMES <= 5, "trailAlpha table too small");
+    for (int age = OSCILLO_TRAIL_FRAMES - 1; age >= 1; age--) {
+        uint8_t slot = (latestSlot + OSCILLO_TRAIL_FRAMES - age) % OSCILLO_TRAIL_FRAMES;
+        uint8_t alpha = trailAlpha[age];
+        for (int x = 0; x < width; x++) {
+            fgOscillo_[indexMiddle + x + oscilloHistory_[slot][x] * OSCILLO_MAX_WIDTH] = alpha;
+        }
+    }
+#endif
+
+    for (int x = 0; x < width - 1; x++) {
+        if (oscilloSmoothedY_[x] < (oscilloSmoothedY_[x + 1] - 1)) {
+            for (int oy = oscilloSmoothedY_[x]; oy < oscilloSmoothedY_[x + 1]; oy++) {
+                fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
+            }
+        } else if (oscilloSmoothedY_[x] > (oscilloSmoothedY_[x + 1] + 1)) {
+            for (int oy = oscilloSmoothedY_[x]; oy > oscilloSmoothedY_[x + 1]; oy--) {
+                fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
+            }
+        } else {
+            fgOscillo_[indexMiddle + x + oscilloSmoothedY_[x] * OSCILLO_MAX_WIDTH] = 0xff;
+        }
+    }
 }
 
 void TftDisplay::fillArea(uint8_t x, uint16_t y, uint8_t width, uint16_t height, uint8_t color) {
@@ -1608,6 +1623,17 @@ void TftDisplay::printValueWithSpace(int value) {
     } else if (value > -10) {
         print("  ");
     } else if (value > -100) {
+        print(' ');
+    }
+}
+
+void TftDisplay::printStringWithSpace(const char* str) {
+    int len = 0;
+    while (str[len] != 0) {
+        len++;
+    }
+    print(str);
+    for (int i = len; i < 4; i++) {
         print(' ');
     }
 }
