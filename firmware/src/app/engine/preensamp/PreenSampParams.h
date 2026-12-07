@@ -36,8 +36,16 @@ struct PreenSampParams {
     uint8_t attack;    // 0..127 (0 = instant)
     uint8_t release;   // 0..127 (0 = instant)
     uint8_t loopMode;  // PreenSampLoopMode
+    uint8_t xfade;     // 0 = no loop crossfade, 1 = equal-power crossfade
     uint16_t start;    // 0..PREENSAMP_POS_MAX -> fraction of the file (playback start)
     uint16_t end;      // 0..PREENSAMP_POS_MAX -> fraction of the file (playback end)
 };
+
+// Length of the loop crossfade, in source frames. The last XFADE_FRAMES before
+// `end` are mixed with the XFADE_FRAMES that follow `start`, and the head wraps
+// to `start + XFADE_FRAMES`. Both partners are resident: the streamer already
+// buffers the frames after `loopStart` while the head is close to `loopEnd`
+// (see buildNeededRanges() in PreenSampSample.cpp).
+#define PREENSAMP_XFADE_FRAMES 256
 
 #endif

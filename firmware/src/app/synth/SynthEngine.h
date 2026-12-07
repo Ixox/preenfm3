@@ -268,6 +268,13 @@ public:
         return MAX_NUMBER_OF_VOICES;
     }
 
+    // Voice count a freshly selected timbre starts with. Engines that share a
+    // global voice pool take the minimum they need; everything else keeps the
+    // historical "take the whole engine maximum".
+    virtual uint8_t initialVoiceCount() const {
+        return getMaxVoices();
+    }
+
     // Gain applied to the summed voices of a timbre. 0.2 is the reference level
     // the per-timbre compressor and saturators are calibrated for, so engines
     // that keep it sound exactly as before. An engine whose voices are not

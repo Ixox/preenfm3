@@ -240,6 +240,12 @@ public:
     bool getMeterVertical() const {
         return theme_.meterVertical;
     }
+    // Y of the status line drawn under the oscillo area (SD Load gauge,
+    // recording state). The small font is 12 px high and the button row starts
+    // at 270, so one line at oscilloY + oscilloH + 8 clears both.
+    int getStatusMessagePosY() const {
+        return theme_.oscilloY + theme_.oscilloH + 8;
+    }
     // Encoder `encoder` moved by `ticks`.
     virtual void encoderTurned(int encoder, int ticks) = 0;
     // Encoder moved while `button` is held (fine edit / page change).

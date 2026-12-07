@@ -93,6 +93,10 @@ public:
     void beforeNewParamsLoad(int timbre);
     void afterNewParamsLoad(int timbre);
     void afterNewMixerLoad();
+
+    // Re-apply the voice cap of every PreenSamp timbre after one of them changed
+    // its count: their maximum is derived from what the others hold.
+    void reclampSharedVoices(int changedTimbre);
     void showAlgo() {
     }
     void showIMInformation() {

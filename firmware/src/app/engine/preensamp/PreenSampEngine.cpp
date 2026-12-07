@@ -16,11 +16,11 @@
 
 #include "PreenSampSample.h"
 #include "SynthEngineFactory.h"
+#include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
 
 // Single-timbre ownership: the last timbre to play a note owns the engine.
-static int sampOwnerTimbre = -1;
 
 PreenSampEngine::PreenSampEngine() : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), activeStart_(0) {
     memset(&params_, 0, sizeof(params_));
@@ -29,6 +29,7 @@ PreenSampEngine::PreenSampEngine() : timbre_(nullptr), synthState_(nullptr), tim
     params_.attack = 0;   // instant
     params_.release = 20; // short fade so note-off is click-free
     params_.loopMode = PREENSAMP_LOOP_FORWARD;
+    params_.xfade = 1; // crossfade the loop point: Yes by default
     params_.start = 0;
     params_.end = PREENSAMP_POS_MAX;
     for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
@@ -50,12 +51,13 @@ void PreenSampEngine::init(Timbre* timbre, SynthState* synthState) {
     params_.attack = 0;
     params_.release = 20;
     params_.loopMode = PREENSAMP_LOOP_FORWARD;
+    params_.xfade = 1; // crossfade the loop point: Yes by default
     params_.start = 0;
     params_.end = PREENSAMP_POS_MAX;
     activeStart_ = 0;
 
     // Force the shared sample state to initialise before the audio ISR uses it.
-    sampData();
+    sampData(timbreNumber_);
 }
 
 void PreenSampEngine::applyParams() {
@@ -67,10 +69,10 @@ void PreenSampEngine::afterNewParamsLoad() {
     // A preset load replaces params_ (including start). Adopt it immediately:
     // latch the active start and refresh the preload window to match.
     activeStart_ = params_.start;
-    PreenSampSample& sample = sampData();
+    PreenSampSample& sample = sampData(timbreNumber_);
     if (sample.loaded && sample.frames > 0) {
         uint32_t startFrame = sampFrameFromParam(params_.start, sample.frames);
-        sampMarkPreloadDirty(startFrame, HAL_GetTick());
+        sampMarkPreloadDirty(timbreNumber_, startFrame, HAL_GetTick());
     }
 }
 
@@ -160,22 +162,6 @@ void PreenSampEngine::noteOn(char note, char velocity) {
         return;
     }
 
-    // Last-played timbre takes ownership; silence the previous owner.
-    if (sampOwnerTimbre != timbreNumber_) {
-        if (sampOwnerTimbre >= 0) {
-            SynthEngine* prev = SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, sampOwnerTimbre);
-            if (prev != nullptr && prev != this) {
-                PreenSampEngine* prevRom = static_cast<PreenSampEngine*>(prev);
-                for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
-                    if (prevRom->voices_[i].voice != nullptr) {
-                        prevRom->releaseEntry(i);
-                    }
-                }
-            }
-        }
-        sampOwnerTimbre = timbreNumber_;
-    }
-
     const int voiceIndex = timbre_->allocateVoice(note & 0x7f);
     if (voiceIndex == -1) {
         return;
@@ -202,10 +188,10 @@ void PreenSampEngine::noteOn(char note, char velocity) {
         sampVoiceRelease(rv.stream);
         rv.stream = -1;
     }
-    rv.stream = sampVoiceAcquire();
+    rv.stream = sampVoiceAcquire(timbreNumber_);
     rv.phase = 0.0f;
 
-    PreenSampSample& sample = sampData();
+    PreenSampSample& sample = sampData(timbreNumber_);
     if (sample.loaded && sample.frames > 0) {
         uint32_t startFrame = sampFrameFromParam(activeStart_, sample.frames);
         rv.phase = (float)startFrame;
@@ -262,7 +248,7 @@ uint8_t PreenSampEngine::voicesNextBlock() {
         }
         return 0;
     }
-    PreenSampSample& sample = sampData();
+    PreenSampSample& sample = sampData(timbreNumber_);
     const bool sampleReady = sample.loaded && sample.frames > 0;
     const bool loop = (params_.loopMode == PREENSAMP_LOOP_FORWARD);
     // 100 = unity: a full-scale sample plays at full scale. 200 gives +6 dB.
@@ -311,10 +297,26 @@ uint8_t PreenSampEngine::voicesNextBlock() {
             // Mark a seek so the refill (and the pressure gauge) treat this as
             // intentional rather than a dropout.
             if (rv.stream >= 0) {
-                sample.voice[rv.stream].seekPending = true;
+                sampVoice(rv.stream).seekPending = true;
             }
         }
         const float loopLen = playEnd - playStart;
+
+        // Loop crossfade: the last xfadeLen source frames before `end` are mixed
+        // with the xfadeLen frames that follow `start`, and the wrap lands on
+        // start + xfadeLen. Capped at half the loop so the fade window can never
+        // overlap the body it wraps into. Both partners are already resident: the
+        // streamer buffers the frames after loopStart while the head is close to
+        // loopEnd (buildNeededRanges() in PreenSampSample.cpp).
+        uint32_t xfadeLen = 0;
+        if (loop && params_.xfade) {
+            xfadeLen = PREENSAMP_XFADE_FRAMES;
+            if (loopLen <= 2.0f * (float)xfadeLen) {
+                xfadeLen = (uint32_t)loopLen / 2;
+            }
+        }
+        const float fadeStart = playEnd - (float)xfadeLen;
+        const float fadeStep = (xfadeLen != 0) ? (1.0f / (float)xfadeLen) : 0.0f;
 
         float* out = voice->getSampleBlock();
         // We are about to write real samples: clear the "all zeros" flag so a
@@ -356,7 +358,10 @@ uint8_t PreenSampEngine::voicesNextBlock() {
             // Interpolation reconstructs the value at a position, so it always
             // reads the frame pair [i0, i0 + 1].
             if (i1 >= endFrame) {
-                i1 = loop ? startFrame : (endFrame - 1);
+                // Inside the crossfade window the continuity comes from the mix
+                // below, so the end side must clamp instead of wrapping to the
+                // loop start (that wrap is the click we are removing).
+                i1 = (xfadeLen != 0) ? (endFrame - 1) : (loop ? startFrame : (endFrame - 1));
             }
             int16_t v0 = 0;
             int16_t v1 = 0;
@@ -369,14 +374,35 @@ uint8_t PreenSampEngine::voicesNextBlock() {
             }
             const float s0 = (float)v0 * (1.0f / 32768.0f);
             const float s1 = (float)v1 * (1.0f / 32768.0f);
-            const float s = (s0 + (s1 - s0) * f) * amp * rv.envLevel;
+            float s = s0 + (s1 - s0) * f;
+            if (xfadeLen != 0 && rv.phase >= fadeStart) {
+                // Equal power: the two sides are usually uncorrelated, so the
+                // sqrt law keeps the perceived level constant across the fade.
+                const float w = (rv.phase - fadeStart) * fadeStep; // 0..1
+                const float pp = playStart + (rv.phase - fadeStart);
+                const uint32_t pi = (uint32_t)pp;
+                const float pf = pp - (float)pi;
+                int16_t p0 = 0;
+                int16_t p1 = 0;
+                if (sampReadFrame(rv.stream, pi, p0)) {
+                    if (!sampReadFrame(rv.stream, pi + 1, p1)) {
+                        p1 = p0;
+                    }
+                    const float sp = ((float)p0 + ((float)p1 - (float)p0) * pf) * (1.0f / 32768.0f);
+                    s = s * sqrtf(1.0f - w) + sp * sqrtf(w);
+                }
+                // Partner not resident: keep the plain sample rather than drop
+                // the frame, so an underrun never adds a hole.
+            }
+            s *= amp * rv.envLevel;
             *out++ = s; // left
             *out++ = s; // right
 
             rv.phase += increment;
             if (rv.phase >= playEnd) {
                 if (loop) {
-                    rv.phase -= loopLen;
+                    // Wrap to start + xfadeLen: the faded part is behind us.
+                    rv.phase -= (loopLen - (float)xfadeLen);
                 } else if (rv.phase < (float)dataEnd) {
                     // In the tail: fade with the release envelope. It is a no-op
                     // once the voice is already releasing.
@@ -394,12 +420,12 @@ uint8_t PreenSampEngine::voicesNextBlock() {
 
         // Let the main loop know where the audio head is so it can refill.
         if (rv.stream >= 0) {
-            sample.voice[rv.stream].playFrame = (uint32_t)rv.phase;
+            sampVoice(rv.stream).playFrame = (uint32_t)rv.phase;
             // Loop region: the refill buffers the next 2*H frames, cyclically
             // across the loop end, so the wrap reuses what is resident.
-            sample.voice[rv.stream].loopStart = (uint32_t)playStart;
-            sample.voice[rv.stream].loopEnd = (uint32_t)playEnd;
-            sample.voice[rv.stream].loopActive = loop;
+            sampVoice(rv.stream).loopStart = (uint32_t)playStart;
+            sampVoice(rv.stream).loopEnd = (uint32_t)playEnd;
+            sampVoice(rv.stream).loopActive = loop;
             // One-shot plays `end` then fades through the release tail: that is
             // the last frame the streamer has to provide.
             uint32_t tail = (uint32_t)playEnd;
@@ -411,7 +437,7 @@ uint8_t PreenSampEngine::voicesNextBlock() {
                     tail = sample.frames;
                 }
             }
-            sample.voice[rv.stream].tailEnd = tail;
+            sampVoice(rv.stream).tailEnd = tail;
         }
 
         if (finished) {
@@ -441,9 +467,41 @@ void PreenSampEngine::noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity
     (void)velocity;
 }
 
+// Four voices are shared by every PreenSamp timbre: what this one may use is
+// what the others have not taken. Evaluated in the audio ISR (Synth asks once
+// per block), so it stays a short loop over a fixed array.
+uint8_t PreenSampEngine::getMaxVoices() const {
+    if (synthState_ == nullptr) {
+        return PREENSAMP_MAX_VOICES;
+    }
+    const MixerInstrumentState* inst = synthState_->mixerState_.instrumentState_;
+    int taken = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (t == timbreNumber_) {
+            continue;
+        }
+        if (inst[t].engine == SYNTH_ENGINE_PREENSAMP) {
+            taken += inst[t].numberOfVoices;
+        }
+    }
+    const int left = PREENSAMP_MAX_VOICES - taken;
+    return (uint8_t)(left > 0 ? left : 0);
+}
+
 void PreenSampEngine::mainLoopTask() {
     // Sampler mode: no maintenance, no SD reads; the staging is borrowed.
     if (sampInSamplerMode()) {
+        return;
+    }
+    // No voice left in the shared pool: the timbre is inactive. Release whatever
+    // it still holds so the sample stops and frees its slots for the others, and
+    // do not maintain a sample that cannot be played.
+    if (getMaxVoices() == 0) {
+        for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
+            if (voices_[i].voice != nullptr) {
+                releaseEntry(i);
+            }
+        }
         return;
     }
     // The preload window is shared by every PreenSamp timbre, so its reload must
@@ -451,13 +509,13 @@ void PreenSampEngine::mainLoopTask() {
     // and an edit made then would never be applied. The call is idempotent and
     // does nothing unless a reload is pending.
     uint32_t appliedStart = 0;
-    sampMaintenanceTask(HAL_GetTick(), appliedStart);
+    sampMaintenanceTask(timbreNumber_, HAL_GetTick(), appliedStart);
 
     // activeStart_ means "the start whose frames are actually loaded": latch it
     // only when the shared window begins where this timbre wants it, so a voice
     // never plays ahead of the buffer (and a reload requested by another timbre
     // cannot latch the wrong value here).
-    PreenSampSample& sample = sampData();
+    PreenSampSample& sample = sampData(timbreNumber_);
     if (sample.loaded && sample.frames > 0) {
         uint32_t want = sampFrameFromParam(params_.start, sample.frames);
         if (want >= sample.frames) {
@@ -468,10 +526,8 @@ void PreenSampEngine::mainLoopTask() {
         }
     }
 
-    // Only the owning (currently playing) timbre drives the shared stream.
-    if (timbreNumber_ == sampOwnerTimbre) {
-        sampStreamTask();
-    }
+    // Streaming is driven once per main loop for the whole shared voice pool by
+    // sampStreamTask(), called from preenfm3Loop().
 }
 
 void PreenSampEngine::notifyFileChanged(FileChangeType type, const char* path) {
@@ -486,19 +542,19 @@ void PreenSampEngine::notifyFileChanged(FileChangeType type, const char* path) {
         return;
     }
     sampInvalidateSamples();
-    if (sampLoadedPathIs(path)) {
+    if (sampLoadedPathIs(timbreNumber_, path)) {
         if (type == FileChangeType::Updated) {
-            if (sampReloadCurrent()) {
+            if (sampReloadCurrent(timbreNumber_)) {
                 // Reloaded from disk: re-prime the preload window at the active
                 // start (debounced) so notes still begin from RAM.
-                PreenSampSample& sample = sampData();
+                PreenSampSample& sample = sampData(timbreNumber_);
                 if (sample.loaded && sample.frames > 0) {
                     uint32_t startFrame = sampFrameFromParam(activeStart_, sample.frames);
-                    sampMarkPreloadDirty(startFrame, HAL_GetTick());
+                    sampMarkPreloadDirty(timbreNumber_, startFrame, HAL_GetTick());
                 }
             }
         } else if (type == FileChangeType::Deleted) {
-            sampClearCurrent();
+            sampClearCurrent(timbreNumber_);
         }
     }
 }
@@ -536,12 +592,15 @@ void PreenSampEngine::engineParamChanged(int paramId, int context, float oldValu
     case 4:
         params_.loopMode = (uint8_t)(v != 0 ? PREENSAMP_LOOP_FORWARD : PREENSAMP_LOOP_ONESHOT);
         break;
+    case 7:
+        params_.xfade = (uint8_t)(v != 0);
+        break;
     case 5: {
         params_.start = (uint16_t)v;
         if (params_.start >= params_.end) {
             params_.end = (uint16_t)(params_.start < PREENSAMP_POS_MAX ? params_.start + 1 : PREENSAMP_POS_MAX);
         }
-        PreenSampSample& sample = sampData();
+        PreenSampSample& sample = sampData(timbreNumber_);
         if (sample.loaded && sample.frames > 0) {
             uint32_t startFrame = sampFrameFromParam(params_.start, sample.frames);
             // If the new start is already inside the resident preload window,
@@ -551,7 +610,7 @@ void PreenSampEngine::engineParamChanged(int paramId, int context, float oldValu
             if (startFrame >= sample.preloadStart && startFrame < preloadEnd) {
                 activeStart_ = params_.start;
             } else {
-                sampMarkPreloadDirty(startFrame, HAL_GetTick());
+                sampMarkPreloadDirty(timbreNumber_, startFrame, HAL_GetTick());
             }
         }
         break;
@@ -600,7 +659,7 @@ uint32_t PreenSampEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const T
 
     // Reference the sample by base name, so a preset finds it again on reload
     // even though the browser list is rebuilt from the card each boot.
-    const char* loaded = sampLoadedSampleName();
+    const char* loaded = sampLoadedSampleName(timbreNumber_);
     char* dst = (char*)(out + sampleOffset);
     uint32_t k = 0;
     while (k + 1 < kSampleNameSize && loaded[k] != 0) {
@@ -631,6 +690,9 @@ bool PreenSampEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t
     if (params_.loopMode > PREENSAMP_LOOP_FORWARD) {
         params_.loopMode = PREENSAMP_LOOP_FORWARD;
     }
+    // Crossfade is the default: force it on every load, so a preset always comes
+    // up click-free whatever byte the old layout had there.
+    params_.xfade = 1;
     TimbreSharedParams shared;
     memcpy(&shared, in + sharedOffset, sizeof(shared));
     timbre_->setSharedParams(shared);
@@ -649,8 +711,8 @@ bool PreenSampEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t
             index = sampFindSampleByName(wanted);
         }
     }
-    if (index < 0 || !sampLoadSample(index)) {
-        sampClearCurrent();
+    if (index < 0 || !sampLoadSample(timbreNumber_, index)) {
+        sampClearCurrent(timbreNumber_);
     }
 
     afterNewParamsLoad();

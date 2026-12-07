@@ -32,7 +32,7 @@ extern const uint16_t lut_res_arpeggiator_ties[ARPEGGIATOR_PRESET_PATTERN_COUNT]
 
 extern int getLength(const char* str);
 
-enum class EditorSlotKind : uint8_t { Param, Action, Custom, Region, Empty };
+enum class EditorSlotKind : uint8_t { Param, Action, Custom, Region, Empty, MixerValue };
 
 struct EditorParamRef {
     uint16_t paramId;

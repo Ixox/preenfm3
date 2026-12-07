@@ -19,43 +19,74 @@
 // Sample buffers live in RAM_D1 (cacheable, CPU-written). WAV bytes are read via
 // FatFs/DMA into a non-cacheable RAM_D2C chunk, then CPU-copied here, so no
 // cache maintenance is needed on the audio path.
-__attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t sampPreload[PREENSAMP_PRELOAD_FRAMES];
+// One resident preload window per timbre, so every PreenSamp timbre can hold its
+// own start pointer without touching the card on note-on.
+__attribute__((section(".ram_d1"))) __attribute__((aligned(32)))
+static int16_t sampPreloads[PREENSAMP_MAX_SAMPLES][PREENSAMP_PRELOAD_FRAMES];
+// The stream voice pool is shared: four slots, two halves each, whatever the
+// number of timbres using the engine.
 __attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t sampStream[PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF];
 __attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampReadChunk[2048];
 // Small header scratch and FIL must be DMA-accessible (SD uses DMA; DTCM is not).
 __attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampHdrBuf[64];
-__attribute__((section(".ram_d2c"))) static FIL sampFile;
+// One streaming cursor per timbre. These MUST be non-cacheable and DMA-visible:
+// the SD driver fills the FatFs sector window by DMA, and RAM_D2B is cacheable
+// (MPU region 3), so a FIL there reads stale sectors. With FF_FS_TINY == 1 the
+// window lives in USERFatFS.win (already in .ram_d2c) and a FIL is ~40 bytes, so
+// six of them fit.
+__attribute__((section(".ram_d2c"))) static FIL sampFiles[PREENSAMP_MAX_SAMPLES];
 
 // The waveform overview uses its OWN file handle and buffer so its seeks never
-// disturb the streaming file cursor. Keeping two independent FILs open on the
-// same file is allowed by FatFs.
+// disturb a streaming cursor. It is SHARED: only the timbre being displayed is
+// ever built, and one more FIL does not fit in RAM_D2C. Keeping independent FILs
+// open on the same file is allowed by FatFs.
 __attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampOverviewChunk[1024];
 __attribute__((section(".ram_d2c"))) static FIL sampOverviewFile;
 static bool sampOverviewFileOpen = false;
-static char sampPath[48]; // path of the loaded sample (for the overview)
-static uint16_t sampLoadGenerationValue = 0;
+static int sampOverviewSample = -1; // which sample the shared handle is on
+static char sampPaths[PREENSAMP_MAX_SAMPLES][48]; // path per sample
+static uint16_t sampLoadGenerationValues[PREENSAMP_MAX_SAMPLES];
 
-static PreenSampSample sampInstance;
+// SD read-cost gauge: device-wide on purpose. It answers "can the card keep up
+// with what is playing", so it shows the worst read of any timbre.
+static volatile uint8_t sampLoadMaxPercent = 0;
+
+static PreenSampSample sampInstances[PREENSAMP_MAX_SAMPLES];
+// Shared voice pool: the slots belong to whichever timbre acquired them.
+static PreenSampVoiceState sampVoices[PREENSAMP_MAX_VOICES];
 static bool sampSampleInit = false;
-static int sampLoadError = 0;
+static int sampLoadErrors[PREENSAMP_MAX_SAMPLES];
 
-int sampLastLoadError() {
-    return sampLoadError;
+int sampLastLoadError(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return 0;
+    }
+    return sampLoadErrors[sample];
 }
 
-PreenSampSample& sampData() {
+PreenSampSample& sampData(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        sample = 0;
+    }
     if (!sampSampleInit) {
-        memset(&sampInstance, 0, sizeof(sampInstance));
-        sampInstance.preload = sampPreload;
-        sampInstance.stream = sampStream;
-        for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-            sampInstance.voice[v].fillHalf = -1;
-            sampInstance.voice[v].active = false;
+        memset(sampInstances, 0, sizeof(sampInstances));
+        for (int i = 0; i < PREENSAMP_MAX_SAMPLES; i++) {
+            sampInstances[i].index = (uint8_t)i;
+            sampInstances[i].preload = sampPreloads[i];
+            sampInstances[i].stream = sampStream;
+            sampInstances[i].fileOpen = false;
+            sampLoadErrors[i] = 0;
+            sampPaths[i][0] = 0;
+            sampLoadGenerationValues[i] = 0;
         }
-        sampInstance.fileOpen = false;
+        for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
+            sampVoices[v].fillHalf = -1;
+            sampVoices[v].active = false;
+            sampVoices[v].sample = 0;
+        }
         sampSampleInit = true;
     }
-    return sampInstance;
+    return sampInstances[sample];
 }
 
 // --- Sampler mode ----------------------------------------------------------
@@ -76,17 +107,16 @@ bool sampEnterSamplerMode() {
     if (sampMode) {
         return true;
     }
-    PreenSampSample& s = sampData();
-    // Ask the engine to go silent, then let one audio block drain so the ISR is
+    // Ask every engine to go silent, then let one audio block drain so the ISR is
     // no longer reading the stream area.
     sampMode = true;
     HAL_Delay(3);
 
     for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        s.voice[v].fillHalf = -1;
-        s.voice[v].active = false;
-        s.voice[v].halfValid[0] = 0;
-        s.voice[v].halfValid[1] = 0;
+        sampVoices[v].fillHalf = -1;
+        sampVoices[v].active = false;
+        sampVoices[v].halfValid[0] = 0;
+        sampVoices[v].halfValid[1] = 0;
     }
     return true;
 }
@@ -95,28 +125,53 @@ void sampExitSamplerMode() {
     if (!sampMode) {
         return;
     }
-    PreenSampSample& s = sampData();
     // The staging area held recorder data: every voice window is invalid so the
     // first new note refills from SD.
     for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        s.voice[v].fillHalf = -1;
-        s.voice[v].active = false;
-        s.voice[v].halfValid[0] = 0;
-        s.voice[v].halfValid[1] = 0;
+        sampVoices[v].fillHalf = -1;
+        sampVoices[v].active = false;
+        sampVoices[v].halfValid[0] = 0;
+        sampVoices[v].halfValid[1] = 0;
     }
-    s.preloadDirty = false;
+    for (int i = 0; i < PREENSAMP_MAX_SAMPLES; i++) {
+        sampInstances[i].preloadDirty = false;
+    }
     sampMode = false;
 }
 
-void sampClearSample() {
-    PreenSampSample& s = sampData();
+// Drop every voice slot that plays `sample`.
+static void releaseVoicesOf(int sample) {
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
+        if (sampVoices[v].sample != (uint8_t)sample) {
+            continue;
+        }
+        sampVoices[v].fillHalf = -1;
+        sampVoices[v].active = false;
+        sampVoices[v].playFrame = 0;
+        sampVoices[v].halfStart[0] = 0;
+        sampVoices[v].halfStart[1] = 0;
+        sampVoices[v].halfValid[0] = 0;
+        sampVoices[v].halfValid[1] = 0;
+        sampVoices[v].loopStart = 0;
+        sampVoices[v].loopEnd = 0;
+        sampVoices[v].loopActive = false;
+        sampVoices[v].tailEnd = 0;
+    }
+}
+
+void sampClearSample(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return;
+    }
+    PreenSampSample& s = sampData(sample);
     if (s.fileOpen) {
-        f_close(&sampFile);
+        f_close(&sampFiles[sample]);
         s.fileOpen = false;
     }
-    if (sampOverviewFileOpen) {
+    if (sampOverviewFileOpen && sampOverviewSample == sample) {
         f_close(&sampOverviewFile);
         sampOverviewFileOpen = false;
+        sampOverviewSample = -1;
     }
     s.preloadStart = 0;
     s.preloadFrames = 0;
@@ -127,19 +182,7 @@ void sampClearSample() {
     s.bitsPerSample = 0;
     s.loaded = false;
     s.streaming = false;
-    s.loadMaxPercent = 0;
-    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        s.voice[v].fillHalf = -1;
-        s.voice[v].active = false;
-        s.voice[v].playFrame = 0;
-        s.voice[v].halfStart[0] = 0;
-        s.voice[v].halfStart[1] = 0;
-        s.voice[v].halfValid[0] = 0;
-        s.voice[v].halfValid[1] = 0;
-        s.voice[v].loopStart = 0;
-        s.voice[v].loopEnd = 0;
-        s.voice[v].loopActive = false;
-    }
+    releaseVoicesOf(sample);
 }
 
 static uint32_t le16(const uint8_t* p) {
@@ -192,8 +235,9 @@ static uint32_t readFrames(PreenSampSample& s, uint32_t frame, int16_t* dest, ui
     if (frames == 0) {
         return 0;
     }
+    FIL& file = sampFiles[s.index];
     if (!s.fileOpen || s.fileFramePos != frame) {
-        if (f_lseek(&sampFile, s.dataOffset + frame * bytesPerFrame) != FR_OK) {
+        if (f_lseek(&file, s.dataOffset + frame * bytesPerFrame) != FR_OK) {
             return 0;
         }
         s.fileFramePos = frame;
@@ -213,7 +257,7 @@ static uint32_t readFrames(PreenSampSample& s, uint32_t frame, int16_t* dest, ui
         UINT wantBytes = (UINT)(want * bytesPerFrame);
         UINT br = 0;
         const SdProfStamp profStart = sdProfStart();
-        const FRESULT fr = f_read(&sampFile, sampReadChunk, wantBytes, &br);
+        const FRESULT fr = f_read(&file, sampReadChunk, wantBytes, &br);
         sdProfEnd(SD_PROF_READ, profStart);
         if (fr != FR_OK || br < wantBytes) {
             break;
@@ -233,59 +277,59 @@ static uint32_t readFrames(PreenSampSample& s, uint32_t frame, int16_t* dest, ui
     return done;
 }
 
-static bool sampLoadWavInner(const char* path);
+static bool sampLoadWavInner(int sample, const char* path);
 
-bool sampLoadWav(const char* path) {
+bool sampLoadWav(int sample, const char* path) {
     const SdProfStamp loadStart = sdProfStart();
-    const bool ok = sampLoadWavInner(path);
+    const bool ok = sampLoadWavInner(sample, path);
     sdProfEnd(SD_PROF_LOAD, loadStart);
     return ok;
 }
 
-static bool sampLoadWavInner(const char* path) {
-    sampLoadError = 0;
-    PreenSampSample& s = sampData();
+static bool sampLoadWavInner(int sample, const char* path) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return false;
+    }
+    sampLoadErrors[sample] = 0;
+    PreenSampSample& s = sampData(sample);
 
     // Stop any playback/streaming before touching the buffers.
     s.loaded = false;
     s.streaming = false;
-    s.loadMaxPercent = 0;
-    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        s.voice[v].fillHalf = -1;
-        s.voice[v].active = false;
-    }
+    releaseVoicesOf(sample);
     if (s.fileOpen) {
-        f_close(&sampFile);
+        f_close(&sampFiles[sample]);
         s.fileOpen = false;
     }
-    if (sampOverviewFileOpen) {
+    if (sampOverviewFileOpen && sampOverviewSample == sample) {
         f_close(&sampOverviewFile);
         sampOverviewFileOpen = false;
+        sampOverviewSample = -1;
     }
 
     // Remember the path so the overview can reopen the file independently.
     {
         int n = 0;
-        while (path[n] != 0 && n < (int)sizeof(sampPath) - 1) {
-            sampPath[n] = path[n];
+        while (path[n] != 0 && n < (int)sizeof(sampPaths[sample]) - 1) {
+            sampPaths[sample][n] = path[n];
             n++;
         }
-        sampPath[n] = 0;
+        sampPaths[sample][n] = 0;
     }
 
     SdProfStamp profStart = sdProfStart();
-    FRESULT fr = f_open(&sampFile, path, FA_READ);
+    FRESULT fr = f_open(&sampFiles[sample], path, FA_READ);
     sdProfEnd(SD_PROF_OPEN, profStart);
     if (fr != FR_OK) {
-        sampLoadError = -100 - (int)fr;
+        sampLoadErrors[sample] = -100 - (int)fr;
         return false;
     }
 
     uint8_t* hdr = sampHdrBuf;
     UINT br = 0;
-    if (f_read(&sampFile, hdr, 12, &br) != FR_OK || br < 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
-        f_close(&sampFile);
-        sampLoadError = 1;
+    if (f_read(&sampFiles[sample], hdr, 12, &br) != FR_OK || br < 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+        f_close(&sampFiles[sample]);
+        sampLoadErrors[sample] = 1;
         return false;
     }
 
@@ -300,15 +344,15 @@ static bool sampLoadWavInner(const char* path) {
 
     for (int guard = 0; guard < 64; guard++) {
         uint8_t* chdr = sampHdrBuf;
-        if (f_read(&sampFile, chdr, 8, &br) != FR_OK || br < 8) {
+        if (f_read(&sampFiles[sample], chdr, 8, &br) != FR_OK || br < 8) {
             break;
         }
         uint32_t csize = le32(chdr + 4);
-        uint32_t chunkStart = (uint32_t)f_tell(&sampFile);
+        uint32_t chunkStart = (uint32_t)f_tell(&sampFiles[sample]);
 
         if (memcmp(chdr, "fmt ", 4) == 0) {
             uint8_t* fmtbuf = sampHdrBuf;
-            if (f_read(&sampFile, fmtbuf, 16, &br) != FR_OK || br < 16) {
+            if (f_read(&sampFiles[sample], fmtbuf, 16, &br) != FR_OK || br < 16) {
                 break;
             }
             format = le16(fmtbuf + 0);
@@ -325,15 +369,15 @@ static bool sampLoadWavInner(const char* path) {
         if (haveFmt && haveData) {
             break;
         }
-        if (f_lseek(&sampFile, chunkStart + csize + (csize & 1)) != FR_OK) {
+        if (f_lseek(&sampFiles[sample], chunkStart + csize + (csize & 1)) != FR_OK) {
             break;
         }
     }
 
     if (!haveFmt || !haveData || format != 1 /* PCM */ || channels == 0 || (bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
         rate == 0) {
-        f_close(&sampFile);
-        sampLoadError = 2;
+        f_close(&sampFiles[sample]);
+        sampLoadErrors[sample] = 2;
         return false;
     }
     if (channels > 2) {
@@ -343,8 +387,8 @@ static bool sampLoadWavInner(const char* path) {
     const uint32_t bytesPerFrame = channels * (bits / 8);
     uint32_t frames = dataSize / bytesPerFrame;
     if (frames == 0) {
-        f_close(&sampFile);
-        sampLoadError = 3;
+        f_close(&sampFiles[sample]);
+        sampLoadErrors[sample] = 3;
         return false;
     }
 
@@ -360,33 +404,23 @@ static bool sampLoadWavInner(const char* path) {
     // Preload the first frames (resident cache) starting at frame 0.
     s.preloadStart = 0;
     uint32_t preloadFrames = frames < PREENSAMP_PRELOAD_FRAMES ? frames : PREENSAMP_PRELOAD_FRAMES;
-    uint32_t got = readFrames(s, 0, sampPreload, preloadFrames, bytesPerFrame);
+    uint32_t got = readFrames(s, 0, s.preload, preloadFrames, bytesPerFrame);
     if (got == 0) {
-        f_close(&sampFile);
+        f_close(&sampFiles[sample]);
         s.fileOpen = false;
-        sampLoadError = 5;
+        sampLoadErrors[sample] = 5;
         return false;
     }
     s.preloadFrames = got;
     s.preloadDirty = false;
     s.streaming = frames > got;
 
-    // Each voice anchors its own double buffer when it starts playing.
-    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        s.voice[v].halfStart[0] = got;
-        s.voice[v].halfStart[1] = got + PREENSAMP_STREAM_HALF;
-        s.voice[v].halfValid[0] = 0;
-        s.voice[v].halfValid[1] = 0;
-        s.voice[v].fillHalf = -1;
-        s.voice[v].playFrame = 0;
-    }
-
     // Waveform overview is built lazily by the editor (sampOverviewTask).
     s.overviewPeak = 0;
-    sampOverviewReset(0, s.frames);
+    sampOverviewReset(sample, 0, s.frames);
 
     s.loaded = true;
-    sampLoadGenerationValue++;
+    sampLoadGenerationValues[sample]++;
     return true;
 }
 
@@ -400,34 +434,43 @@ static int halfForFrame(const PreenSampVoiceState& vs, uint32_t frame) {
     return -1;
 }
 
-int sampVoiceAcquire() {
-    PreenSampSample& s = sampData();
+int sampVoiceAcquire(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return -1;
+    }
     for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        if (!s.voice[v].active) {
-            s.voice[v].active = true;
-            s.voice[v].fillHalf = -1;
-            s.voice[v].seekPending = true;
+        if (!sampVoices[v].active) {
+            sampVoices[v].active = true;
+            sampVoices[v].fillHalf = -1;
+            sampVoices[v].seekPending = true;
+            sampVoices[v].sample = (uint8_t)sample;
             return v;
         }
     }
     return -1;
 }
 
+PreenSampVoiceState& sampVoice(int v) {
+    if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
+        v = 0;
+    }
+    return sampVoices[v];
+}
+
 void sampVoiceRelease(int v) {
     if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
         return;
     }
-    PreenSampSample& s = sampData();
-    s.voice[v].active = false;
-    s.voice[v].fillHalf = -1;
+    sampVoices[v].active = false;
+    sampVoices[v].fillHalf = -1;
 }
 
 void sampVoiceReset(int v, uint32_t startFrame) {
     if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
         return;
     }
-    PreenSampSample& s = sampData();
-    PreenSampVoiceState& vs = s.voice[v];
+    PreenSampVoiceState& vs = sampVoices[v];
+    PreenSampSample& s = sampData(vs.sample);
     vs.active = true;
     vs.playFrame = startFrame;
     // Anchor the first stream half right after the preload window when the
@@ -451,14 +494,14 @@ void sampVoiceReset(int v, uint32_t startFrame) {
 // the read finished, measured from the start of the buffer it was reading. 0 %
 // means the head had just entered the buffer (the read was instant), 100 % means
 // the head had already left it.
-static inline void raiseLoad(PreenSampSample& s, uint32_t offset, uint32_t full) {
+static inline void raiseLoad(uint32_t offset, uint32_t full) {
     if (full == 0) {
         return;
     }
     uint32_t o = offset < full ? offset : full;
     uint32_t pct = (o * 100u) / full;
-    if (pct > s.loadMaxPercent) {
-        s.loadMaxPercent = (uint8_t)pct;
+    if (pct > sampLoadMaxPercent) {
+        sampLoadMaxPercent = (uint8_t)pct;
     }
 }
 
@@ -599,18 +642,21 @@ void sampClearStreamMisses() {
 }
 
 bool sampReadFrame(int v, uint32_t frame, int16_t& out) {
-    PreenSampSample& s = sampInstance;
-    if (!s.loaded || v < 0 || v >= PREENSAMP_MAX_VOICES) {
+    if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
+        return false;
+    }
+    const PreenSampVoiceState& vs = sampVoices[v];
+    PreenSampSample& s = sampData(vs.sample);
+    if (!s.loaded) {
         return false;
     }
     if (frame >= s.preloadStart && frame < s.preloadStart + s.preloadFrames) {
-        out = sampPreload[frame - s.preloadStart];
+        out = s.preload[frame - s.preloadStart];
         return true;
     }
     if (!s.streaming) {
         return false;
     }
-    const PreenSampVoiceState& vs = s.voice[v];
     int h = halfForFrame(vs, frame);
     if (h < 0) {
         if (vs.seekPending) {
@@ -623,7 +669,7 @@ bool sampReadFrame(int v, uint32_t frame, int16_t& out) {
         // A frame the head asked for is missing with no re-anchor in progress:
         // a genuine underrun.
         sampStreamMissCount++;
-        raiseLoad(s, PREENSAMP_STREAM_HALF, PREENSAMP_STREAM_HALF);
+        raiseLoad(PREENSAMP_STREAM_HALF, PREENSAMP_STREAM_HALF);
         return false;
     }
     out = sampStream[(v * 2 + h) * PREENSAMP_STREAM_HALF + (frame - vs.halfStart[h])];
@@ -631,11 +677,11 @@ bool sampReadFrame(int v, uint32_t frame, int16_t& out) {
 }
 
 int sampLoadPeak() {
-    return (int)sampInstance.loadMaxPercent;
+    return (int)sampLoadMaxPercent;
 }
 
 void sampLoadReset() {
-    sampInstance.loadMaxPercent = 0;
+    sampLoadMaxPercent = 0;
 }
 
 
@@ -671,8 +717,9 @@ static uint32_t travelSuccessor(const PreenSampVoiceState& vs, int h) {
 // Refill one voice's inactive half from the shared file handle. `budgetBytes`
 // is the remaining per-iteration read budget; it is decremented by the bytes
 // read. Returns the number of source frames filled.
-static uint32_t streamVoice(PreenSampSample& s, int v, uint32_t& budgetBytes) {
-    PreenSampVoiceState& vs = s.voice[v];
+static uint32_t streamVoice(int v, uint32_t& budgetBytes) {
+    PreenSampVoiceState& vs = sampVoices[v];
+    PreenSampSample& s = sampData(vs.sample);
 
     // Everything the head will need is already resident: no SD access at all.
     // This is the short-loop case, and the "the buffer we come from is reused on
@@ -760,7 +807,7 @@ static uint32_t streamVoice(PreenSampSample& s, int v, uint32_t& budgetBytes) {
     // moment the read cost is known: how far the head had travelled into the
     // buffer it is playing while this one was being fetched.
     if (vs.halfValid[target] >= (uint16_t)(end - start)) {
-        raiseLoad(s, headOffsetInBuffer(s, vs), PREENSAMP_STREAM_HALF);
+        raiseLoad(headOffsetInBuffer(s, vs), PREENSAMP_STREAM_HALF);
     }
 
     // The window is whole again once the hole is filled.
@@ -775,17 +822,30 @@ static uint32_t streamVoice(PreenSampSample& s, int v, uint32_t& budgetBytes) {
 
 // Frames the head can read before it starves; used to order refills.
 static uint32_t voiceLookahead(const PreenSampVoiceState& vs) {
-    const PreenSampSample& s = sampInstance;
+    const PreenSampSample& s = sampData(vs.sample);
     NeededGap gap = measureNeeded(s, vs);
     return gap.covered;
 }
 
-void sampStreamTask() {
-    PreenSampSample& s = sampInstance;
-    if (!s.loaded || !s.streaming) {
+// Main-loop service for the whole engine: apply pending preload reloads for
+// every sample, then run one streaming pass over the shared voice pool. Called
+// once per preenfm3Loop(), not per engine, because the pool is shared.
+void sampGlobalTask() {
+    if (sampMode) {
         return;
     }
+    const uint32_t nowMs = HAL_GetTick();
+    for (int i = 0; i < PREENSAMP_MAX_SAMPLES; i++) {
+        uint32_t appliedStart = 0;
+        sampMaintenanceTask(i, nowMs, appliedStart);
+    }
+    sampStreamTask();
+}
 
+void sampStreamTask() {
+    if (sampMode) {
+        return;
+    }
     uint32_t budgetBytes = PREENSAMP_FILL_BUDGET_BYTES;
 
     // Fill the most-starved voice first so a fast (high-pitched) read head gets
@@ -795,10 +855,15 @@ void sampStreamTask() {
         int pick = -1;
         uint32_t pickLookahead = 0xFFFFFFFFu;
         for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-            if (done[v] || !s.voice[v].active) {
+            const PreenSampVoiceState& vs = sampVoices[v];
+            if (done[v] || !vs.active) {
                 continue;
             }
-            uint32_t la = voiceLookahead(s.voice[v]);
+            const PreenSampSample& s = sampData(vs.sample);
+            if (!s.loaded || !s.streaming) {
+                continue;
+            }
+            uint32_t la = voiceLookahead(vs);
             if (pick < 0 || la < pickLookahead) {
                 pick = v;
                 pickLookahead = la;
@@ -808,21 +873,27 @@ void sampStreamTask() {
             break;
         }
         done[pick] = true;
-        streamVoice(s, pick, budgetBytes);
+        streamVoice(pick, budgetBytes);
     }
 }
 
 // --- Preload window reload (debounced) -------------------------------------
 
-void sampMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs) {
-    PreenSampSample& s = sampInstance;
+void sampMarkPreloadDirty(int sample, uint32_t startFrame, uint32_t nowMs) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return;
+    }
+    PreenSampSample& s = sampData(sample);
     s.pendingStart = startFrame;
     s.preloadChangeMs = nowMs;
     s.preloadDirty = true;
 }
 
-bool sampMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart) {
-    PreenSampSample& s = sampInstance;
+bool sampMaintenanceTask(int sample, uint32_t nowMs, uint32_t& appliedStart) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return false;
+    }
+    PreenSampSample& s = sampData(sample);
     if (!s.preloadDirty || !s.loaded) {
         return false;
     }
@@ -839,15 +910,15 @@ bool sampMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart) {
         n = PREENSAMP_PRELOAD_FRAMES;
     }
     uint32_t bytesPerFrame = s.channels * (s.bitsPerSample / 8);
-    uint32_t got = readFrames(s, sf, sampPreload, n, bytesPerFrame);
+    uint32_t got = readFrames(s, sf, s.preload, n, bytesPerFrame);
     s.preloadStart = sf;
     s.preloadFrames = got;
     s.streaming = s.frames > (sf + got);
     s.preloadDirty = false;
-    // Active voices must re-anchor onto the new window.
+    // Active voices of this sample must re-anchor onto the new window.
     for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
-        if (s.voice[v].active) {
-            s.voice[v].seekPending = true;
+        if (sampVoices[v].active && sampVoices[v].sample == (uint8_t)sample) {
+            sampVoices[v].seekPending = true;
         }
     }
     appliedStart = sf;
@@ -864,7 +935,7 @@ __attribute__((section(".ram_d2c"))) static FILINFO sampFileInfo;
 
 static char sampNames[PREENSAMP_MAX_FILES][13];
 static int sampCountValue = -1; // -1 = not scanned yet
-static int sampCurrentSampleValue = -1;
+static int sampCurrentSampleValues[PREENSAMP_MAX_SAMPLES] = {-1, -1, -1, -1, -1, -1};
 
 static bool hasWavExtension(const char* name) {
     int len = 0;
@@ -930,12 +1001,15 @@ int sampScanSamples() {
     // strcmp matches the bank listing's ordering.
     selectionSort(sampNames, sampCountValue, [](const char* a, const char* b) { return strcmp(a, b) < 0; });
 
-    // Keep the browser selection on the loaded file after the re-sort.
-    if (sampPath[0] != 0) {
-        const char* base = pathBaseName(sampPath);
+    // Keep each browser selection on its loaded file after the re-sort.
+    for (int k = 0; k < PREENSAMP_MAX_SAMPLES; k++) {
+        if (sampPaths[k][0] == 0) {
+            continue;
+        }
+        const char* base = pathBaseName(sampPaths[k]);
         for (int i = 0; i < sampCountValue; i++) {
             if (strcmp(sampNames[i], base) == 0) {
-                sampCurrentSampleValue = i;
+                sampCurrentSampleValues[k] = i;
                 break;
             }
         }
@@ -961,11 +1035,17 @@ const char* sampSampleName(int index) {
     return sampNames[index];
 }
 
-int sampCurrentSample() {
-    return sampCurrentSampleValue;
+int sampCurrentSample(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return -1;
+    }
+    return sampCurrentSampleValues[sample];
 }
 
-bool sampLoadSample(int index) {
+bool sampLoadSample(int sample, int index) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return false;
+    }
     int count = sampCount();
     if (count == 0) {
         sampScanSamples();
@@ -989,8 +1069,8 @@ bool sampLoadSample(int index) {
     }
     path[n] = 0;
 
-    if (sampLoadWav(path)) {
-        sampCurrentSampleValue = index;
+    if (sampLoadWav(sample, path)) {
+        sampCurrentSampleValues[sample] = index;
         return true;
     }
     return false;
@@ -1017,19 +1097,19 @@ static bool sameNameNoCase(const char* a, const char* b) {
     return *a == 0 && *b == 0;
 }
 
-bool sampLoadedPathIs(const char* relPath) {
-    if (relPath == nullptr || sampPath[0] == 0) {
+bool sampLoadedPathIs(int sample, const char* relPath) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES || relPath == nullptr || sampPaths[sample][0] == 0) {
         return false;
     }
     // Compare base names only (ignore directory and volume prefix).
-    return sameNameNoCase(pathBaseName(sampPath), pathBaseName(relPath));
+    return sameNameNoCase(pathBaseName(sampPaths[sample]), pathBaseName(relPath));
 }
 
-const char* sampLoadedSampleName() {
-    if (sampPath[0] == 0) {
+const char* sampLoadedSampleName(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES || sampPaths[sample][0] == 0) {
         return "";
     }
-    return pathBaseName(sampPath);
+    return pathBaseName(sampPaths[sample]);
 }
 
 int sampFindSampleByName(const char* name) {
@@ -1048,22 +1128,28 @@ int sampFindSampleByName(const char* name) {
     return -1;
 }
 
-bool sampReloadCurrent() {
-    if (sampPath[0] == 0) {
+bool sampReloadCurrent(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES || sampPaths[sample][0] == 0) {
         return false;
     }
-    return sampLoadWav(sampPath);
+    return sampLoadWav(sample, sampPaths[sample]);
 }
 
-void sampClearCurrent() {
-    sampClearSample();
-    sampPath[0] = 0;
-    sampCurrentSampleValue = -1;
-    sampLoadGenerationValue++;
+void sampClearCurrent(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return;
+    }
+    sampClearSample(sample);
+    sampPaths[sample][0] = 0;
+    sampCurrentSampleValues[sample] = -1;
+    sampLoadGenerationValues[sample]++;
 }
 
-uint16_t sampLoadGeneration() {
-    return sampLoadGenerationValue;
+uint16_t sampLoadGeneration(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return 0;
+    }
+    return sampLoadGenerationValues[sample];
 }
 
 // --- Waveform overview (lazy, a few columns per call) ----------------------
@@ -1071,11 +1157,15 @@ uint16_t sampLoadGeneration() {
 // Frames sampled per column (window) when streaming from SD.
 #define PREENSAMP_OVERVIEW_WINDOW 128
 
-void sampOverviewReset(uint32_t startFrame, uint32_t frames) {
-    PreenSampSample& s = sampInstance;
-    if (sampOverviewFileOpen) {
+void sampOverviewReset(int sample, uint32_t startFrame, uint32_t frames) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return;
+    }
+    PreenSampSample& s = sampData(sample);
+    if (sampOverviewFileOpen && sampOverviewSample == sample) {
         f_close(&sampOverviewFile);
         sampOverviewFileOpen = false;
+        sampOverviewSample = -1;
     }
     s.overviewStart = startFrame;
     s.overviewFrames = frames;
@@ -1086,26 +1176,32 @@ void sampOverviewReset(uint32_t startFrame, uint32_t frames) {
     // the raw 1/128 scale, which made the trace flat for the whole rebuild.
 }
 
-bool sampOverviewValid() {
-    return sampInstance.overviewValid;
+bool sampOverviewValid(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return false;
+    }
+    return sampData(sample).overviewValid;
 }
 
-int16_t sampOverviewMin(int col) {
-    if (col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
+int16_t sampOverviewMin(int sample, int col) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES || col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
         return 0;
     }
-    return sampInstance.overviewMin[col];
+    return sampData(sample).overviewMin[col];
 }
 
-int16_t sampOverviewMax(int col) {
-    if (col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
+int16_t sampOverviewMax(int sample, int col) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES || col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
         return 0;
     }
-    return sampInstance.overviewMax[col];
+    return sampData(sample).overviewMax[col];
 }
 
-int16_t sampOverviewPeak() {
-    return sampInstance.overviewPeak;
+int16_t sampOverviewPeak(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return 0;
+    }
+    return sampData(sample).overviewPeak;
 }
 
 // Build one column: scan `count` frames from absolute frame `start`, track the
@@ -1125,7 +1221,7 @@ static void buildOverviewColumn(PreenSampSample& s, int col, uint32_t start, uin
         // Fully inside the resident preload window: no SD access.
         uint32_t base = start - s.preloadStart;
         for (uint32_t i = 0; i < count; i++) {
-            int16_t v = sampPreload[base + i];
+            int16_t v = s.preload[base + i];
             if (v < mn) {
                 mn = v;
             }
@@ -1186,8 +1282,11 @@ static void buildOverviewColumn(PreenSampSample& s, int col, uint32_t start, uin
     s.overviewMax[col] = mx;
 }
 
-bool sampOverviewTask() {
-    PreenSampSample& s = sampInstance;
+bool sampOverviewTask(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return true;
+    }
+    PreenSampSample& s = sampData(sample);
     if (s.overviewValid) {
         return true;
     }
@@ -1197,10 +1296,18 @@ bool sampOverviewTask() {
     }
 
     // Open the overview's own file handle on first use (only when the sample is
-    // streamed; a fully-preloaded sample is read from RAM).
-    if (s.streaming && !sampOverviewFileOpen && sampPath[0] != 0) {
-        if (f_open(&sampOverviewFile, sampPath, FA_READ) == FR_OK) {
+    // streamed; a fully-preloaded sample is read from RAM). The handle is shared
+    // between samples, so it is reopened whenever the displayed one changes.
+    if (s.streaming && sampPaths[sample][0] != 0 &&
+        (!sampOverviewFileOpen || sampOverviewSample != sample)) {
+        if (sampOverviewFileOpen) {
+            f_close(&sampOverviewFile);
+            sampOverviewFileOpen = false;
+            sampOverviewSample = -1;
+        }
+        if (f_open(&sampOverviewFile, sampPaths[sample], FA_READ) == FR_OK) {
             sampOverviewFileOpen = true;
+            sampOverviewSample = sample;
         }
     }
 
@@ -1271,9 +1378,10 @@ bool sampOverviewTask() {
         }
         s.overviewPeak = (int16_t)(peak > 32767 ? 32767 : peak);
         // Done: release the overview file handle (streaming keeps its own).
-        if (sampOverviewFileOpen) {
+        if (sampOverviewFileOpen && sampOverviewSample == sample) {
             f_close(&sampOverviewFile);
             sampOverviewFileOpen = false;
+            sampOverviewSample = -1;
         }
     }
     return s.overviewValid;

@@ -12,13 +12,14 @@
 
 #include <stdint.h>
 
+#include "Common.h" // NUMBER_OF_TIMBRES
+
 // Phase 3 streaming layout:
 //  - a resident preload window holds PRELOAD_FRAMES frames starting at the
 //    sample's start pointer (instant note-on, never overwritten by refills),
 //    shared by all voices. It is reloaded when the start pointer settles;
 //  - each voice has its own double buffer of two HALF-sized halves, refilled by
 //    the main loop while the audio ISR reads the other half.
-#define PREENSAMP_MAX_VOICES     4
 #define PREENSAMP_PRELOAD_FRAMES 2048 // 4 KiB (shared)
 #define PREENSAMP_STREAM_HALF    2048 // 4 KiB per half, per voice (8 KiB/voice)
 
@@ -57,9 +58,13 @@ struct PreenSampVoiceState {
     volatile uint32_t loopStart;
     volatile uint32_t loopEnd;
     volatile bool loopActive; // forward loop is on
+    // Which sample this slot plays. The pool is shared by every PreenSamp
+    // timbre, so a slot must know whose preload window and data it reads.
+    uint8_t sample;
 };
 
 struct PreenSampSample {
+    uint8_t index;         // 0..PREENSAMP_MAX_SAMPLES-1 (which timbre)
     int16_t* preload;      // resident window (in .ram_d1)
     uint32_t preloadStart; // absolute frame of preload[0]
     uint32_t preloadFrames;
@@ -82,16 +87,6 @@ struct PreenSampSample {
     uint32_t fileFramePos; // absolute frame of the file cursor
     bool fileOpen;
 
-    // Per-voice streaming state.
-    PreenSampVoiceState voice[PREENSAMP_MAX_VOICES];
-
-    // Peak SD read cost since the last reset, as a percentage of one stream
-    // half: the head offset (in frames) when the last half completed, so 25 %
-    // means a refill took a quarter of a buffer of playback time. 0 = no half
-    // completed in the window; 100 = the head had left the half, or read a
-    // frame that was not buffered.
-    volatile uint8_t loadMaxPercent;
-
     // --- Waveform overview (built lazily, in columns) ---
     // Full 16-bit resolution: 8-bit was fine at 1.0x (the file peak uses the
     // whole range) but a zoomed-in window is normalised by its own, much
@@ -105,8 +100,12 @@ struct PreenSampSample {
     bool overviewValid;      // fully built for the current sample
 };
 
-// Shared, single instance (one streaming voice).
-PreenSampSample& sampData();
+// One instance per timbre. The stream voice pool itself is shared: it lives
+// outside this struct, so a timbre's sample state costs only its preload window
+// and bookkeeping.
+#define PREENSAMP_MAX_SAMPLES NUMBER_OF_TIMBRES
+
+PreenSampSample& sampData(int sample);
 
 // --- Sampler mode ---
 // While sampler mode is active the engine is silent (note-on ignored,
@@ -123,15 +122,19 @@ int16_t* sampStaging();
 
 // Parse a RIFF/WAVE file and load/prime it. MUST be called from the main loop
 // (uses FatFs). Returns false on error.
-bool sampLoadWav(const char* path);
+bool sampLoadWav(int sample, const char* path);
 
 // Release the current sample: the engine is silent until a new one is loaded.
-void sampClearSample();
+void sampClearSample(int sample);
 
 // --- Per-voice streaming context ---
 // Claim a free voice context. Returns its index (0..PREENSAMP_MAX_VOICES-1) or
 // -1 if all are busy. Main loop only.
-int sampVoiceAcquire();
+int sampVoiceAcquire(int sample);
+
+// Shared voice pool slot, for the engine to publish the loop region and the
+// one-shot tail from the audio ISR.
+PreenSampVoiceState& sampVoice(int v);
 
 // Release a voice context (its double buffer becomes reusable).
 void sampVoiceRelease(int v);
@@ -141,16 +144,20 @@ void sampVoiceReset(int v, uint32_t startFrame);
 
 // Request a preload-window reload starting at absolute `startFrame` (debounced;
 // no SD access here). Main loop / param-change context only.
-void sampMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs);
+void sampMarkPreloadDirty(int sample, uint32_t startFrame, uint32_t nowMs);
 
 // Main-loop maintenance: once the debounce elapses, reload the preload window
 // from `pendingStart`. Returns true when a reload just completed and provides
 // the newly applied absolute start frame in `appliedStart` (else false).
-bool sampMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart);
+bool sampMaintenanceTask(int sample, uint32_t nowMs, uint32_t& appliedStart);
 
 // Main-loop streaming step: refill the inactive half of every active voice.
 // Never blocks on audio.
 void sampStreamTask();
+
+// Whole-engine main-loop service: preload maintenance for every sample plus one
+// streaming pass over the shared pool. Call once per preenfm3Loop().
+void sampGlobalTask();
 
 // Absolute frame index -> mono int16 for voice `v` (from preload or its stream
 // buffer). Returns false if the frame is not currently buffered (underrun).
@@ -163,7 +170,7 @@ int sampLoadPeak();
 void sampLoadReset();
 
 // Last load result for diagnostics: 0 = OK, >0 = failure stage, <0 = -FRESULT.
-int sampLastLoadError();
+int sampLastLoadError(int sample);
 
 // Frames the audio ISR asked for that the stream window did not hold: audible
 // holes in sample playback.
@@ -189,14 +196,14 @@ int sampCount();
 const char* sampSampleName(int index);
 
 // Index of the currently loaded file (-1 if none).
-int sampCurrentSample();
+int sampCurrentSample(int sample);
 
 // Load file `index` from the scanned list. Main loop only.
-bool sampLoadSample(int index);
+bool sampLoadSample(int sample, int index);
 
 // True if the loaded sample's path matches `relPath` (relative to the volume
 // root, e.g. "samples/kick.wav"). Main loop only.
-bool sampLoadedPathIs(const char* relPath);
+bool sampLoadedPathIs(int sample, const char* relPath);
 
 // Index of the scanned sample whose base name matches `name`, compared
 // case-insensitively, or -1. Main loop only (may scan 0:/samples).
@@ -204,35 +211,35 @@ int sampFindSampleByName(const char* name);
 
 // Base name of the currently loaded sample (e.g. "KICK.WAV"), or "" when none.
 // Used to store the sample reference inside a preset.
-const char* sampLoadedSampleName();
+const char* sampLoadedSampleName(int sample);
 
 // Reload the currently loaded sample from disk (re-reads header + buffers).
 // Main loop only.
-bool sampReloadCurrent();
+bool sampReloadCurrent(int sample);
 
 // Unload the current sample (engine goes silent, browser shows "-----").
-void sampClearCurrent();
+void sampClearCurrent(int sample);
 
 // Bumped on every successful load and on clear, so the UI can refresh.
-uint16_t sampLoadGeneration();
+uint16_t sampLoadGeneration(int sample);
 
 // --- Waveform overview (lazy) ---
 // Reset the overview to "not built" (done at load).
 // Rebuild the overview over [startFrame, startFrame+frames): the editor passes
 // the visible window, so the plot keeps one column per pixel at any zoom.
-void sampOverviewReset(uint32_t startFrame, uint32_t frames);
+void sampOverviewReset(int sample, uint32_t startFrame, uint32_t frames);
 
 // Build a few columns of the overview (call from the main loop). Returns true
 // once the overview is complete. Cheap per call; no full-file pass.
-bool sampOverviewTask();
+bool sampOverviewTask(int sample);
 
 // True once the whole overview is available.
-bool sampOverviewValid();
+bool sampOverviewValid(int sample);
 
 // Column value (-128..127) for min/max; only valid after sampOverviewValid().
-int16_t sampOverviewMin(int col);
-int16_t sampOverviewMax(int col);
+int16_t sampOverviewMin(int sample, int col);
+int16_t sampOverviewMax(int sample, int col);
 // Peak magnitude over all columns (1..128); use to normalize the display.
-int16_t sampOverviewPeak();
+int16_t sampOverviewPeak(int sample);
 
 #endif

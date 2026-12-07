@@ -66,15 +66,21 @@ public:
     uint8_t* getPatchMemory() override;
     void patchMemoryChanged() override;
 
-    uint8_t getMaxVoices() const override {
-        return PREENSAMP_MAX_VOICES;
+    // The four stream voices are a pool shared by every PreenSamp timbre, so a
+    // timbre's maximum is whatever the others left. Derived on the fly, never
+    // stored: lowering another timbre frees voices here immediately.
+    uint8_t getMaxVoices() const override;
+
+    // A newly selected timbre takes one voice, or none when the pool is taken.
+    uint8_t initialVoiceCount() const override {
+        return getMaxVoices() > 0 ? 1 : 0;
     }
     // A sample is already a finished sound at its own level: no polyphony
     // headroom is applied, so `level` 100 plays a full-scale sample at full
     // scale. Four simultaneous voices can therefore reach 4x; the Mix volume
     // is the control for that, as on any sampler.
     float voiceSumGain() const override {
-        return 1.0f;
+        return 0.35f;
     }
     bool supportsStepSequencer() const override {
         return false;

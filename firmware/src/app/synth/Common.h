@@ -43,6 +43,11 @@
 
 #define MAX_NUMBER_OF_VOICES 20
 
+// Sample voices are a pool shared by every PreenSamp timbre (see
+// doc/sampler_multi_timbre.md). Defined here so the mixer can clamp without
+// pulling in the engine.
+#define PREENSAMP_MAX_VOICES 4
+
 #define NUMBER_OF_TIMBRES   6
 #define NUMBER_OF_OPERATORS 6
 

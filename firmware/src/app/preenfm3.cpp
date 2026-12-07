@@ -36,6 +36,7 @@
 #include "usb_glue.h"
 
 #include "PreenSampRecorder.h"
+#include "PreenSampSample.h"
 #include "sd_profiler.h"
 
 extern UART_HandleTypeDef huart1;
@@ -200,6 +201,11 @@ void preenfm3Loop() {
 
     // USB sampler: open/write/close the WAV in the main loop (FatFs).
     sampRecorderTask();
+
+    // PreenSamp: preload maintenance for every sample plus one streaming pass
+    // over the shared voice pool. Global on purpose: the pool belongs to the
+    // engine, not to a timbre.
+    sampGlobalTask();
 
     // Always process actions if any from the encoders and button
     encoders.processActions();

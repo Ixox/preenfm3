@@ -41,7 +41,9 @@ static uint8_t recHeader[REC_HEADER_BYTES] RAM_D2C_SECTION __attribute__((aligne
 static volatile PreenSampRecorderState recState = PREENSAMP_REC_IDLE;
 static volatile bool recStartRequested = false;
 static volatile bool recStopRequested = false;
+static bool recCancelRequested = false;
 static bool recFileOpen = false;
+static bool recTakeKept = false;
 
 static char recFileName[13] = "";
 static uint32_t recFrames = 0;   // frames written to the file
@@ -99,43 +101,68 @@ static void cleanForDma(const void* addr, uint32_t bytes) {
     SCB_CleanDCache_by_Addr((uint32_t*)a, (int32_t)size);
 }
 
+// "REC00001.WAV": 8.3 safe, 8-character base name.
+static void buildRecName(char* name, int n) {
+    name[0] = 'R';
+    name[1] = 'E';
+    name[2] = 'C';
+    name[3] = (char)('0' + (n / 10000) % 10);
+    name[4] = (char)('0' + (n / 1000) % 10);
+    name[5] = (char)('0' + (n / 100) % 10);
+    name[6] = (char)('0' + (n / 10) % 10);
+    name[7] = (char)('0' + n % 10);
+    name[8] = '.';
+    name[9] = 'W';
+    name[10] = 'A';
+    name[11] = 'V';
+    name[12] = 0;
+}
+
+static void buildRecPath(char* path, const char* name) {
+    int k = 0;
+    const char* dir = PREENSAMP_SAMPLE_DIR;
+    while (dir[k] != 0) {
+        path[k] = dir[k];
+        k++;
+    }
+    path[k++] = '/';
+    for (int i = 0; i < 13 && name[i] != 0; i++) {
+        path[k++] = name[i];
+    }
+    path[k] = 0;
+}
+
+// First name not on the card, for display on the Record page. Only called when
+// the area is repainted (page entry, take finished), so a few f_stat() calls are
+// fine; recomputing keeps it right after a rename without extra invalidation.
+const char* sampRecorderNextName() {
+    static char nextName[13];
+    char path[32];
+    nextName[0] = 0;
+    for (int n = 1; n <= REC_MAX_ATTEMPTS; n++) {
+        buildRecName(nextName, n);
+        buildRecPath(path, nextName);
+        if (f_stat(path, nullptr) == FR_NO_FILE) {
+            break;
+        }
+        nextName[0] = 0;
+    }
+    return nextName;
+}
+
 static bool openNewFile() {
     for (int n = 1; n <= REC_MAX_ATTEMPTS; n++) {
-        // "REC00001.WAV" (8.3 safe, 8-character base name).
         char name[13];
-        name[0] = 'R';
-        name[1] = 'E';
-        name[2] = 'C';
-        name[3] = (char)('0' + (n / 10000) % 10);
-        name[4] = (char)('0' + (n / 1000) % 10);
-        name[5] = (char)('0' + (n / 100) % 10);
-        name[6] = (char)('0' + (n / 10) % 10);
-        name[7] = (char)('0' + n % 10);
-        name[8] = '.';
-        name[9] = 'W';
-        name[10] = 'A';
-        name[11] = 'V';
-        name[12] = 0;
+        buildRecName(name, n);
 
         char path[32];
-        int k = 0;
-        const char* dir = PREENSAMP_SAMPLE_DIR;
-        while (dir[k] != 0) {
-            path[k] = dir[k];
-            k++;
-        }
-        path[k++] = '/';
-        for (int i = 0; i < 13; i++) {
-            path[k++] = name[i];
-        }
+        buildRecPath(path, name);
 
         SdProfStamp profStart = sdProfStart();
         const FRESULT fr = f_open(&recFile, path, FA_CREATE_NEW | FA_WRITE);
         sdProfEnd(SD_PROF_OPEN, profStart);
         if (fr == FR_OK) {
-            for (int i = 0; i < 13; i++) {
-                recFileName[i] = name[i];
-            }
+            memcpy(recFileName, name, sizeof(recFileName));
             return true;
         }
         // Only "already exists" is worth retrying with the next number.
@@ -225,13 +252,20 @@ static void removeCurrentFile() {
     recFileName[0] = 0;
 }
 
+static int recSample = 0; // sample slot the recording is loaded back into
+
 static void autoLoadRecording() {
     sampInvalidateSamples();
     sampScanSamples();
     const int index = sampFindSampleByName(recFileName);
     if (index >= 0) {
-        sampLoadSample(index);
+        sampLoadSample(recSample, index);
     }
+}
+
+// Common exit: the tap is only attached while a take is open.
+static void detachTap() {
+    usbInputDetach(USB_INPUT_CONSUMER_RECORDER);
 }
 
 static void finishRecording() {
@@ -239,9 +273,19 @@ static void finishRecording() {
     const bool ok = (recState != PREENSAMP_REC_ERROR) && recFrames > 0;
     const bool empty = (recFrames == 0);
     closeFile();
-    if (ok) {
+    detachTap();
+    recTakeKept = false;
+    // The count describes one take: clear it so the page reads 0 afterwards.
+    recDropped = 0;
+    if (recCancelRequested) {
+        // Abandoned take: delete the file, load nothing.
+        recCancelRequested = false;
+        removeCurrentFile();
+        recState = PREENSAMP_REC_IDLE;
+    } else if (ok) {
         recState = PREENSAMP_REC_IDLE;
         autoLoadRecording();
+        recTakeKept = true;
     } else if (empty) {
         // Nothing was captured: do not leave an empty file behind.
         removeCurrentFile();
@@ -304,7 +348,7 @@ static void pullFrames() {
     }
 }
 
-bool sampRecorderStart() {
+bool sampRecorderStart(int sample) {
     // A previous failure must not block a new attempt.
     if (recState == PREENSAMP_REC_ERROR) {
         recState = PREENSAMP_REC_IDLE;
@@ -312,12 +356,14 @@ bool sampRecorderStart() {
     if (recState != PREENSAMP_REC_IDLE) {
         return false;
     }
+    recSample = (sample >= 0 && sample < PREENSAMP_MAX_SAMPLES) ? sample : 0;
     recStartRequested = true;
     recStopRequested = false;
     return true;
 }
 
-void sampRecorderStop() {
+void sampRecorderCancel() {
+    recCancelRequested = true;
     recStopRequested = true;
 }
 
@@ -331,6 +377,9 @@ void sampRecorderShutdown() {
     if (recFileOpen) {
         finishRecording();
     } else {
+        // No file open yet: nothing to delete, just drop the request.
+        recCancelRequested = false;
+        detachTap();
         recState = PREENSAMP_REC_IDLE;
     }
     recStopRequested = false;
@@ -352,8 +401,8 @@ uint32_t sampRecorderDropped() {
     return recDropped;
 }
 
-const char* sampRecorderFileName() {
-    return recFileName;
+bool sampRecorderTakeKept() {
+    return recTakeKept;
 }
 
 void sampRecorderTask() {
@@ -364,6 +413,8 @@ void sampRecorderTask() {
     // Start: open the file and wait for the host to stream.
     if (recStartRequested) {
         recStartRequested = false;
+        recCancelRequested = false;
+        recTakeKept = false;
         recIn = sampStaging();
         if (recIn == nullptr) {
             recState = PREENSAMP_REC_ERROR;
@@ -373,7 +424,11 @@ void sampRecorderTask() {
 
         recFrames = 0;
         recDropped = 0;
-        recLastDropCount = usbInputDropped(USB_INPUT_CONSUMER_RECORDER);
+        // Attach now: usbInputPushFrames() does nothing without a consumer, and
+        // usbInputStreaming() watches the write position, so without this the
+        // WAITING state could never see the host start. The backlog this
+        // accumulates is discarded by the re-attach below.
+        usbInputAttach(USB_INPUT_CONSUMER_RECORDER);
         recInCount = 0;
         recInPos = 0;
         recOutCount = 0;
@@ -383,6 +438,7 @@ void sampRecorderTask() {
 
         if (!openNewFile() || !writeHeader()) {
             closeFile();
+            detachTap();
             recState = PREENSAMP_REC_ERROR;
             return;
         }
@@ -395,21 +451,35 @@ void sampRecorderTask() {
     if (recState == PREENSAMP_REC_ERROR) {
         if (recStopRequested) {
             recStopRequested = false;
+            recCancelRequested = false;
+            detachTap();
             recState = PREENSAMP_REC_IDLE;
         }
         return;
     }
 
     if (recState == PREENSAMP_REC_WAITING) {
-        if (!usbInputStreaming()) {
-            if ((uint32_t)(HAL_GetTick() - recWaitStartMs) > 10000u) {
-                // Nothing arrived: drop the empty file.
-                closeFile();
-                removeCurrentFile();
-                recState = PREENSAMP_REC_IDLE;
-            }
+        // A stop request while still waiting (Cancel) must not leave an empty
+        // file behind.
+        const bool timedOut = (uint32_t)(HAL_GetTick() - recWaitStartMs) > 10000u;
+        if (recStopRequested || (timedOut && !usbInputStreaming())) {
+            recStopRequested = false;
+            recCancelRequested = false;
+            closeFile();
+            removeCurrentFile();
+            detachTap();
+            recState = PREENSAMP_REC_IDLE;
             return;
         }
+        if (!usbInputStreaming()) {
+            return;
+        }
+        // Capture really starts here: re-attach to drop whatever the host
+        // streamed while we were waiting, so the wait is not counted as dropped
+        // audio and the WAV starts on the current frame.
+        usbInputAttach(USB_INPUT_CONSUMER_RECORDER);
+        recLastDropCount = usbInputDropped(USB_INPUT_CONSUMER_RECORDER);
+        recDropped = 0;
         recState = PREENSAMP_REC_RECORDING;
     }
 

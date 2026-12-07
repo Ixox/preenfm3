@@ -12,6 +12,7 @@
 
 #include "EditorEngine.h"
 #include "NameEditor.h"
+#include "PreenSampRecorder.h"
 
 class Timbre;
 
@@ -58,14 +59,35 @@ private:
     void enterNamePage();
     void enterRecordPage();
     void leaveSamplerPages();
+    void reconcilePageState();
+    void goBackToRecordPage();
+    void goToPlayPage();
+    void leaveNamePage();
+    void cancelNamedTake(int mainPage);
     void commitRename();
     void drawRecordStatus();
+    void drawNextTakeName();
+    void clearNameField();
+    void displaySDLoad();
+    bool onRecordMainPage() const;
     void drawEmptyValue();
+    void drawVoicesBlocked();
 
     NameEditor nameEditor_;
     char nameBuffer_[9] = {0};
     bool recordPageActive_ = false;
     bool namePageActive_ = false;
+    // Last key drawn on the status lines (SD Load %, or record state + seconds
+    // + drops). -1 forces a repaint, which preparePage() uses after the page is
+    // cleared.
+    int lastStatusValue_ = -1;
+    uint8_t recordBlinkCounter_ = 0; // advances on every drawRecordStatus() call
+    int lastBlinkColor_ = COLOR_NONE; // last colour filled in the recording area
+    int nameFieldState_ = -1;         // name field content: -1 unknown, 0 blank, 1 next name
+    PreenSampRecorderState lastRecState_ = PREENSAMP_REC_IDLE;
+    // Page key (menu << 4 | editPage) last prepared; 0xFF = nothing yet, so the
+    // first draw counts as a page entry.
+    uint8_t lastPreparedPage_ = 0xFF;
 
     bool waveformDirty_ = true; // needs (re)draw / overview refresh
     uint16_t lastLoadGen_ = 0;  // last sampLoadGeneration() seen
@@ -89,6 +111,7 @@ private:
     uint16_t zoomX10_ = 10;     // 1.0x .. 100.0x, step 0.1 / 0.5 / 2.0 by range
     uint32_t viewStart_ = 0;    // first frame of the visible window
     uint8_t viewAnchor_ = 0;    // 0 = start marker, 1 = end marker
+    bool lastBlocked_ = false;  // last "no voice left" state drawn
     bool overviewPending_ = false;
     uint32_t overviewDueMs_ = 0;
 };

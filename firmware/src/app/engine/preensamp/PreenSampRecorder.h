@@ -36,12 +36,14 @@ enum PreenSampRecorderState : uint8_t {
 // 32 MiB of PCM data (~8 min 44 s at 64 KB/s).
 #define PREENSAMP_REC_MAX_DATA_BYTES (32u * 1024u * 1024u)
 
-// Request a recording. Only flags it: the file is opened by the next
-// sampRecorderTask(). Returns false if a recording is already running.
-bool sampRecorderStart();
-// Request a stop. The file is closed by the next sampRecorderTask().
-void sampRecorderStop();
-// Stop and close immediately (used when leaving the page). Main loop only.
+// Request a recording into `sample` (the timbre's sample slot). Only flags it:
+// the file is opened by the next sampRecorderTask(). Returns false if a
+// recording is already running.
+bool sampRecorderStart(int sample);
+// Abandon the take: stop and delete the file that was created for it, without
+// loading it. Main loop only.
+void sampRecorderCancel();
+// Stop and close immediately, keeping the take. Main loop only.
 void sampRecorderShutdown();
 
 bool sampRecorderActive();
@@ -50,8 +52,12 @@ PreenSampRecorderState sampRecorderState();
 uint32_t sampRecorderFrames();
 // Frames lost by the USB ring since the start.
 uint32_t sampRecorderDropped();
-// Base name of the file being written ("REC00001.WAV"), or "".
-const char* sampRecorderFileName();
+// True when the last take was finished normally (kept and auto-loaded). False
+// after a cancel, an empty take or an error.
+bool sampRecorderTakeKept();
+// First available take name ("REC00001.WAV") shown on the Record page. Cached;
+// recomputed after a file is created or removed.
+const char* sampRecorderNextName();
 
 // Main-loop service: open/write/close. Call once per preenfm3Loop().
 void sampRecorderTask();

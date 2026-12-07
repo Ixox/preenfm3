@@ -109,6 +109,10 @@ public:
         return engineImpl_ != nullptr ? engineImpl_->getMaxVoices() : MAX_NUMBER_OF_VOICES;
     }
 
+    uint8_t getEngineInitialVoices() const {
+        return engineImpl_ != nullptr ? engineImpl_->initialVoiceCount() : MAX_NUMBER_OF_VOICES;
+    }
+
     int8_t getTimbreNumber() const {
         return timbreNumber_;
     }

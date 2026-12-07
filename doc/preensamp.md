@@ -402,8 +402,9 @@ refill moving the window under the head: it costs a sample or two, is masked by
 the envelope, and does not raise the alarm.
 
 `EditorPreenSamp::slowTick()` shows the **peak** of the last window as a single
-percentage at (60, 240) in small chars (`SD Load: 12%`), then resets it. Colour:
-green < 50, yellow < 90, red ≥ 90.
+percentage at `getStatusMessagePosY()` in small chars (`SD Load: 12%`), then
+resets it. It is only repainted when the value changes. Colour: green < 50,
+yellow < 90, red ≥ 90.
 
 A healthy loop stays in the low single digits; a rising or red value means the
 2048-frame halves (and 8 KiB/iteration fill budget) are too small for the
@@ -420,7 +421,15 @@ Two main-menu pages (bottom buttons): **Play** and **Record**, plus the shared
 | Encoder | Control |
 |---|---|
 | E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). Shows the full 8.3 base name. |
-| E4 | Root note |
+| E3 | Root note |
+| E4 | **Voices** — polyphony of this timbre in the shared four-voice pool |
+
+`Voices` is not a `PreenSampParams` field: it writes the mixer's
+`numberOfVoices` through `propagateNewMixerValueFromExternal()`, so the mixer
+clamps it to `getEngineMaxVoices()` and re-clamps the other PreenSamp timbres
+exactly as if the value had been edited on the Mixer page. The "from external"
+variant is used so the Mixer screen is only repainted when it is the screen
+showing.
 
 **Play → Env**
 
@@ -438,6 +447,7 @@ Two main-menu pages (bottom buttons): **Play** and **Record**, plus the shared
 | E2 | **End** (sample index) |
 | E3 | Loop: `Off` (one-shot) / `On` (forward loop) |
 | E4 | **Zoom** of the waveform view, 1.0x … 100.0x |
+| E6 | **Xfade**: `No` / `Yes` (default) — equal-power crossfade at the loop point |
 
 Switches 4/5/6 on the Edit page are **action buttons**, not page selectors: they
 are drawn as black buttons with a green border and grey text and never change the
@@ -462,9 +472,81 @@ The zoom step depends on the current value: **0.1** below 2.0x, **0.5** from
 uses the band just below the current value, so 2.0x goes back to 1.9x and 10.0x
 back to 9.5x instead of jumping over the boundary.
 
+**Loop crossfade (`Xfade`).** With `Yes`, the last 256 source frames before
+`end` are mixed with the 256 frames that follow `start`, and the head wraps to
+`start + 256` instead of `start`:
+
+```
+w = (phase - (end - 256)) / 256         0 .. 1
+s = s_end * sqrt(1 - w) + s_start * sqrt(w)
+phase -= loopLen - 256                  on wrap -> start + 256
+```
+
+Equal power (`sqrt` law) because the two sides are usually uncorrelated; a
+linear fade would dip ~3 dB in the middle. The fade length is capped at half the
+loop, so a short loop cannot overlap itself.
+
+No extra memory and no streaming change are needed: `buildNeededRanges()`
+already buffers the frames after `loopStart` whenever the head is within a
+stream window of `loopEnd`, so the partner side is always resident. If a partner
+frame is missing (underrun) the sample passes through unfaded rather than
+dropping out. `Xfade` is forced to `Yes` when a preset is loaded.
+
 `loopMode` is `PREENSAMP_LOOP_ONESHOT` (0, shown `Off`) or `PREENSAMP_LOOP_FORWARD`
 (1, shown `On`). There is no ping-pong mode: a preset saved by an older build
 with `loopMode = 2` is clamped to a forward loop when it is loaded.
+
+**Record main page.** The second main-menu page, labelled `Record`. It always
+opens on its **Record** sub-page (`editPage_ == 0`) and never on `Name`:
+`mainLoopTask()` resets the remembered sub-page whenever the editor is left for
+the main menu. Opening the page mutes playback (`sampEnterSamplerMode()`) but
+captures nothing until the record action is pressed.
+
+| # | Button | Action |
+|--:|--------|--------|
+| 1 | Switch 1 | red disc (`Font_Large` glyph 130): start a take; press again to stop |
+| 2 | Switch 2 | `Cancel`, drawn only while a take runs: stop and **delete** the file |
+
+Both are action buttons (black fill, green border) drawn by
+`drawEditorButton()`, never page selectors. Stopping with the disc keeps the
+take, loads it into the timbre and switches to the **Name** sub-page with the
+first free `RECnnnnn` already in the field. `Cancel` calls
+`sampRecorderCancel()` + `sampRecorderShutdown()`, so the file is removed and the
+page stays put.
+
+While the page is idle the (empty) waveform area shows the name the next take
+will use (`sampRecorderNextName()`, e.g. `REC00002`). It is recomputed whenever
+that area is repainted, so a rename or a delete updates it.
+
+**Name sub-page.** All six buttons are action buttons (black fill, green border,
+white text) and none is a page selector:
+
+| # | Button | Action |
+|--:|--------|--------|
+| 1 | Switch 1 | **Save**: rename the take, then back to the Record page |
+| 2 | Switch 2 | **Cancel**: delete the take, then back to the Record page |
+| 3 | Switch 3 | space |
+| 4 | Switch 4 | `0` |
+| 5 | Switch 5 | `A` |
+| 6 | Switch 6 | next character |
+
+`goBackToRecordPage()` only switches the page; `preparePage()` sees the page key
+change and re-enters the Record page, which rebuilds its status lines, blink and
+action buttons.
+
+One status line under the waveform is owned by the page, in the small font at
+`getStatusMessagePosY()` (= `oscilloY + oscilloH + 8`, 248): `WAIT USB` /
+`REC m:ss` / `SD ERR` in green (blank when idle), padded to 9 columns, followed at a
+fixed column by `DROP n` in **red**. The drop field is padded to 12 columns, so a
+count falling back to 0 leaves no tail. `DROP` counts only the **current** take:
+the tap is attached when capture starts (not when the take is requested, so the
+wait is not counted) and the count is cleared when the take ends. The waveform
+area blinks red while `PREENSAMP_REC_RECORDING`, and shows the next take name
+when idle.
+
+The tap is attached by the recorder itself (`sampRecorderTask()`, at start) and
+detached on every exit, so `usbInputDropped()` starts at 0 for each take instead
+of counting the backlog accumulated while the page sat idle.
 
 The browser scans `0:/samples` once with `f_opendir`/`f_readdir` (case-insensitive
 `.wav` extension, up to `PREENSAMP_MAX_FILES` = 32 files), caches the names, and
@@ -521,12 +603,13 @@ plot is repainted from the previous envelope as a preview, and
 `sampOverviewReset(viewStart_, viewFrames())` is scheduled 150 ms after the last
 encoder detent, so turning E4 does not trigger a storm of SD reads.
 
-**Important:** it must **not** run from `slowTick()`. `slowTick()` is driven by
-the SysTick ISR, and doing FatFs/SD I/O there corrupted the streaming file (the
-sample stopped after ~1 s). `EditorPreenSamp::slowTick()` is now a no-op and the
-overview build/draw happens in `EditorPreenSamp::mainLoopTask()`, reached via
+**Important:** it must **not** run from `slowTick()`. `slowTick()` used to be
+driven by the SysTick ISR, and doing FatFs/SD I/O there corrupted the streaming
+file (the sample stopped after ~1 s). The overview build/draw happens in
+`EditorPreenSamp::mainLoopTask()`, reached via
 `ScreenCoordinator::mainLoopTask()` → `ScreenEditor::mainLoopTask()` from
-`preenfm3Loop()`.
+`preenfm3Loop()`. `slowTick()` now runs from the main loop too (250 ms), but it
+only queues TFT actions for the status lines.
 
 The overview reads the file through its **own `FIL` handle and buffer**
 (`sampOverviewFile` / `sampOverviewChunk` in `.ram_d2c`), opened lazily
