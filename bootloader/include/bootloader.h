@@ -21,3 +21,4 @@ void bootloaderTftTic();
 uint32_t getButtonPressed();
 void mustJumpToApplication();
 void dependencyInjection();
+void autoFlashFromSD();

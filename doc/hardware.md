@@ -928,6 +928,11 @@ MIDI clock handling is also in `newByte()`: `MIDI_CLOCK` increments the clock co
 | Flash | `0x08000000` | 128 KB | — | Bootloader |
 | Flash | `0x08020000` | 1920 KB | `.text`, `.rodata` | Firmware application |
 
+The firmware can ask the bootloader to flash a new image from the SD card
+(USB console `flash firmware`); see
+[firmware_update.md](firmware_update.md) for the RTC backup-register handoff
+and the CRC check.
+
 The display buffers are in RAM_D1, not DTCM:
 
 ```cpp

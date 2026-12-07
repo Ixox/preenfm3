@@ -17,6 +17,7 @@
 
 #include "Encoders.h"
 #include "FirmwareFile.h"
+#include "FirmwareUpdate.h"
 #include "TftDisplay.h"
 #include "fatfs.h"
 #include "ili9341.h"
@@ -215,6 +216,7 @@ void formatFlash(int firmwareSize);
 void jumpToBootloader();
 void reboot();
 void SDCardAccess();
+void autoFlashFromSD();
 
 void resetButtonPressed() {
     button = -1;
@@ -464,8 +466,7 @@ void flashFirmware(const FirmwarePFM3File* pfm2File) {
     } else {
         popupFrame();
         popupError("#Error# ", (int)fatFSResult);
-        while (1)
-            ;
+        HAL_Delay(1500);
     }
 }
 
@@ -512,6 +513,102 @@ void formatFlash(int firmwareSize) {
     }
 
     HAL_Delay(5);
+}
+
+/*
+ * Read FIRMWARE.CRC next to FIRMWARE.BIN and parse its hex value.
+ * Returns 1 on success. The buffer is on the bootloader stack (RAM_D1),
+ * which is reachable by the SPI DMA.
+ */
+static int readFirmwareCrc(uint32_t* crcOut) {
+    char crcBuf[16];
+    FIL crcFile;
+    UINT byteRead = 0;
+    if (f_open(&crcFile, PFM3_FIRMWARE_CRC_FILE, FA_READ) != FR_OK) {
+        return 0;
+    }
+    FRESULT fr = f_read(&crcFile, crcBuf, sizeof(crcBuf), &byteRead);
+    f_close(&crcFile);
+    if (fr != FR_OK) {
+        return 0;
+    }
+    return pfm3ParseCrcText(crcBuf, (uint32_t)byteRead, crcOut);
+}
+
+/*
+ * Automatic flash triggered by an application request. Verifies FIRMWARE.BIN
+ * against FIRMWARE.CRC before erasing anything, then flashes and reboots.
+ * Any problem returns to the normal bootloader menu.
+ */
+void autoFlashFromSD() {
+    FILINFO fno;
+    if (sdError != 0 || f_stat(PFM3_FIRMWARE_UPDATE_FILE, &fno) != FR_OK) {
+        popupFrame();
+        popupText("No firmware", TITLE_Y, COLOR_RED);
+        HAL_Delay(1500);
+        return;
+    }
+    uint32_t size = (uint32_t)fno.fsize;
+    if (size < 8 || size > (USER_FLASH_END_ADDRESS - APPLICATION_ADDRESS + 1)) {
+        popupFrame();
+        popupText("Bad size", TITLE_Y, COLOR_RED);
+        HAL_Delay(1500);
+        return;
+    }
+
+    FIL binFile;
+    UINT byteRead = 0;
+    if (f_open(&binFile, PFM3_FIRMWARE_UPDATE_FILE, FA_READ) != FR_OK) {
+        popupFrame();
+        popupText("Open error", TITLE_Y, COLOR_RED);
+        HAL_Delay(1500);
+        return;
+    }
+
+    popupFrame();
+    popupText("Checking", TITLE_Y, COLOR_WHITE);
+    popupBarFrame();
+
+    uint32_t crc = 0xFFFFFFFFu;
+    uint32_t offset = 0;
+    while (offset < size) {
+        if (f_read(&binFile, (void*)d2Buffer, BLOCK_SIZE_UINT8, &byteRead) != FR_OK || byteRead == 0) {
+            f_close(&binFile);
+            popupText("Read error", TITLE_Y, COLOR_RED);
+            HAL_Delay(1500);
+            return;
+        }
+        if (byteRead > size - offset) {
+            byteRead = size - offset;
+        }
+        crc = pfm3Crc32Update(crc, (const uint8_t*)d2Buffer, byteRead);
+        offset += byteRead;
+        popupBarSet((int)(offset * 100 / size));
+    }
+    f_close(&binFile);
+    crc ^= 0xFFFFFFFFu;
+
+    uint32_t expected = 0;
+    if (!readFirmwareCrc(&expected) || expected != crc) {
+        popupText("CRC ERROR", TITLE_Y, COLOR_RED);
+        HAL_Delay(1500);
+        return;
+    }
+
+    FirmwarePFM3File file;
+    for (int k = 0; k < 13; k++) {
+        file.name[k] = 0;
+    }
+    const char* base = "FIRMWARE.BIN";
+    for (int k = 0; base[k] != 0 && k < 13; k++) {
+        file.name[k] = base[k];
+    }
+    file.name[12] = 0;
+    file.fileType = FILE_OK;
+    file.size = size;
+
+    formatFlash((int)size);
+    flashFirmware(&file);
 }
 
 // https://community.st.com/s/article/STM32H7-bootloader-jump-from-application

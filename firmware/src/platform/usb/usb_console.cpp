@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "FirmwareUpdate.h"
 #include "TftDisplay.h"
 #include "engine/pfm3/Env.h"
 #include "engine/pfm3/Osc.h"
@@ -229,6 +230,7 @@ uint8_t pushNameFill;
 uint8_t pushBuf[64];
 uint32_t pushLastMs;
 bool wasConnected;
+bool rebootPending;
 
 // --- SD file navigation / upload -------------------------------------------
 constexpr uint16_t kPathMax = 128;
@@ -549,6 +551,7 @@ static const char kHelp[] = "preenfm3 console 6\n"
                             "- ls [path] / sdls [path]  list a directory\n"
                             "- cd [path]  change directory\n"
                             "- pwd  print working directory\n"
+                            "- flash firmware  reboot to the bootloader and flash 0:/FIRMWARE.BIN\n"
                             "- del <path>  delete a file\n"
                             "- mkdir <path>  create a directory\n"
                             "- rmdir <path>  remove an empty directory\n"
@@ -824,6 +827,20 @@ void cmdCd(const char* arg) {
     f_closedir(&navDir);
     memcpy(consoleCwd, consolePath, sizeof(consoleCwd));
     sendStr("OK\n");
+}
+
+void cmdFlashFirmware(const char* arg) {
+    while (*arg == ' ' || *arg == '\t') {
+        ++arg;
+    }
+    if (strcmp(arg, "firmware") != 0) {
+        sendStr("ERR usage: flash firmware\n");
+        return;
+    }
+    // No validation here: the bootloader verifies the file and its CRC.
+    pfm3RequestFirmwareUpdate();
+    sendStr("OK flashing\n");
+    rebootPending = true;
 }
 
 void cmdDel(const char* arg) {
@@ -1702,6 +1719,8 @@ void executeLine() {
         } else {
             cmdPwd();
         }
+    } else if (strcmp(cmd, "flash") == 0) {
+        cmdFlashFirmware(arg);
     } else if (strcmp(cmd, "del") == 0) {
         cmdDel(arg);
     } else if (strcmp(cmd, "mkdir") == 0) {
@@ -2397,6 +2416,12 @@ extern "C" void usbConsoleTask(void) {
     case OUT_IDLE:
     default:
         break;
+    }
+
+    if (rebootPending) {
+        rebootPending = false;
+        __disable_irq();
+        NVIC_SystemReset();
     }
 
     if (!tud_cdc_connected()) {

@@ -117,8 +117,8 @@ EditorRompler::EditorRompler() {
     theme_.headerInstrumentColor = COLOR_BLACK;
     theme_.headerPresetName = COLOR_BLACK;
 
-    theme_.titleBackgroundColor = COLOR_GREEN_DARK;
-    theme_.titleTextColor = COLOR_BLACK;
+    theme_.titleTextColor = COLOR_GREEN_DARK;
+    theme_.titleBackgroundColor = COLOR_BLACK;
 
     theme_.infoPopupTitle = COLOR_GREEN;
 

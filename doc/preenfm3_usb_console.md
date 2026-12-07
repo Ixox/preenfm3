@@ -415,6 +415,12 @@ command responses; a host must dispatch them separately.
 | `rmdir <path>` | - | remove an empty directory |
 | `push <remote> <bytes>` | - | upload a file to SD, then send `bytes` raw bytes |
 | `pull <path>` | - | download a file from SD (`PULL <bytes>` then raw bytes) |
+| `flash firmware` | - | reboot into the bootloader and flash `0:/FIRMWARE.BIN` |
+
+`flash firmware` writes a marker in an RTC backup register and resets; the
+bootloader verifies `0:/FIRMWARE.BIN` against `0:/FIRMWARE.CRC` and flashes it.
+See [firmware_update.md](firmware_update.md). The firmware itself does not read
+or validate the image.
 
 `dump` always requires an explicit target. The targets are described in
 [Binary dump](#binary-dump). `param set`/`param get` keep the optional 1-based

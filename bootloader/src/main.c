@@ -23,6 +23,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "FirmwareUpdate.h"
 #include "bootloader.h"
 #include "fatfs.h"
 #include "flash_if.h"
@@ -113,16 +114,20 @@ int main(void) {
     preenfm3LibInitGpio();
     dependencyInjection();
 
+    /* An update requested by the application (RTC backup marker) skips the
+     * auto-boot so the bootloader stays up and flashes from the SD card. */
+    bool updateRequested = pfm3TakeFirmwareUpdateRequest();
+
     uint32_t buttonPressed = getButtonPressed();
-    if (buttonPressed == 9) {
+    if (!updateRequested && buttonPressed == 9) {
         MX_Deinit();
         bootJumpToApplication(APPLICATION2_ADDRESS);
         return 0;
-    } else if (buttonPressed == 10) {
+    } else if (!updateRequested && buttonPressed == 10) {
         MX_Deinit();
         bootJumpToApplication(APPLICATION3_ADDRESS);
         return 0;
-    } else if (buttonPressed != 6) {
+    } else if (!updateRequested && buttonPressed != 6) {
         MX_Deinit();
         bootJumpToApplication(APPLICATION_ADDRESS);
         return 0;
@@ -141,6 +146,10 @@ int main(void) {
     MX_FATFS_Init(dmaForSDAccess);
 
     bootloaderInit();
+
+    if (updateRequested) {
+        autoFlashFromSD();
+    }
 
     /* USER CODE END 2 */
 
