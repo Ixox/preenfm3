@@ -627,9 +627,9 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seq
         buffer[index++] = defautSequenceName[s];
     }
     // isExternalClockEnabled
-    buffer[index++] = (uint8_t)1;
+    buffer[index++] = (uint8_t)0;
     // tempo
-    *((float*)&buffer[index]) = 90.0f;
+    *((float*)&buffer[index]) = 120.0f;
     index += sizeof(float);
     // Last free action
     *((uint16_t*)&buffer[index]) = 12;

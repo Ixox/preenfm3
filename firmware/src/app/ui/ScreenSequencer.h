@@ -104,6 +104,10 @@ public:
         return seqMode_;
     }
 
+    bool isHelpVisible() const {
+        return helpVisible_;
+    }
+
     const char* getSequenceName();
 
     void cleanCurrentState();
@@ -115,6 +119,8 @@ private:
     bool refreshSequence(int instrument);
     void clearSequence(int start, int end);
     void newNoteInSequence(int instrument, int start, int end, bool moreThanOneNote);
+    void showHelp();
+    void hideHelp();
 
     TftDisplay* tft_;
     SynthState* synthState_;
@@ -128,6 +134,7 @@ private:
     int stepRedrawSequenceIndex_;
     int stepCurrentInstrument_;
     uint64_t stepCurrentData_;
+    bool helpVisible_;
 };
 
 #endif

@@ -34,6 +34,7 @@ const char* noteNames[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A",
 ScreenSequencer::ScreenSequencer() {
     seqMode_ = SEQ_MODE_NORMAL;
     stepSize_ = 16;
+    helpVisible_ = false;
 }
 
 void ScreenSequencer::setSequencer(Sequencer* sequencer) {
@@ -41,6 +42,7 @@ void ScreenSequencer::setSequencer(Sequencer* sequencer) {
 }
 
 void ScreenSequencer::newTimbre(int instrument, int& refreshStatus, int& endRefreshStatus) {
+    helpVisible_ = false;
     if (seqMode_ == SEQ_MODE_STEP) {
         refreshStatus = 16;
         endRefreshStatus = 13;
@@ -52,6 +54,14 @@ void ScreenSequencer::newTimbre(int instrument, int& refreshStatus, int& endRefr
 
 void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus, int& endRefreshStatus) {
 
+    // While the help popup is shown, freeze the screen refresh so nothing is
+    // drawn over it.
+    if (helpVisible_) {
+        refreshStatus = 0;
+        endRefreshStatus = 0;
+        return;
+    }
+
     if (refreshStatus <= 16 && seqMode_ == SEQ_MODE_STEP) {
         refreshStepSequencerByStep(instrument, refreshStatus, endRefreshStatus);
         return;
@@ -59,6 +69,7 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
 
     switch (refreshStatus) {
     case 20:
+        helpVisible_ = false;
         tft_->pauseRefresh();
         tft_->clear();
         tft_->fillArea(0, 0, 240, 21, COLOR_YELLOW_DARK);
@@ -182,14 +193,14 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
         break;
     case 6:
         if (seqMode_ == SEQ_MODE_NORMAL) {
-            tft_->drawSimpleButton("\x90", 270, 29, 0, COLOR_GREEN, COLOR_YELLOW_DARK);
+            tft_->drawSimpleButton("\x81", 270, 29, 0, COLOR_GREEN, COLOR_YELLOW_DARK); // Play
         } else {
             tft_->drawSimpleButton("1", 270, 29, 0, COLOR_WHITE, COLOR_YELLOW_DARK);
         }
         break;
     case 5:
         if (seqMode_ == SEQ_MODE_NORMAL) {
-            tft_->drawSimpleButton("\x91", 270, 29, 1, COLOR_RED, COLOR_YELLOW_DARK);
+            tft_->drawSimpleButton("\x82", 270, 29, 1, COLOR_RED, COLOR_YELLOW_DARK); // record
         } else {
             tft_->drawSimpleButton("2", 270, 29, 1, COLOR_WHITE, COLOR_YELLOW_DARK);
         }
@@ -210,7 +221,7 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
         break;
     case 2:
         if (seqMode_ == SEQ_MODE_NORMAL) {
-            tft_->drawSimpleButton(" ", 270, 29, 4, COLOR_WHITE, COLOR_YELLOW_DARK);
+            tft_->drawSimpleBorderButton("Help", 270, 29, 4, COLOR_WHITE, COLOR_YELLOW_DARK);
         } else {
             tft_->drawSimpleButton("5", 270, 29, 4, COLOR_WHITE, COLOR_YELLOW_DARK);
         }
@@ -331,10 +342,10 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         break;
     }
     case 6:
-        tft_->drawSimpleButton("_", 270, 29, 0, COLOR_WHITE, COLOR_YELLOW_DARK);
+        tft_->drawSimpleButton("Del", 270, 29, 0, COLOR_WHITE, COLOR_YELLOW_DARK);
         break;
     case 5:
-        tft_->drawSimpleBorderButton("Note", 270, 29, 1, COLOR_WHITE, COLOR_YELLOW_DARK);
+        tft_->drawSimpleButton(" ", 270, 29, 1, COLOR_WHITE, COLOR_YELLOW_DARK);
         break;
     case 4:
         tft_->drawSimpleButton("<Seq", 270, 29, 2, COLOR_WHITE, COLOR_YELLOW_DARK);
@@ -343,7 +354,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         tft_->drawSimpleButton("Clear", 270, 29, 3, COLOR_ORANGE, COLOR_YELLOW_DARK);
         break;
     case 2:
-        tft_->drawSimpleBorderButton("Velo", 270, 29, 4, COLOR_WHITE, COLOR_YELLOW_DARK);
+        tft_->drawSimpleBorderButton("Help", 270, 29, 4, COLOR_WHITE, COLOR_YELLOW_DARK);
         break;
     case 1:
         refreshPlayButton();
@@ -357,8 +368,67 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
 }
 
 void ScreenSequencer::refreshPlayButton() {
-    tft_->drawSimpleButton("\x93", 270, 29, 5, sequencer_->isRunning() ? COLOR_BLACK : COLOR_GRAY_LIGHT,
+    // "\x84" = seq-playing glyph
+    tft_->drawSimpleButton("\x84", 270, 29, 5, sequencer_->isRunning() ? COLOR_BLACK : COLOR_GRAY_LIGHT,
                            sequencer_->isRunning() ? COLOR_YELLOW : COLOR_YELLOW_DARK);
+}
+
+void ScreenSequencer::showHelp() {
+    helpVisible_ = true;
+
+    // Large popup: covers the sequencer area, leaves the header and the bottom
+    // buttons visible.
+    const uint8_t x = 2;
+    const uint16_t y = 22;
+    const uint8_t w = 236;
+    const uint16_t h = 246;
+    tft_->fillArea(x, y, w, h, COLOR_YELLOW);
+    tft_->fillArea(x + 2, y + 2, w - 4, h - 4, COLOR_BLACK);
+    tft_->setCharBackgroundColor(COLOR_BLACK);
+
+    const char* title;
+    const char* lines[6];
+    if (seqMode_ == SEQ_MODE_STEP) {
+        title = "Step editor";
+        lines[0] = "E1  Move cursor";
+        lines[1] = "E2  Cursor size";
+        lines[2] = "E3  Seq number";
+        lines[3] = "E4  Note";
+        lines[4] = "E5  Velocity";
+        lines[5] = "E6  -";
+    } else {
+        title = "Sequencer";
+        lines[0] = "E1  Clock int/ext";
+        lines[1] = "E2  Tempo";
+        lines[2] = "E3  Instrument";
+        lines[3] = "E4  Recording";
+        lines[4] = "E5  Help";
+        lines[5] = "E6  Bars";
+    }
+
+    int len = 0;
+    while (title[len] != 0) {
+        len++;
+    }
+    tft_->setCharColor(COLOR_YELLOW);
+    tft_->setCursorInPixel(x + (w - len * Font_Small.stepX) / 2, y + 14);
+    tft_->printSmallChars(title);
+
+    tft_->setCharColor(COLOR_WHITE);
+    for (int i = 0; i < 6; i++) {
+        tft_->setCursorInPixel(x + 14, y + 54 + i * 28);
+        tft_->printSmallChars(lines[i]);
+    }
+}
+
+void ScreenSequencer::hideHelp() {
+    if (!helpVisible_) {
+        return;
+    }
+    helpVisible_ = false;
+    // Full redraw: the popup overlaps the step grid / instrument list, so it
+    // cannot be patched cheaply.
+    refresh(20, 0);
 }
 
 // stepRedrawSequenceIndex must have been initialized before the first call
@@ -472,6 +542,68 @@ void ScreenSequencer::displayBeat() {
 }
 
 void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
+    if (seqMode_ == SEQ_MODE_STEP) {
+        switch (encoder) {
+        case 0: {
+            // Move the cursor.
+            stepCursor_ += stepSize_ * ticks;
+            while (stepCursor_ < 0) {
+                stepCursor_ += 256;
+            }
+            while (stepCursor_ > 255) {
+                stepCursor_ -= 256;
+            }
+            refreshStepCursor();
+        } break;
+        case 1:
+            // Resize the cursor.
+            if (ticks > 0) {
+                stepSize_ *= 2;
+                if (stepSize_ > 64) {
+                    stepSize_ = 64;
+                } else {
+                    // Move to beginning of stepSize
+                    stepCursor_ = stepCursor_ / stepSize_ * stepSize_;
+                    refreshStepCursor();
+                }
+            } else {
+                stepSize_ /= 2;
+                if (stepSize_ == 0) {
+                    stepSize_ = 1;
+                } else {
+                    refreshStepCursor();
+                }
+            }
+            break;
+        case 2: {
+            // Step sequence number.
+            int index = sequencer_->getInstrumentStepSeq(instrument) + (ticks > 0 ? 1 : -1);
+            if (index < 0) {
+                index = 0;
+            } else if (index >= NUMBER_OF_STEP_SEQUENCES) {
+                index = NUMBER_OF_STEP_SEQUENCES - 1;
+            }
+            if (index != sequencer_->getInstrumentStepSeq(instrument)) {
+                sequencer_->setInstrumentStepSeq(instrument, index);
+                tft_->pauseRefresh();
+                refresh(16, 13);
+            }
+        } break;
+        case 3:
+            // Change note of the current step(s).
+            sequencer_->changeCurrentNote(stepCurrentInstrument_, stepCursor_, stepSize_, ticks);
+            break;
+        case 4:
+            // Change velocity of the current step(s).
+            sequencer_->changeCurrentVelocity(stepCurrentInstrument_, stepCursor_, stepSize_, ticks);
+            break;
+        default:
+            // Encoder 6 does nothing in step mode.
+            break;
+        }
+        return;
+    }
+
     switch (encoder) {
     case 0: {
         bool isExternalClockEnabled = sequencer_->isExternalClockEnabled();
@@ -498,90 +630,50 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         // encoder 2 change the current instrument
         // and is managed in synthstate.cpp
     case 3: {
-        if (seqMode_ == SEQ_MODE_STEP) {
-
-            stepCursor_ += stepSize_ * ticks;
-            while (stepCursor_ < 0) {
-                stepCursor_ += 256;
-            }
-            while (stepCursor_ > 255) {
-                stepCursor_ -= 256;
-            }
-            refreshStepCursor();
-        } else {
-            bool isRecording = sequencer_->isRecording(instrument);
-            bool newIsRecording = ticks > 0;
-            if (isRecording != newIsRecording) {
-                sequencer_->setRecording(instrument, newIsRecording);
-                refreshInstrument(instrument);
-            }
-        }
-    } break;
-    case 4:
-        if (seqMode_ == SEQ_MODE_STEP) {
-            if (ticks > 0) {
-                stepSize_ *= 2;
-                if (stepSize_ > 64) {
-                    stepSize_ = 64;
-                } else {
-                    // Move to beginnig of stepSize
-                    stepCursor_ = stepCursor_ / stepSize_ * stepSize_;
-                    refreshStepCursor();
-                }
-            } else {
-                stepSize_ /= 2;
-                if (stepSize_ == 0) {
-                    stepSize_ = 1;
-                } else {
-                    refreshStepCursor();
-                }
-            }
-        } else {
-            bool isMuted = sequencer_->isMuted(instrument);
-            bool newIsMuted = ticks < 0;
-            if (isMuted != newIsMuted) {
-                sequencer_->setMuted(instrument, newIsMuted);
-                refreshInstrument(instrument);
-            }
-        }
-        break;
-    case 5:
-        if (seqMode_ == SEQ_MODE_STEP) {
-            int index = sequencer_->getInstrumentStepSeq(instrument) + (ticks > 0 ? 1 : -1);
-            if (index < 0) {
-                index = 0;
-            } else if (index >= NUMBER_OF_STEP_SEQUENCES) {
-                index = NUMBER_OF_STEP_SEQUENCES - 1;
-            }
-            if (index != sequencer_->getInstrumentStepSeq(instrument)) {
-                sequencer_->setInstrumentStepSeq(instrument, index);
-                tft_->pauseRefresh();
-                refresh(16, 13);
-            }
-        } else {
-            int bars = sequencer_->getNumberOfBars(instrument);
-            int newBars = bars + (ticks > 0 ? 1 : -1);
-            newBars = newBars < 1 ? 1 : newBars;
-            newBars = newBars > 4 ? 4 : newBars;
-            // We don't want 3
-            if (newBars == 3) {
-                if (bars == 2) {
-                    newBars = 4;
-                } else {
-                    newBars = 2;
-                }
-            }
-
-            if (newBars != bars) {
-                sequencer_->setNumberOfBars(instrument, newBars);
-            }
+        bool isRecording = sequencer_->isRecording(instrument);
+        bool newIsRecording = ticks > 0;
+        if (isRecording != newIsRecording) {
+            sequencer_->setRecording(instrument, newIsRecording);
             refreshInstrument(instrument);
         }
-        break;
+    } break;
+    case 4: {
+        bool isMuted = sequencer_->isMuted(instrument);
+        bool newIsMuted = ticks < 0;
+        if (isMuted != newIsMuted) {
+            sequencer_->setMuted(instrument, newIsMuted);
+            refreshInstrument(instrument);
+        }
+    } break;
+    case 5: {
+        int bars = sequencer_->getNumberOfBars(instrument);
+        int newBars = bars + (ticks > 0 ? 1 : -1);
+        newBars = newBars < 1 ? 1 : newBars;
+        newBars = newBars > 4 ? 4 : newBars;
+        // We don't want 3
+        if (newBars == 3) {
+            if (bars == 2) {
+                newBars = 4;
+            } else {
+                newBars = 2;
+            }
+        }
+
+        if (newBars != bars) {
+            sequencer_->setNumberOfBars(instrument, newBars);
+        }
+        refreshInstrument(instrument);
+    } break;
     }
 }
 
 void ScreenSequencer::buttonLongPressed(int instrument, int button) {
+    // Any button press closes the help popup.
+    if (helpVisible_) {
+        hideHelp();
+        return;
+    }
+
     // Action for all modes
     switch (button) {
     case BUTTON_SWITCH_6:
@@ -614,16 +706,20 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
 }
 
 void ScreenSequencer::encoderTurnedWhileButtonPressed(int encoder, int ticks, int button) {
-    if (seqMode_ == SEQ_MODE_STEP) {
-        if (button == BUTTON_SWITCH_2) {
-            sequencer_->changeCurrentNote(stepCurrentInstrument_, stepCursor_, stepSize_, ticks);
-        } else if (button == BUTTON_SWITCH_5) {
-            sequencer_->changeCurrentVelocity(stepCurrentInstrument_, stepCursor_, stepSize_, ticks);
-        }
-    }
+    // No modifier buttons in the sequencer anymore: step-mode note/velocity are
+    // on their own encoders.
+    (void)encoder;
+    (void)ticks;
+    (void)button;
 }
 
 void ScreenSequencer::buttonPressed(int instrument, int button) {
+    // Any button press closes the help popup.
+    if (helpVisible_) {
+        hideHelp();
+        return;
+    }
+
     // Action for SEQ and STEP mode
     if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_STEP) {
         switch (button) {
@@ -660,6 +756,7 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
             refresh(7, 1);
             break;
         case BUTTON_SWITCH_5:
+            showHelp();
             break;
         }
     } else {
@@ -698,6 +795,9 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
                     sequencer_->setStepMode(false);
                     refresh(19, 0);
                     break;
+                case BUTTON_SWITCH_5:
+                    showHelp();
+                    break;
                 }
             }
         }
@@ -720,7 +820,7 @@ const char* ScreenSequencer::getSequenceName() {
 }
 
 bool ScreenSequencer::getMeterGeometry(int timbre, Rect& rect) {
-    if (seqMode_ == SEQ_MODE_STEP) {
+    if (seqMode_ == SEQ_MODE_STEP || helpVisible_) {
         return false;
     }
 
@@ -740,6 +840,9 @@ void ScreenSequencer::cleanCurrentState() {
 
 void ScreenSequencer::sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, uint8_t newValue) {
     if (this->synthState_->fullState_.synthMode != SYNTH_MODE_SEQUENCER) {
+        return;
+    }
+    if (helpVisible_) {
         return;
     }
 

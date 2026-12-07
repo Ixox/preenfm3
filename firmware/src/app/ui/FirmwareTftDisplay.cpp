@@ -83,20 +83,11 @@ void FirmwareTftDisplay::additionalActions() {
     case TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM:
         switch (currentAction_.param3) {
         case 0:
-            // Copy bgOscillo2 to bgOscillo (that clears current waveform in oscilo)
-            if (PFM_IS_DMA2D_READY()) {
-
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
-                WRITE_REG(hdma2d.Instance->OCOLR, tftPalette565[COLOR_BLACK]);
-
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, OSCILLO_MAX_WIDTH - (oscilloW_ - 2));
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
-                           ((oscilloH_ - 2) | ((oscilloW_ - 2) << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(bgOscillo_ + OSCILLO_MAX_WIDTH + 1));
-
-                PFM_START_DMA2D();
-                currentAction_.param3 = 1;
+            // Clear the interior of bgOscillo (L8, CPU).
+            for (int y = 1; y < oscilloH_ - 1; y++) {
+                memset(&bgOscillo_[y * OSCILLO_MAX_WIDTH + 1], COLOR_BLACK, oscilloW_ - 2);
             }
+            currentAction_.param3 = 1;
             break;
         case 1:
             if (currentAction_.param1 < TFT_NUMBER_OF_WAVEFORM_EXT) {
@@ -139,7 +130,7 @@ void FirmwareTftDisplay::oscilloBgDrawOperatorShape(const float* waveForm, int s
     const int width = oscilloW_;
     const float scale = (float)amplitude();
     int indexMiddle = centerRow() * OSCILLO_MAX_WIDTH;
-    uint16_t oscilloColor = tftPalette565[COLOR_YELLOW];
+    uint8_t oscilloColor = COLOR_YELLOW;
 
     for (int x = 0; x < width; x++) {
         float index = x * ((float)size) / (float)width;
@@ -302,11 +293,11 @@ void FirmwareTftDisplay::drawArpStepCell(int k) {
     const int drawTop = stepHasModes_ ? arpModeBottom() : (arpBandTop() + 1);
     const int usable = drawTop - arpBandBottom();
     const int stepH = (arpStepLevels_[k] * usable) / 15;
-    const uint16_t color = tftPalette565[arpStepColors_[k]];
-    const uint16_t black = tftPalette565[COLOR_BLACK];
+    const uint8_t color = arpStepColors_[k];
+    const uint8_t black = COLOR_BLACK;
     for (int y = arpBandBottom(); y < drawTop; y++) {
-        uint16_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
-        const uint16_t c = (y < arpBandBottom() + stepH) ? color : black;
+        uint8_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
+        const uint8_t c = (y < arpBandBottom() + stepH) ? color : black;
         for (int x = 0; x < w; x++) {
             row[x] = c;
         }
@@ -317,9 +308,9 @@ void FirmwareTftDisplay::drawArpModeCell(int k) {
     const int x0 = k * arpPitch();
     const int w = arpCellWidth(k);
     const bool hasMode = ((arpStepModeMask_ >> k) & 0x1u) != 0;
-    const uint16_t color = hasMode ? tftPalette565[arpStepModeColors_[k]] : tftPalette565[COLOR_BLACK];
+    const uint8_t color = hasMode ? arpStepModeColors_[k] : COLOR_BLACK;
     for (int y = arpModeBottom(); y <= arpBandTop(); y++) {
-        uint16_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
+        uint8_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
         for (int x = 0; x < w; x++) {
             row[x] = color;
         }
@@ -338,7 +329,7 @@ void FirmwareTftDisplay::drawArpEndLine(int length, bool draw) {
         x = maxX;
     }
     if (draw) {
-        const uint16_t color = tftPalette565[COLOR_RED];
+        const uint8_t color = COLOR_RED;
         for (int y = arpLineBottom(); y <= arpBandTop(); y++) {
             bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = color;
         }
@@ -347,16 +338,16 @@ void FirmwareTftDisplay::drawArpEndLine(int length, bool draw) {
         // and the area below the baseline down to the cursor bottom.
         drawArpStepCell(15);
         drawArpModeCell(15);
-        const uint16_t black = tftPalette565[COLOR_BLACK];
+        const uint8_t black = COLOR_BLACK;
         for (int y = arpLineBottom(); y < arpBandBottom() - 1; y++) {
             bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = black;
         }
     } else {
-        const uint16_t separator = tftPalette565[COLOR_GRAY_DARK];
+        const uint8_t separator = COLOR_GRAY_DARK;
         for (int y = arpBandBottom() - 1; y <= arpBandTop(); y++) {
             bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = separator;
         }
-        const uint16_t black = tftPalette565[COLOR_BLACK];
+        const uint8_t black = COLOR_BLACK;
         for (int y = arpLineBottom(); y < arpBandBottom() - 1; y++) {
             bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = black;
         }
@@ -366,7 +357,7 @@ void FirmwareTftDisplay::drawArpEndLine(int length, bool draw) {
 void FirmwareTftDisplay::clearArpArrow(int k) {
     const int center = k * arpPitch() + (arpPitch() - 1) / 2;
     static const uint8_t arrowWidths[4] = {1, 3, 5, 7};
-    const uint16_t black = tftPalette565[COLOR_BLACK];
+    const uint8_t black = COLOR_BLACK;
     for (int row = 0; row < 4; row++) {
         const int half = arrowWidths[row] / 2;
         const int y = arpBandBottom() - 2 - row;
@@ -381,7 +372,7 @@ void FirmwareTftDisplay::clearArpArrow(int k) {
 void FirmwareTftDisplay::drawArpArrow(int k) {
     const int center = k * arpPitch() + (arpPitch() - 1) / 2;
     static const uint8_t arrowWidths[4] = {1, 3, 5, 7};
-    const uint16_t color = tftPalette565[COLOR_YELLOW];
+    const uint8_t color = COLOR_YELLOW;
     for (int row = 0; row < 4; row++) {
         const int half = arrowWidths[row] / 2;
         const int y = arpBandBottom() - 2 - row;
@@ -394,7 +385,7 @@ void FirmwareTftDisplay::drawArpArrow(int k) {
 }
 
 void FirmwareTftDisplay::drawArpBaselineSeparators() {
-    const uint16_t color = tftPalette565[COLOR_GRAY_DARK];
+    const uint8_t color = COLOR_GRAY_DARK;
     for (int x = 0; x < span(); x++) {
         bgOscillo_[arpIndexLow() + x - (arpBandBottom() - 1) * OSCILLO_MAX_WIDTH] = color;
     }
@@ -486,7 +477,7 @@ void FirmwareTftDisplay::oscilloBgSetLfoEnvelope(float a, float d, float s, floa
     envCurve_[2] = 1;
     envCurve_[3] = 1;
 
-    oscilParams1_[4] = COLOR_BLUE;
+    oscilParams1_[4] = COLOR_YELLOW;
 }
 
 void FirmwareTftDisplay::oscilloBgSetLfo(float shape, float freq, float kSyn, float bias, float phase) {
@@ -500,7 +491,7 @@ void FirmwareTftDisplay::oscilloBgSetLfo(float shape, float freq, float kSyn, fl
     oscilParams1_[4] = phase;
 }
 
-void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color, int8_t curve) {
+void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color, int8_t curve) {
     if (curve == CURVE_TYPE_LIN || x1 == x2) {
         oscilloBgDrawLine(x1, y1, x2, y2, color);
     } else {
@@ -544,7 +535,7 @@ void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2
     }
 }
 
-void FirmwareTftDisplay::oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color) {
+void FirmwareTftDisplay::oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color) {
     int16_t deltax = 0, deltay = 0, x = 0, y = 0, xinc1 = 0, xinc2 = 0, yinc1 = 0, yinc2 = 0, den = 0, num = 0, numadd = 0, numpixels = 0,
             curpixel = 0;
     int indexLow = baselineRow() * OSCILLO_MAX_WIDTH + 1;
@@ -601,7 +592,7 @@ void FirmwareTftDisplay::oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, i
     }
 }
 
-void FirmwareTftDisplay::oscilloBgDrawVerticalLine(int16_t x1, int16_t y1, int16_t y2, uint16_t color) {
+void FirmwareTftDisplay::oscilloBgDrawVerticalLine(int16_t x1, int16_t y1, int16_t y2, uint8_t color) {
     int indexLow = baselineRow() * OSCILLO_MAX_WIDTH + 1;
     for (int y = y1; y <= y2; y += 1) {
         bgOscillo_[indexLow + x1 - y * OSCILLO_MAX_WIDTH] = color;
@@ -630,8 +621,8 @@ void FirmwareTftDisplay::oscilloBgDrawEnvelope() {
 
     float scale = (float)span() / div;
     const float vMax = (float)levelMax();
-    uint16_t color = tftPalette565[(int)oscilParams1_[4]];
-    uint16_t darkGrey = tftPalette565[COLOR_GRAY_DARK];
+    uint8_t color = (uint8_t)oscilParams1_[4];
+    uint8_t darkGrey = COLOR_GRAY_DARK;
 
     // Draw the enveloppe
     oscilloBgDrawVerticalLine((int)(oscilParams1_[0] * scale), 0, (int)(oscilParams2_[0] * vMax), darkGrey);
@@ -720,7 +711,7 @@ void FirmwareTftDisplay::oscilloBgDrawLfo() {
     const int amp = amplitude();
     const int half = amp - 1;
     int indexMiddle = centerRow() * OSCILLO_MAX_WIDTH;
-    uint16_t oscilloColor = tftPalette565[COLOR_BLUE];
+    uint8_t oscilloColor = COLOR_YELLOW;
 
     // Shape
     switch ((int)oscilParams1_[0]) {

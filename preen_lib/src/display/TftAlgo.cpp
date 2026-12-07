@@ -34,6 +34,17 @@
 #define ALGO_CELL   18
 #define ALGO_MARGIN 4
 
+// Packed A4 helper: two 4-bit alpha pixels per byte, even x in the low nibble.
+static inline void setA4(uint8_t* buffer, int pixelIndex, bool opaque) {
+    uint8_t& b = buffer[pixelIndex >> 1];
+    uint8_t mask = (uint8_t)(0x0f << ((pixelIndex & 1) * 4));
+    if (opaque) {
+        b |= mask;
+    } else {
+        b &= (uint8_t)~mask;
+    }
+}
+
 static const uint8_t segmentColumnX[5] = {0, 2, 3, 4, 6};
 static const uint8_t segmentRowY[9] = {0, 2, 3, 4, 6, 8, 9, 10, 12};
 
@@ -111,7 +122,7 @@ TftAlgo::TftAlgo() : imLinkCount_(0), buffer_(0), fgBuffer_(0), color_(0) {
 TftAlgo::~TftAlgo() {
 }
 
-void TftAlgo::setBufferAdress(uint16_t* bufferAdress) {
+void TftAlgo::setBufferAdress(uint8_t* bufferAdress) {
     buffer_ = bufferAdress;
 }
 
@@ -119,7 +130,7 @@ void TftAlgo::setFGBufferAdress(uint8_t* bufferAdress) {
     fgBuffer_ = bufferAdress;
 }
 
-void TftAlgo::setColor(uint16_t col) {
+void TftAlgo::setColor(uint8_t col) {
     color_ = col;
 }
 
@@ -133,10 +144,10 @@ void TftAlgo::plot(uint8_t mode, int16_t x, int16_t y) {
         buffer_[offset] = color_;
         break;
     case 2:
-        fgBuffer_[offset] = 0xff;
+        setA4(fgBuffer_, offset, true);
         break;
     case 3:
-        fgBuffer_[offset] = 0x00;
+        setA4(fgBuffer_, offset, false);
         break;
     }
 }
@@ -205,7 +216,7 @@ void TftAlgo::drawLine(uint8_t mode, int16_t x0, int16_t y0, int16_t x1, int16_t
     }
 }
 
-void TftAlgo::drawSegmentGlyph(uint16_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint16_t color) {
+void TftAlgo::drawSegmentGlyph(uint8_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint8_t color) {
     const uint8_t* digit = static_cast<const uint8_t*>(Font_digit.data) + glyph * Font_digit.height;
     for (int row = 0; row < Font_digit.height; row++) {
         uint8_t line = digit[row];
@@ -231,29 +242,58 @@ void TftAlgo::drawSegmentGlyph(uint16_t* buffer, uint16_t width, uint16_t height
 }
 
 void TftAlgo::drawNumber(int x, int y, int opNum) {
-    drawSegmentGlyph(buffer_, ALGO_W, ALGO_H, x, y, opNum, RGB565_YELLOW);
+    drawSegmentGlyph(buffer_, ALGO_W, ALGO_H, x, y, opNum, ALGO_YELLOW);
+}
+
+uint16_t TftAlgo::color565(uint8_t index) {
+    switch (index) {
+    case ALGO_YELLOW:
+        return RGB565_YELLOW;
+    case ALGO_RED:
+        return RGB565_RED;
+    case ALGO_PURPLE:
+        return RGB565_PURPLE;
+    case ALGO_CARRIER:
+        return RGB565_CARRIER;
+    case ALGO_OP_BASE:
+        return stored565(33, 105, 128);
+    case ALGO_OP_INNER:
+        return shade565(33, 105, 128, 0.96f);
+    case ALGO_OP_DARK:
+        return shade565(33, 105, 128, 0.086f);
+    case ALGO_OP_MIX_BASE:
+        return stored565(37, 155, 194);
+    case ALGO_OP_MIX_INNER:
+        return shade565(37, 155, 194, 0.96f);
+    case ALGO_OP_MIX_DARK:
+        return shade565(37, 155, 194, 0.086f);
+    case ALGO_OP_SYNC_BASE:
+        return stored565(160, 0, 160);
+    case ALGO_OP_SYNC_INNER:
+        return shade565(160, 0, 160, 0.96f);
+    case ALGO_OP_SYNC_DARK:
+        return shade565(160, 0, 160, 0.086f);
+    default:
+        return 0;
+    }
 }
 
 void TftAlgo::drawOperator(uint8_t opNum) {
     int x = operatorX_[opNum - 1];
     int y = operatorY_[opNum - 1];
 
-    uint8_t r = 33;
-    uint8_t g = 105;
-    uint8_t b = 128;
+    uint8_t color = ALGO_OP_BASE;
+    uint8_t inner = ALGO_OP_INNER;
+    uint8_t dark = ALGO_OP_DARK;
     if (operatorMix_[opNum - 1] == MIX) {
-        r = 37;
-        g = 155;
-        b = 194;
+        color = ALGO_OP_MIX_BASE;
+        inner = ALGO_OP_MIX_INNER;
+        dark = ALGO_OP_MIX_DARK;
     } else if (operatorMix_[opNum - 1] == OPERATORSYNC) {
-        r = 160;
-        g = 0;
-        b = 160;
+        color = ALGO_OP_SYNC_BASE;
+        inner = ALGO_OP_SYNC_INNER;
+        dark = ALGO_OP_SYNC_DARK;
     }
-
-    uint16_t color = stored565(r, g, b);
-    uint16_t inner = shade565(r, g, b, 0.96f);
-    uint16_t dark = shade565(r, g, b, 0.086f);
 
     // Outer 2px ring, corners chamfered.
     setColor(color);
@@ -354,7 +394,7 @@ void TftAlgo::drawCarrierArrow(uint8_t opNum) {
     int x = operatorX_[opNum - 1];
     int y = operatorY_[opNum - 1];
 
-    setColor(RGB565_CARRIER);
+    setColor(ALGO_CARRIER);
     for (int row = 0; row < 4; row++) {
         int count = 8 - row * 2;
         int left = x + (ALGO_CELL - 8) / 2 + row;
@@ -564,17 +604,17 @@ void TftAlgo::drawAlgoFromTable(const uint8_t* algoInfo) {
     while (algoInfo[idx] != END) {
         switch (algoInfo[idx++]) {
         case IM:
-            setColor(RGB565_RED);
+            setColor(ALGO_RED);
             drawIM(1, algoInfo[idx], algoInfo[idx + 1], algoInfo[idx + 2]);
             idx += 3;
             break;
         case IMSYNC:
-            setColor(RGB565_PURPLE);
+            setColor(ALGO_PURPLE);
             drawIM(1, algoInfo[idx], algoInfo[idx + 1], algoInfo[idx + 2]);
             idx += 3;
             break;
         case FEEDBACK:
-            setColor(RGB565_RED);
+            setColor(ALGO_RED);
             drawFeedback(1, algoInfo[idx + 1], algoInfo[idx + 2]);
             idx += 3;
             break;
@@ -595,7 +635,7 @@ void TftAlgo::drawAlgoFromTable(const uint8_t* algoInfo) {
         case OPERATORSYNC:
         case OPERATOR: {
             uint8_t op = algoInfo[idx];
-            setColor(0x0000);
+            setColor(ALGO_BLACK);
             fillRect(operatorX_[op - 1], operatorY_[op - 1], ALGO_CELL, ALGO_CELL);
             idx += 2;
             break;

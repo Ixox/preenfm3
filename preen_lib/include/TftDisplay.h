@@ -288,7 +288,7 @@ protected:
     int8_t oscilloHistory_[OSCILLO_TRAIL_FRAMES][OSCILLO_MAX_WIDTH];
     uint8_t oscilloHistoryIndex_;
     bool oscilloSmoothedValid_;
-    uint16_t* bgOscillo_;
+    uint8_t* bgOscillo_;
     uint8_t oscilloW_ = OSCILLO_WIDTH;
     uint8_t oscilloH_ = OSCILLO_MAX_HEIGHT;
     RingBuffer<TFTAction, TFTACTION_BUFFER_SIZE> tftActions_;
@@ -338,7 +338,7 @@ private:
     float oscilloFullPeriodSampl_[OSCILLO_BUFFER_SIZE];
     uint8_t charBackgroundColor_, charColor_;
     uint8_t* bgCharAlpha_;
-    uint16_t* bgAlgo_;
+    uint8_t* bgAlgo_;
 
     // TFT refresh
     bool tftRefreshing_;

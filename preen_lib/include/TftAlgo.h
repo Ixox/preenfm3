@@ -40,6 +40,28 @@ enum {
     END,
 };
 
+// Palette indices used by the algorithm background (L8).  They live above the
+// TFT_COLOR palette range; TftDisplay::init() fills bgClut[] for them via
+// TftAlgo::color565().
+#define ALGO_PALETTE_BASE 64
+enum AlgoColor {
+    ALGO_BLACK = 0,
+    ALGO_YELLOW = ALGO_PALETTE_BASE,
+    ALGO_RED,
+    ALGO_PURPLE,
+    ALGO_CARRIER,
+    ALGO_OP_BASE,
+    ALGO_OP_INNER,
+    ALGO_OP_DARK,
+    ALGO_OP_MIX_BASE,
+    ALGO_OP_MIX_INNER,
+    ALGO_OP_MIX_DARK,
+    ALGO_OP_SYNC_BASE,
+    ALGO_OP_SYNC_INNER,
+    ALGO_OP_SYNC_DARK,
+    ALGO_PALETTE_END
+};
+
 struct ModulationIndex {
     unsigned int source : 4;
     unsigned int destination : 4;
@@ -50,17 +72,20 @@ public:
     TftAlgo();
     virtual ~TftAlgo();
 
-    void setBufferAdress(uint16_t* bufferAdress);
+    void setBufferAdress(uint8_t* bufferAdress);
     void setFGBufferAdress(uint8_t* bufferAdress);
     void drawAlgoFromTable(const uint8_t* algoInfo);
     void highlightIM(bool draw, uint8_t imNum, uint8_t opSource, uint8_t opDest);
     void highlightFeedback(bool draw, uint8_t opSource, uint8_t opDest);
     void highlightOperator(bool draw, uint8_t opNum);
-    static void drawSegmentGlyph(uint16_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint16_t color);
+    static void drawSegmentGlyph(uint8_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint8_t color);
+    // RGB565 (memory byte order) value for an ALGO_* palette index, used to
+    // build the DMA2D CLUT.
+    static uint16_t color565(uint8_t index);
 
 private:
     void drawLine(uint8_t mode, int16_t x1, int16_t y1, int16_t x2, int16_t y2);
-    void setColor(uint16_t col);
+    void setColor(uint8_t col);
     void drawNumber(int x, int y, int opNum);
     void drawOperator(uint8_t opNum);
     void drawIM(uint8_t mode, uint8_t imNum, uint8_t opSource, uint8_t opDest);
@@ -80,9 +105,9 @@ private:
     uint8_t imLinkSource_[8];
     uint8_t imLinkDest_[8];
     uint8_t imLinkCount_;
-    uint16_t* buffer_;
+    uint8_t* buffer_;
     uint8_t* fgBuffer_;
-    uint16_t color_;
+    uint8_t color_;
 };
 
 #endif /* HARDWARE_TFTALGO_H_ */

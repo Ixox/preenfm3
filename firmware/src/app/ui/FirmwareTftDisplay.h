@@ -90,9 +90,9 @@ private:
     void drawArpArrow(int k);
     void drawArpBaselineSeparators();
     void oscilloFillWithRand(int randtype);
-    void oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color);
-    void oscilloBgDrawVerticalLine(int16_t x1, int16_t y1, int16_t y2, uint16_t color);
-    void oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color, int8_t curve);
+    void oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color);
+    void oscilloBgDrawVerticalLine(int16_t x1, int16_t y1, int16_t y2, uint8_t color);
+    void oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color, int8_t curve);
 
     int span() const {
         int v = oscilloW_ - 2;

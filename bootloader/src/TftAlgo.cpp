@@ -13,13 +13,17 @@ TftAlgo::TftAlgo() {
 TftAlgo::~TftAlgo() {
 }
 
-void TftAlgo::setBufferAdress(uint16_t* bufferAdress) {
+void TftAlgo::setBufferAdress(uint8_t* bufferAdress) {
 }
 
 void TftAlgo::setFGBufferAdress(uint8_t* bufferAdress) {
 }
 
-void TftAlgo::setColor(uint16_t col) {
+void TftAlgo::setColor(uint8_t col) {
+}
+
+uint16_t TftAlgo::color565(uint8_t index) {
+    return 0;
 }
 
 void TftAlgo::plot(uint8_t mode, int16_t x, int16_t y) {
@@ -68,5 +72,5 @@ void TftAlgo::computeLayout() {
 void TftAlgo::drawAlgoFromTable(const uint8_t* algoInfo) {
 }
 
-void TftAlgo::drawSegmentGlyph(uint16_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint16_t color) {
+void TftAlgo::drawSegmentGlyph(uint8_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint8_t color) {
 }

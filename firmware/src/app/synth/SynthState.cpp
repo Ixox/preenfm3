@@ -240,7 +240,9 @@ void SynthState::encoderTurned(int encoder, int ticks) {
         displayMixer_->encoderTurned(encoder, ticks);
         break;
     case SYNTH_MODE_SEQUENCER: {
-        if (encoder == 2) {
+        // In step mode encoder 3 is the step-sequence number (handled by the
+        // sequencer); otherwise it changes the current instrument.
+        if (encoder == 2 && displaySequencer_->getSequencerMode() != SEQ_MODE_STEP) {
             setCurrentInstrument(ticks > 0 ? 0 : -1);
         }
         displaySequencer_->encoderTurned(currentTimbre_, encoder, ticks);

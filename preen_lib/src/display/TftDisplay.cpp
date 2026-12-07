@@ -26,30 +26,58 @@
 #define likely(x)   __builtin_expect((x), 1)
 #define unlikely(x) __builtin_expect((x), 0)
 
-// Static buffer must fit Font_Large.numberOfChars (101).
-#define TFT_FOREGROUND_BIG_CHARS (101 * 11 * 18)
-// Static buffer must fit Font_Small.numberOfChars (96).
-#define TFT_FOREGROUND_SMALL_CHARS (96 * 8 * 12)
-#define TFT_FOREGROUND_OSCILLO     (OSCILLO_MAX_WIDTH * (OSCILLO_MAX_HEIGHT + 2))
-#define TFT_FOREGROUND_ALGO        (80 * 100)
+// Foreground is A4 (4-bit alpha, two pixels per byte).
+// Big font glyphs are padded to 12 px per row (6 bytes) so each row is
+// byte-aligned; 11 px are visible, the 12th is transparent padding.
+#define TFT_FG_BIG_STRIDE          (12)
+#define TFT_FG_BIG_BYTES           (TFT_FG_BIG_STRIDE / 2)
+#define TFT_FG_SMALL_BYTES         (8 / 2)
+#define TFT_FOREGROUND_BIG_CHARS   (101 * 18 * TFT_FG_BIG_BYTES)
+#define TFT_FOREGROUND_SMALL_CHARS (96 * 12 * TFT_FG_SMALL_BYTES)
+#define TFT_FOREGROUND_OSCILLO     ((OSCILLO_MAX_WIDTH / 2) * (OSCILLO_MAX_HEIGHT + 2))
+#define TFT_FOREGROUND_ALGO        ((80 / 2) * 100)
 #define TFT_FOREGROUND_ENTRIES     (TFT_FOREGROUND_BIG_CHARS + TFT_FOREGROUND_SMALL_CHARS + TFT_FOREGROUND_OSCILLO + TFT_FOREGROUND_ALGO)
-// Round up to 32 bytes (uint8_t entries) so the next buffer is 32-byte aligned.
+// Round up to 32 bytes so the next buffer is 32-byte aligned.
 #define TFT_FOREGROUND_SIZE (((TFT_FOREGROUND_ENTRIES + 31) / 32) * 32)
 
+// Background is L8 (palette indices); the CLUT expands it to RGB565 on blit.
 #define TFT_BACKGROUND_ENTRIES (OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT + 80 * 100)
-// Round up to 16 uint16_t entries so the next buffer starts on a 32-byte boundary.
-#define TFT_BACKGROUND_SIZE (((TFT_BACKGROUND_ENTRIES + 15) / 16) * 16)
+// Round up to 32 bytes so the next buffer starts on a 32-byte boundary.
+#define TFT_BACKGROUND_SIZE (((TFT_BACKGROUND_ENTRIES + 31) / 32) * 32)
 
 RAM_D1_SECTION uint8_t tftForeground[TFT_FOREGROUND_SIZE];
-RAM_D1_SECTION uint16_t tftBackground[TFT_BACKGROUND_SIZE];
+RAM_D1_SECTION uint8_t tftBackground[TFT_BACKGROUND_SIZE];
 RAM_D1_SECTION uint8_t tftBgCharAlpha[20 * 11];
 RAM_D1_SECTION uint16_t tftMemory[240 * 320];
+RAM_D1_SECTION uint32_t tftBgClut[256];
 
 extern DMA2D_HandleTypeDef hdma2d;
 extern RNG_HandleTypeDef hrng;
 
 uint32_t tftPalette[NUMBER_OF_TFT_COLORS];
 uint16_t tftPalette565[NUMBER_OF_TFT_COLORS];
+
+// Convert a memory-order RGB565 value (as stored in tftMemory / tftPalette565)
+// into an ARGB8888 CLUT word that the DMA2D turns back into the same RGB565
+// pixel.  The DMA2D writes RGB565 little-endian while the panel reads it
+// big-endian, so the value is pre-compensated (see generateLogoTables.py).
+static uint32_t rgb565ToClut(uint16_t mem565) {
+    uint16_t v = (uint16_t)(((mem565 & 0xFF) << 8) | ((mem565 >> 8) & 0xFF));
+    uint8_t r8 = (uint8_t)(((v >> 11) & 0x1F) << 3);
+    uint8_t g8 = (uint8_t)(((v >> 5) & 0x3F) << 2);
+    uint8_t b8 = (uint8_t)((v & 0x1F) << 3);
+    return 0xFF000000u | ((uint32_t)r8 << 16) | ((uint32_t)g8 << 8) | b8;
+}
+
+// A4 helper: two 4-bit alpha pixels per byte, even x in the low nibble.
+static inline void setA4Pixel(uint8_t* buffer, int pixelIndex, uint8_t alpha) {
+    uint8_t& b = buffer[pixelIndex >> 1];
+    if (pixelIndex & 1) {
+        b = (uint8_t)((b & 0x0F) | (alpha << 4));
+    } else {
+        b = (uint8_t)((b & 0xF0) | (alpha & 0x0F));
+    }
+}
 
 uint32_t reducedColor(uint32_t x) {
     return
@@ -158,24 +186,49 @@ TftDisplay::~TftDisplay() {
 void TftDisplay::init(TftAlgo* tftAlgo) {
 
     this->tftAlgo_ = tftAlgo;
-    // Characters
+
+    // Build the background CLUT: TFT_COLOR palette first, then the algorithm
+    // colours.  Everything else stays black.
+    for (int c = 0; c < NUMBER_OF_TFT_COLORS; c++) {
+        tftBgClut[c] = rgb565ToClut(tftPalette565[c]);
+    }
+    for (int c = NUMBER_OF_TFT_COLORS; c < ALGO_PALETTE_BASE; c++) {
+        tftBgClut[c] = rgb565ToClut(tftPalette565[COLOR_BLACK]);
+    }
+    for (int c = ALGO_PALETTE_BASE; c < ALGO_PALETTE_END; c++) {
+        tftBgClut[c] = rgb565ToClut(TftAlgo::color565((uint8_t)c));
+    }
+    for (int c = ALGO_PALETTE_END; c < 256; c++) {
+        tftBgClut[c] = rgb565ToClut(tftPalette565[COLOR_BLACK]);
+    }
+    // Load the background CLUT (256 ARGB8888 entries) once.
+    if (PFM_IS_DMA2D_READY()) {
+        WRITE_REG(hdma2d.Instance->BGCMAR, (uint32_t)tftBgClut);
+        MODIFY_REG(hdma2d.Instance->BGPFCCR, (DMA2D_BGPFCCR_CS | DMA2D_BGPFCCR_CCM),
+                   (255 << DMA2D_BGPFCCR_CS_Pos) | (DMA2D_CCM_ARGB8888 << DMA2D_BGPFCCR_CCM_Pos));
+        SET_BIT(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_START);
+        while ((hdma2d.Instance->BGPFCCR & DMA2D_BGPFCCR_START) != 0) {
+        }
+    }
+
+    // Characters (A4, two pixels per byte)
     int tftTmpIndex = 0;
 
     fgBigChars_ = &tftForeground[tftTmpIndex];
     const uint16_t* bigData = static_cast<const uint16_t*>(Font_Large.data);
 
     for (int ch = 0; ch < Font_Large.numberOfChars; ch++) {
+        uint8_t* glyph = fgBigChars_ + ch * Font_Large.height * TFT_FG_BIG_BYTES;
         int index = ch * Font_Large.height;
         for (int i = 0; i < Font_Large.height; i++) {
             uint32_t b = bigData[index + i];
-            for (int j = 0; j < Font_Large.width; j++) {
-                if ((b << j) & 0x8000) {
-                    tftForeground[tftTmpIndex++] = 0xff;
-                } else {
-                    tftForeground[tftTmpIndex++] = 0x0;
-                }
+            for (int j = 0; j < TFT_FG_BIG_STRIDE; j++) {
+                // j >= width is transparent padding.
+                uint8_t alpha = (j < Font_Large.width && ((b << j) & 0x8000)) ? 0x0f : 0x00;
+                setA4Pixel(glyph, i * TFT_FG_BIG_STRIDE + j, alpha);
             }
         }
+        tftTmpIndex += Font_Large.height * TFT_FG_BIG_BYTES;
     }
 
     tftTmpIndex /= 4;
@@ -186,17 +239,16 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     const uint16_t* smallData = static_cast<const uint16_t*>(Font_Small.data);
 
     for (int ch = 0; ch < Font_Small.numberOfChars; ch++) {
+        uint8_t* glyph = fgSmallChars_ + ch * Font_Small.height * TFT_FG_SMALL_BYTES;
         int index = ch * Font_Small.height;
         for (int i = 0; i < Font_Small.height; i++) {
             uint32_t b = smallData[index + i];
             for (int j = 0; j < Font_Small.width; j++) {
-                if ((b << j) & 0x8000) {
-                    tftForeground[tftTmpIndex++] = 0xff;
-                } else {
-                    tftForeground[tftTmpIndex++] = 0x0;
-                }
+                uint8_t alpha = ((b << j) & 0x8000) ? 0x0f : 0x00;
+                setA4Pixel(glyph, i * Font_Small.width + j, alpha);
             }
         }
+        tftTmpIndex += Font_Small.height * TFT_FG_SMALL_BYTES;
     }
 
     tftTmpIndex /= 4;
@@ -209,8 +261,8 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     tftTmpIndex += TFT_FOREGROUND_OSCILLO;
 
     fgAlgo_ = &tftForeground[tftTmpIndex];
-    memset(fgAlgo_, 0, 80 * 100);
-    tftTmpIndex += 80 * 100;
+    memset(fgAlgo_, 0, TFT_FOREGROUND_ALGO);
+    tftTmpIndex += TFT_FOREGROUND_ALGO;
 
     // Check tftTmpIndex here for tftForeground size
 
@@ -230,9 +282,9 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
 
     bgAlgo_ = &tftBackground[bgIndex];
 
-    memset(bgAlgo_, 0, 80 * 100 * 2);
+    memset(bgAlgo_, 0, 80 * 100);
     bgIndex += 80 * 100;
-    // Check bgIndex here for tftBackground size (must be multiplied by 2)
+    // Check bgIndex here for tftBackground size
 
     currentAction_.actionType = 0;
 }
@@ -419,15 +471,18 @@ void TftDisplay::processActionStep() {
 
             WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[currentAction_.param4]);
             MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
+            MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_A4);
             MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_A8);
             WRITE_REG(hdma2d.Instance->BGCOLR, tftPalette[currentAction_.param5]);
 
             offset = currentAction_.param2 * 240 + currentAction_.param1;
-            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 11);
+            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - TFT_FG_BIG_STRIDE);
             MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
+            // Glyph rows are padded to a 12-pixel (6-byte) stride; read all 12
+            // so no line offset is needed (the 12th column is transparent).
             MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
-            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (18 | (11 << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgBigChars_ + currentAction_.param3 * 18 * 11));
+            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (18 | (TFT_FG_BIG_STRIDE << DMA2D_POSITION_NLR_PL)));
+            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgBigChars_ + currentAction_.param3 * 18 * TFT_FG_BIG_BYTES));
             WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)bgCharAlpha_);
             WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
 
@@ -444,6 +499,7 @@ void TftDisplay::processActionStep() {
 
             WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[currentAction_.param4]);
             MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
+            MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_A4);
             MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_A8);
             WRITE_REG(hdma2d.Instance->BGCOLR, tftPalette[currentAction_.param5]);
             offset = currentAction_.param2 * 240 + currentAction_.param1;
@@ -451,7 +507,7 @@ void TftDisplay::processActionStep() {
             MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
             MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
             MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (12 | (8 << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgSmallChars_ + currentAction_.param3 * 12 * 8));
+            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgSmallChars_ + currentAction_.param3 * 12 * TFT_FG_SMALL_BYTES));
             WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)bgCharAlpha_);
             WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
 
@@ -490,19 +546,9 @@ void TftDisplay::processActionStep() {
         // 2 : DMA2D blend foreground+background => tftMemory
         switch (currentAction_.param3) {
         case 0:
-            // Clear the foreground trace buffer (hardware, no CPU).
-            if (PFM_IS_DMA2D_READY()) {
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
-                WRITE_REG(hdma2d.Instance->OCOLR, 0);
-
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
-                // Output is rgb565 (16 bits) and we fill A8 (8 bits) so we can divide the height by 2
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
-                           (((OSCILLO_MAX_HEIGHT + 2) / 2) | (OSCILLO_MAX_WIDTH << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(fgOscillo_));
-                PFM_START_DMA2D();
-                currentAction_.param3 = 1;
-            }
+            // Clear the foreground trace buffer (A4, CPU memset).
+            memset(fgOscillo_, 0, TFT_FOREGROUND_OSCILLO);
+            currentAction_.param3 = 1;
             break;
         case 1:
             // Draw the current trace into the freshly cleared foreground.
@@ -532,7 +578,8 @@ void TftDisplay::processActionStep() {
                 MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, OSCILLO_MAX_WIDTH - oscilloW_);
                 MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (oscilloH_ | (oscilloW_ << DMA2D_POSITION_NLR_PL)));
                 WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgOscillo_));
-                MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_RGB565);
+                MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_A4);
+                MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_L8);
                 WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)(bgOscillo_));
                 WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
                 PFM_START_DMA2D();
@@ -545,18 +592,9 @@ void TftDisplay::processActionStep() {
     case TFT_DRAW_ALGO:
         switch (currentAction_.param3) {
         case 0:
-            // Clear ALGO ON BackGround
-            if (PFM_IS_DMA2D_READY()) {
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
-                WRITE_REG(hdma2d.Instance->OCOLR, tftPalette565[COLOR_BLACK]);
-
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (80 << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(bgAlgo_));
-                PFM_START_DMA2D();
-
-                currentAction_.param3 = 1;
-            }
+            // Clear ALGO ON BackGround (L8, CPU memset).
+            memset(bgAlgo_, 0, 80 * 100);
+            currentAction_.param3 = 1;
             break;
         case 1:
             this->tftAlgo_->setBufferAdress(bgAlgo_);
@@ -570,21 +608,10 @@ void TftDisplay::processActionStep() {
             break;
         case 2:
             // And clean FG
-            // Clear ALGO ON Foreground
-            if (PFM_IS_DMA2D_READY()) {
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
-                WRITE_REG(hdma2d.Instance->OCOLR, tftPalette565[COLOR_BLACK]);
-
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
-                // 40 and not 80 because fgAlgo is a 8 bits buffer
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (40 << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(fgAlgo_));
-                PFM_START_DMA2D();
-
-                fgAlgoDirty_ = false;
-                currentAction_.param3 = 3;
-            }
-
+            // Clear ALGO ON Foreground (A4, CPU memset).
+            memset(fgAlgo_, 0, TFT_FOREGROUND_ALGO);
+            fgAlgoDirty_ = false;
+            currentAction_.param3 = 3;
             break;
         case 3:
             // Copy ALGO from BG to TFT
@@ -597,7 +624,8 @@ void TftDisplay::processActionStep() {
                 MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 80);
                 MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (80 << DMA2D_POSITION_NLR_PL)));
                 WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)fgAlgo_);
-                MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_RGB565);
+                MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_A4);
+                MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_L8);
                 WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)(bgAlgo_));
                 WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + algoY_ * 240 + algoX_));
                 PFM_START_DMA2D();
@@ -630,21 +658,11 @@ void TftDisplay::processActionStep() {
         currentAction_.param3 = 3;
         break;
     case TFT_CLEAR_ALGO_FG:
-        // Clear ALGO ON Foreground
-        if (PFM_IS_DMA2D_READY()) {
-            MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_R2M);
-            WRITE_REG(hdma2d.Instance->OCOLR, tftPalette565[COLOR_BLACK]);
-
-            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 0);
-            // 40 and not 80 because fgAlgo is a 8 bits buffer
-            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (40 << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(fgAlgo_));
-            PFM_START_DMA2D();
-
-            fgAlgoDirty_ = false;
-            currentAction_.actionType = TFT_DRAW_ALGO;
-            currentAction_.param3 = 3;
-        }
+        // Clear ALGO ON Foreground (A4, CPU memset).
+        memset(fgAlgo_, 0, TFT_FOREGROUND_ALGO);
+        fgAlgoDirty_ = false;
+        currentAction_.actionType = TFT_DRAW_ALGO;
+        currentAction_.param3 = 3;
         break;
     case TFT_HIGHTLIGHT_ALGO_IM:
         this->tftAlgo_->setFGBufferAdress(fgAlgo_);
@@ -770,8 +788,8 @@ void TftDisplay::processActionStep() {
             break;
         case 3:
             if (PFM_IS_DMA2D_READY()) {
-                // Restore the A8 mode used by the algorithm overlay.
-                MODIFY_REG(hdma2d.Instance->FGPFCCR, (DMA2D_FGPFCCR_CM | DMA2D_FGPFCCR_CS | DMA2D_FGPFCCR_CCM), DMA2D_INPUT_A8);
+                // Restore the A4 mode used by the foreground overlays.
+                MODIFY_REG(hdma2d.Instance->FGPFCCR, (DMA2D_FGPFCCR_CM | DMA2D_FGPFCCR_CS | DMA2D_FGPFCCR_CCM), DMA2D_INPUT_A4);
                 if (atPosition) {
                     setDirtyArea(currentAction_.param2, logo->height);
                 } else {
@@ -1214,9 +1232,9 @@ void TftDisplay::oscilloDrawTrace() {
     static_assert(OSCILLO_TRAIL_FRAMES <= 5, "trailAlpha table too small");
     for (int age = OSCILLO_TRAIL_FRAMES - 1; age >= 1; age--) {
         uint8_t slot = (latestSlot + OSCILLO_TRAIL_FRAMES - age) % OSCILLO_TRAIL_FRAMES;
-        uint8_t alpha = trailAlpha[age];
+        uint8_t alpha = (uint8_t)(trailAlpha[age] >> 4);
         for (int x = 0; x < width; x++) {
-            fgOscillo_[indexMiddle + x + oscilloHistory_[slot][x] * OSCILLO_MAX_WIDTH] = alpha;
+            setA4Pixel(fgOscillo_, indexMiddle + x + oscilloHistory_[slot][x] * OSCILLO_MAX_WIDTH, alpha);
         }
     }
 #endif
@@ -1224,14 +1242,14 @@ void TftDisplay::oscilloDrawTrace() {
     for (int x = 0; x < width - 1; x++) {
         if (oscilloSmoothedY_[x] < (oscilloSmoothedY_[x + 1] - 1)) {
             for (int oy = oscilloSmoothedY_[x]; oy < oscilloSmoothedY_[x + 1]; oy++) {
-                fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
+                setA4Pixel(fgOscillo_, indexMiddle + x + oy * OSCILLO_MAX_WIDTH, 0x0f);
             }
         } else if (oscilloSmoothedY_[x] > (oscilloSmoothedY_[x + 1] + 1)) {
             for (int oy = oscilloSmoothedY_[x]; oy > oscilloSmoothedY_[x + 1]; oy--) {
-                fgOscillo_[indexMiddle + x + oy * OSCILLO_MAX_WIDTH] = 0xff;
+                setA4Pixel(fgOscillo_, indexMiddle + x + oy * OSCILLO_MAX_WIDTH, 0x0f);
             }
         } else {
-            fgOscillo_[indexMiddle + x + oscilloSmoothedY_[x] * OSCILLO_MAX_WIDTH] = 0xff;
+            setA4Pixel(fgOscillo_, indexMiddle + x + oscilloSmoothedY_[x] * OSCILLO_MAX_WIDTH, 0x0f);
         }
     }
 }
@@ -1317,8 +1335,8 @@ void TftDisplay::setOscilloSize(uint8_t w, uint8_t h) {
 }
 
 void TftDisplay::drawOscilloBorder() {
-    memset(bgOscillo_, 0, OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT * 2);
-    const uint16_t oscilloColor = tftPalette565[COLOR_GRAY_DARK];
+    memset(bgOscillo_, COLOR_BLACK, OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT);
+    const uint8_t oscilloColor = COLOR_GRAY_DARK;
     for (int x = 0; x < oscilloW_; x++) {
         bgOscillo_[x] = oscilloColor;
         bgOscillo_[x + (oscilloH_ - 1) * OSCILLO_MAX_WIDTH] = oscilloColor;
