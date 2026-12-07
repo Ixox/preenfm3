@@ -59,13 +59,12 @@ uint16_t tftPalette565[NUMBER_OF_TFT_COLORS];
 
 // Convert a memory-order RGB565 value (as stored in tftMemory / tftPalette565)
 // into an ARGB8888 CLUT word that the DMA2D turns back into the same RGB565
-// pixel.  The DMA2D writes RGB565 little-endian while the panel reads it
-// big-endian, so the value is pre-compensated (see generateLogoTables.py).
+// pixel.  Expand the memory-order value's fields to 8 bits without swapping;
+// the DMA2D's little-endian write matches the panel's big-endian read.
 static uint32_t rgb565ToClut(uint16_t mem565) {
-    uint16_t v = (uint16_t)(((mem565 & 0xFF) << 8) | ((mem565 >> 8) & 0xFF));
-    uint8_t r8 = (uint8_t)(((v >> 11) & 0x1F) << 3);
-    uint8_t g8 = (uint8_t)(((v >> 5) & 0x3F) << 2);
-    uint8_t b8 = (uint8_t)((v & 0x1F) << 3);
+    uint8_t r8 = (uint8_t)(((mem565 >> 11) & 0x1F) << 3);
+    uint8_t g8 = (uint8_t)(((mem565 >> 5) & 0x3F) << 2);
+    uint8_t b8 = (uint8_t)((mem565 & 0x1F) << 3);
     return 0xFF000000u | ((uint32_t)r8 << 16) | ((uint32_t)g8 << 8) | b8;
 }
 
