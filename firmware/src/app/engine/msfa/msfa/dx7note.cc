@@ -221,6 +221,18 @@ void Dx7Note::initPortamento(const Dx7Note &srcNote) {
     }
 }
 
+void Dx7Note::savePortamento(int32_t out[6]) const {
+    for (int i=0;i<6;i++) {
+        out[i] = porta_curpitch_[i];
+    }
+}
+
+void Dx7Note::restorePortamento(const int32_t in[6]) {
+    for (int i=0;i<6;i++) {
+        porta_curpitch_[i] = in[i];
+    }
+}
+
 void Dx7Note::compute(int32_t *buf, int32_t lfo_val, int32_t lfo_delay, const Controllers *ctrls) {
     // ==== PITCH ====
     uint32_t pmd = pitchmoddepth_ * lfo_delay;  // Q32

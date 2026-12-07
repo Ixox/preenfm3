@@ -153,6 +153,10 @@ public:
         return false;
     }
 
+    // Raw MIDI SysEx (leading F0 removed). Each engine decodes its own format.
+    virtual void handleSysex(const uint8_t* data, uint16_t size) {
+    }
+
     // Map a generic engine-parameter change to an outgoing CC/NRPN message.
     // `paramId` and `context` are engine-defined (e.g. parameter/operator).
     virtual bool midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const {

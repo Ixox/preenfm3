@@ -43,6 +43,10 @@ public:
     Dx7Note(TuningState *ts, MTSClient *mtsc);
     void init(const uint8_t patch[156], int midinote, int velocity, int channel, const Controllers *ctrls);
     void initPortamento(const Dx7Note &srcNote);
+    // preenFM3: snapshot/restore the portamento pitch so a monophonic note can
+    // glide from the previous note when init() resets porta_curpitch_.
+    void savePortamento(int32_t out[6]) const;
+    void restorePortamento(const int32_t in[6]);
 
     // Note: this _adds_ to the buffer. Interesting question whether it's
     // worth it...

@@ -34,9 +34,29 @@ FmCore dx7Core;
 
 static TuningState* dx7Tuning;
 
+// DX7 function parameters (group 2). Stored per timbre, not part of the voice
+// program; only changed through SysEx or the mapped CCs.
+struct Dx7FunctionParams {
+    uint8_t monoPoly;
+    uint8_t pitchBendRange;
+    uint8_t pitchBendStep;
+    uint8_t portamentoMode;
+    uint8_t portamentoGliss;
+    uint8_t portamentoTime;
+    uint8_t modWheelRange;
+    uint8_t modWheelAssign;
+    uint8_t footRange;
+    uint8_t footAssign;
+    uint8_t breathRange;
+    uint8_t breathAssign;
+    uint8_t aftertouchRange;
+    uint8_t aftertouchAssign;
+};
+
 struct Dx7TimbreState {
     Controllers controllers;
     Lfo lfo;
+    Dx7FunctionParams function;
     int32_t lfoValue;
     int32_t lfoDelay;
     uint8_t blockPhase;
@@ -71,13 +91,35 @@ Dx7VoiceState::Dx7VoiceState() : noteObj(dx7Tuning, nullptr), bufferPos(N), acti
     }
 }
 
+static void dx7ApplyAssign(FmMod& mod, uint8_t range, uint8_t assign) {
+    mod.range = range;
+    mod.pitch = (assign & 0x01) != 0;
+    mod.amp = (assign & 0x02) != 0;
+    mod.eg = (assign & 0x04) != 0;
+}
+
+static void dx7TimbreApplyFunctionParams(Dx7TimbreState* state) {
+    Controllers& controllers = state->controllers;
+    const Dx7FunctionParams& f = state->function;
+
+    controllers.pitch_range_up = f.pitchBendRange;
+    controllers.pitch_range_dn = f.pitchBendRange;
+    controllers.pitch_step = f.pitchBendStep;
+    controllers.portamento_cc = f.portamentoTime;
+    controllers.portamento_gliss_cc = f.portamentoGliss != 0;
+
+    dx7ApplyAssign(controllers.wheel, f.modWheelRange, f.modWheelAssign);
+    dx7ApplyAssign(controllers.foot, f.footRange, f.footAssign);
+    dx7ApplyAssign(controllers.breath, f.breathRange, f.breathAssign);
+    dx7ApplyAssign(controllers.at, f.aftertouchRange, f.aftertouchAssign);
+
+    controllers.refresh();
+}
+
 void dx7TimbreInit(Dx7TimbreState* state) {
     Controllers& controllers = state->controllers;
 
     controllers.pitch_cc = 0x2000;
-    controllers.pitch_range_up = 3;
-    controllers.pitch_range_dn = 3;
-    controllers.pitch_step = 0;
     controllers.amp_mod = 0;
     controllers.pitch_mod = 0;
     controllers.eg_mod = 127;
@@ -86,17 +128,101 @@ void dx7TimbreInit(Dx7TimbreState* state) {
     controllers.foot_cc = 0;
     controllers.modwheel_cc = 0;
     controllers.portamento_enable_cc = false;
-    controllers.portamento_cc = 0;
-    controllers.portamento_gliss_cc = false;
     controllers.masterTune = 0;
     controllers.mpeEnabled = false;
     controllers.mpePitchBendRange = 24;
     controllers.core = &dx7Core;
-    controllers.refresh();
+
+    // DX7 function defaults: poly, +-3 semitone bend, mod wheel assigned to
+    // LFO pitch modulation, other controllers unassigned.
+    Dx7FunctionParams& f = state->function;
+    f.monoPoly = 0;
+    f.pitchBendRange = 3;
+    f.pitchBendStep = 0;
+    f.portamentoMode = 0;
+    f.portamentoGliss = 0;
+    f.portamentoTime = 0;
+    f.modWheelRange = 99;
+    f.modWheelAssign = 0x01;
+    f.footRange = 0;
+    f.footAssign = 0;
+    f.breathRange = 0;
+    f.breathAssign = 0;
+    f.aftertouchRange = 0;
+    f.aftertouchAssign = 0;
+
+    dx7TimbreApplyFunctionParams(state);
 
     state->lfoValue = 1 << 23;
     state->lfoDelay = 1 << 24;
     state->blockPhase = 0;
+}
+
+void dx7TimbreSetFunctionParam(Dx7TimbreState* state, uint8_t param, uint8_t value) {
+    Dx7FunctionParams& f = state->function;
+
+    switch (param) {
+    case DX7_FUNC_MONO_POLY:
+        f.monoPoly = value > 0;
+        break;
+    case DX7_FUNC_PITCH_BEND_RANGE:
+        f.pitchBendRange = value > 12 ? 12 : value;
+        break;
+    case DX7_FUNC_PITCH_BEND_STEP:
+        f.pitchBendStep = value > 12 ? 12 : value;
+        break;
+    case DX7_FUNC_PORTAMENTO_MODE:
+        f.portamentoMode = value > 0;
+        break;
+    case DX7_FUNC_PORTAMENTO_GLISS:
+        f.portamentoGliss = value > 0;
+        break;
+    case DX7_FUNC_PORTAMENTO_TIME:
+        f.portamentoTime = value > 99 ? 99 : value;
+        break;
+    case DX7_FUNC_MOD_WHEEL_RANGE:
+        f.modWheelRange = value > 99 ? 99 : value;
+        break;
+    case DX7_FUNC_MOD_WHEEL_ASSIGN:
+        f.modWheelAssign = value & 0x07;
+        break;
+    case DX7_FUNC_FOOT_RANGE:
+        f.footRange = value > 99 ? 99 : value;
+        break;
+    case DX7_FUNC_FOOT_ASSIGN:
+        f.footAssign = value & 0x07;
+        break;
+    case DX7_FUNC_BREATH_RANGE:
+        f.breathRange = value > 99 ? 99 : value;
+        break;
+    case DX7_FUNC_BREATH_ASSIGN:
+        f.breathAssign = value & 0x07;
+        break;
+    case DX7_FUNC_AFTERTOUCH_RANGE:
+        f.aftertouchRange = value > 99 ? 99 : value;
+        break;
+    case DX7_FUNC_AFTERTOUCH_ASSIGN:
+        f.aftertouchAssign = value & 0x07;
+        break;
+    default:
+        return;
+    }
+
+    dx7TimbreApplyFunctionParams(state);
+}
+
+bool dx7TimbreIsMono(Dx7TimbreState* state) {
+    return state != nullptr && state->function.monoPoly != 0;
+}
+
+void dx7TimbreSetFootController(Dx7TimbreState* state, float value) {
+    state->controllers.foot_cc = (int)(value * 127.0f);
+    state->controllers.refresh();
+}
+
+void dx7TimbreSetPortamentoEnable(Dx7TimbreState* state, bool enable) {
+    state->controllers.portamento_enable_cc = enable;
+    state->controllers.refresh();
 }
 
 void dx7TimbreKeyDown(Dx7TimbreState* state) {
@@ -146,6 +272,31 @@ void dx7VoiceStart(Dx7VoiceState* state, const uint8_t* program, uint8_t note, u
     // restarting its phases would click. Dexed does the same.
     if (program[136] != 0 && !voiceStolen) {
         state->noteObj.oscSync();
+    }
+
+    for (int i = 0; i < N; i++) {
+        state->buffer[i] = 0;
+    }
+    state->bufferPos = N;
+    state->active = true;
+    state->released = false;
+    state->note = note;
+    state->velocity = velocity;
+}
+
+void dx7VoiceStartMono(Dx7VoiceState* state, const uint8_t* program, uint8_t note, uint8_t velocity, uint8_t channel, Dx7TimbreState* ts) {
+    state->noteObj.tuning_state_ = dx7Tuning;
+
+    // Keep the previous pitch so the voice can glide to the new note.
+    int32_t savedPortamento[6];
+    bool glide = ts->controllers.portamento_enable_cc;
+    if (glide) {
+        state->noteObj.savePortamento(savedPortamento);
+    }
+
+    state->noteObj.init(program, note, velocity, channel, &ts->controllers);
+    if (glide) {
+        state->noteObj.restorePortamento(savedPortamento);
     }
 
     for (int i = 0; i < N; i++) {
@@ -222,6 +373,18 @@ void dx7VoiceUpdateParam(Dx7VoiceState* state, int paramId, int op) {
     }
 }
 
+void dx7VoiceUpdateProgramByte(Dx7VoiceState* state, int offset) {
+    if (state == nullptr || !state->active) {
+        return;
+    }
+    if (offset < 126) {
+        // Program blocks are 0 = OP6 .. 5 = OP1.
+        state->noteObj.updateOperator(offset / 21, state->velocity);
+    } else {
+        state->noteObj.updateGlobal();
+    }
+}
+
 void dx7VoiceReset(Dx7VoiceState* state) {
     if (state == nullptr) {
         return;
@@ -257,6 +420,76 @@ void getDx7EnvelopeDisplay(const uint8_t* program, uint8_t operatorNumber, Dx7En
         env->time[i] = (float)samples / 44100.0f;
         env->level[i] = (float)op[4 + i] / 99.0f;
     }
+}
+
+/*
+ * Decode a Yamaha SysEx message. The buffer holds the raw bytes with the
+ * leading F0 removed, so it starts at the Yamaha ID (0x43) and includes the
+ * trailing F7. Only the messages used by the DX7 voice/program editing path
+ * are accepted; the 32-voice bulk dump is intentionally ignored.
+ */
+bool dx7ParseSysex(const uint8_t* data, uint16_t size, Dx7SysexMessage* out) {
+    out->type = DX7_SYSEX_NONE;
+
+    if (size < 3 || data[0] != 0x43) {
+        return false;
+    }
+
+    const uint8_t subStatus = data[1] >> 4;
+    const uint8_t channel = data[1] & 0x0F;
+
+    if (subStatus == 0) {
+        // Bulk data. Format 0 is a single voice: 43 ss fmt msb lsb <155> ck F7.
+        if (data[2] != 0 || size < 162) {
+            return false;
+        }
+        const uint8_t* voice = data + 5;
+        int sum = 0;
+        for (int i = 0; i < 155; i++) {
+            sum += voice[i];
+        }
+        if (((-sum) & 0x7F) != voice[155]) {
+            return false;
+        }
+        out->type = DX7_SYSEX_VOICE_DUMP;
+        out->channel = channel;
+        out->voiceData = voice;
+        out->voiceSize = 155;
+        return true;
+    }
+
+    if (subStatus == 1) {
+        // Parameter change: 43 ss ggpp pppp dd [ck] F7. Some editors omit the
+        // checksum, so only validate it when a checksum byte is present.
+        if (size < 6) {
+            return false;
+        }
+        const uint8_t group = data[2] >> 2;
+        const uint16_t param = ((data[2] & 0x03) << 7) | data[3];
+        const uint8_t value = data[4];
+        if (data[5] != 0xF7) {
+            const int sum = data[2] + data[3] + data[4];
+            if (((-sum) & 0x7F) != data[5]) {
+                return false;
+            }
+        }
+        if (group == 0 && param < 156) {
+            out->type = DX7_SYSEX_VOICE_PARAM;
+            out->channel = channel;
+            out->param = (uint8_t)param;
+            out->value = value;
+            return true;
+        }
+        if (group == 2 && param >= DX7_FUNC_MONO_POLY && param <= DX7_FUNC_AFTERTOUCH_ASSIGN) {
+            out->type = DX7_SYSEX_FUNCTION_PARAM;
+            out->channel = channel;
+            out->param = (uint8_t)param;
+            out->value = value;
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void dx7EngineInit() {

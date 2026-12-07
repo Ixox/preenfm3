@@ -51,8 +51,9 @@ RingBuffer<uint8_t, 64> usartBufferIn;
 RingBuffer<uint8_t, 64> usartBufferOut;
 RingBuffer<AsyncAction, 32> asyncActions;
 
-// Let's have sysexBuffer in regular RAM.
-#define SYSEX_BUFFER_SIZE 32
+// Let's have sysexBuffer in regular RAM. 256 bytes covers a single voice dump;
+// larger messages are ignored.
+#define SYSEX_BUFFER_SIZE 256
 uint8_t sysexBuffer[SYSEX_BUFFER_SIZE];
 
 MidiDecoder::MidiDecoder() {
@@ -151,10 +152,9 @@ void MidiDecoder::newByte(unsigned char byte) {
             }
             if (byte == MIDI_SYSEX_END) {
                 if (currentEventState_.index < SYSEX_BUFFER_SIZE) {
-                    // End of sysex =>Analyse Sysex
-                    if (this->analyseSysexBuffer(sysexBuffer, currentEventState_.index) == 1) {
-                        currentEventState_.eventState = MIDI_EVENT_COMPLETE;
-                    }
+                    // End of sysex: forward the raw bytes to the engine, which
+                    // decodes its own format.
+                    this->forwardSysex(sysexBuffer, currentEventState_.index);
                 }
                 currentEventState_.eventState = MIDI_EVENT_WAITING;
                 currentEventState_.index = 0;
@@ -472,12 +472,10 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
     case CC_BANK_SELECT_LSB:
         bankNumberLSB_[timbre] = midiEvent.value[1];
         break;
-    case CC_MODWHEEL: {
-        struct MidiData data = {MIDI_DATA_CC, midiEvent.channel, midiEvent.value[0], midiEvent.value[1], 0, 0};
-        this->synth_->getTimbre(timbre)->midiData(data);
-        return;
-    }
-    case CC_BREATH: {
+    case CC_MODWHEEL:
+    case CC_BREATH:
+    case CC_FOOT: {
+        // Controllers forwarded to the engine even when MIDI receive is off.
         struct MidiData data = {MIDI_DATA_CC, midiEvent.channel, midiEvent.value[0], midiEvent.value[1], 0, 0};
         this->synth_->getTimbre(timbre)->midiData(data);
         return;
@@ -507,6 +505,12 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
             this->synth_->allNoteOff(timbre);
             omniOn_[timbre] = true;
         }
+        break;
+    case CC_MONO_ON:
+        // Mono mode: stop the held notes, the engine switches to mono when the
+        // CC is forwarded below.
+        this->synth_->stopArpegiator(timbre);
+        this->synth_->allNoteOff(timbre);
         break;
     case CC_RESET:
         this->synth_->stopArpegiator(timbre);
@@ -824,22 +828,11 @@ void MidiDecoder::sendMidiDin5Out() {
 }
 
 /*
- * Allow to conserve same MIDI nrpn even when order are changed
+ * Forward a complete SysEx message to the current timbre's engine. The engine
+ * decodes its own format.
  */
-uint8_t MidiDecoder::analyseSysexBuffer(uint8_t* sysexBuffer, uint16_t size) {
-    if (sysexBuffer[0] == 0x7d) {
-        switch (sysexBuffer[1]) {
-        case 1:
-        case 2:
-        case 3:
-        case 4:
-        case 5:
-        case 6:
-            this->synth_->setNewMixerValueFromMidi(sysexBuffer[1] - 1, MIXER_VALUE_VOLUME, (float)sysexBuffer[2] * INV127);
-            return 1;
-        }
-    }
-    return 0;
+void MidiDecoder::forwardSysex(const uint8_t* data, uint16_t size) {
+    this->synth_->getTimbre(currentTimbre_)->handleSysex(data, size);
 }
 
 /**

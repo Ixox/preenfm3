@@ -69,6 +69,7 @@ public:
     }
     void engineParamChanged(int paramId, int context, float oldValue, float newValue) override;
     bool midiData(int timbre, const struct MidiData& data) override;
+    void handleSysex(const uint8_t* data, uint16_t size) override;
     bool midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const override;
     bool supportsStepSequencer() const override {
         return false;
@@ -86,7 +87,7 @@ public:
 
 private:
     bool midiCcData(uint8_t cc, uint8_t value);
-    void startVoice(Voice* voice, const uint8_t* program, uint8_t note, uint8_t velocity, uint32_t index);
+    void startVoice(Voice* voice, const uint8_t* program, uint8_t note, uint8_t velocity, uint32_t index, bool mono);
     void updateVoiceProgram(Voice* voice, const uint8_t* program);
     void renderVoice(Voice* voice);
 

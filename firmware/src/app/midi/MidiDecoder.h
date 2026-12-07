@@ -117,7 +117,7 @@ public:
 private:
     void sendMidiParamFeedback(int timbre, const struct MidiParamMessage& message);
     void prepareNrpn(uint8_t channel, uint16_t param, uint16_t value);
-    uint8_t analyseSysexBuffer(uint8_t* sysexBuffer, uint16_t size);
+    void forwardSysex(const uint8_t* data, uint16_t size);
     bool enqueueAsyncAction(const AsyncAction& action);
     void processNrpnResponseChunk();
 

@@ -115,6 +115,10 @@ public:
 
     bool midiData(const struct MidiData& data);
 
+    void handleSysex(const uint8_t* data, uint16_t size) {
+        engineImpl_->handleSysex(data, size);
+    }
+
     bool midiPatchParam(int timbre, int index, struct MidiParamMessage& out) const {
         return engineImpl_->midiPatchParam(timbre, index, out);
     }

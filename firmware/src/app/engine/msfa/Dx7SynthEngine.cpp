@@ -76,6 +76,22 @@ bool Dx7SynthEngine::midiData(int timbre, const MidiData& data) {
         case CC_BREATH:
             dx7TimbreSetController(dx7State_, MATRIX_SOURCE_BREATH, data.ccValue * (1.0f / 127.0f));
             return true;
+        case CC_FOOT:
+            dx7TimbreSetFootController(dx7State_, data.ccValue * (1.0f / 127.0f));
+            return true;
+        case CC_GLIDE:
+            // CC5 is the DX7 portamento time.
+            dx7TimbreSetFunctionParam(dx7State_, DX7_FUNC_PORTAMENTO_TIME, (uint8_t)(((int)data.ccValue * 99 + 63) / 127));
+            return true;
+        case CC_PORTAMENTO_SWITCH:
+            dx7TimbreSetPortamentoEnable(dx7State_, data.ccValue >= 64);
+            return true;
+        case CC_MONO_ON:
+            dx7TimbreSetFunctionParam(dx7State_, DX7_FUNC_MONO_POLY, 1);
+            return true;
+        case CC_POLY_ON:
+            dx7TimbreSetFunctionParam(dx7State_, DX7_FUNC_MONO_POLY, 0);
+            return true;
         default:
             return midiCcData(data.cc, data.ccValue);
         }
@@ -87,6 +103,43 @@ bool Dx7SynthEngine::midiData(int timbre, const MidiData& data) {
         return true;
     default:
         return false;
+    }
+}
+
+void Dx7SynthEngine::handleSysex(const uint8_t* data, uint16_t size) {
+    Dx7SysexMessage message;
+    if (!dx7ParseSysex(data, size, &message)) {
+        return;
+    }
+
+    uint8_t* program = program_[timbreNumber_];
+
+    switch (message.type) {
+    case DX7_SYSEX_VOICE_PARAM:
+        if (message.param >= DX7_PROGRAM_SIZE) {
+            return;
+        }
+        program[message.param] = message.value;
+        for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
+            Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
+            dx7VoiceUpdateProgramByte(getDx7VoiceState(voice->slot()), message.param);
+        }
+        if (message.param >= 137 && message.param <= 143) {
+            // LFO globals are cached per timbre.
+            dx7TimbreLoadProgram(dx7State_, program);
+        }
+        break;
+    case DX7_SYSEX_FUNCTION_PARAM:
+        dx7TimbreSetFunctionParam(dx7State_, message.param, message.value);
+        break;
+    case DX7_SYSEX_VOICE_DUMP:
+        memcpy(program, message.voiceData, 155);
+        // Dexed expects a 156th byte holding the operator on/off bitmask.
+        program[155] = 0x3F;
+        afterNewParamsLoad();
+        break;
+    default:
+        break;
     }
 }
 
@@ -209,7 +262,7 @@ void Dx7SynthEngine::noteOffVoiceQuick(Voice* voice) {
     killVoice(voice);
 }
 
-void Dx7SynthEngine::startVoice(Voice* voice, const uint8_t* program, uint8_t note, uint8_t velocity, uint32_t index) {
+void Dx7SynthEngine::startVoice(Voice* voice, const uint8_t* program, uint8_t note, uint8_t velocity, uint32_t index, bool mono) {
     Dx7VoiceState* state = getDx7VoiceState(voice->slot());
     bool voiceStolen = isDx7VoiceActive(state);
 
@@ -235,7 +288,11 @@ void Dx7SynthEngine::startVoice(Voice* voice, const uint8_t* program, uint8_t no
         transposedNote = 127;
     }
 
-    dx7VoiceStart(state, program, (uint8_t)transposedNote, velocity, 1, dx7State_, voiceStolen);
+    if (mono) {
+        dx7VoiceStartMono(state, program, (uint8_t)transposedNote, velocity, 1, dx7State_);
+    } else {
+        dx7VoiceStart(state, program, (uint8_t)transposedNote, velocity, 1, dx7State_, voiceStolen);
+    }
 }
 
 void Dx7SynthEngine::updateVoiceProgram(Voice* voice, const uint8_t* program) {
@@ -265,16 +322,23 @@ void Dx7SynthEngine::noteOn(char note, char velocity) {
 
     dx7TimbreKeyDown(dx7State_);
 
-    int voiceToUse = timbre_->allocateVoice(note);
+    bool mono = dx7TimbreIsMono(dx7State_);
+    int voiceToUse;
+    if (mono && timbre_->numberOfVoices_ > 0) {
+        // Monophonic mode reuses a single voice.
+        voiceToUse = timbre_->voiceNumber_[0];
+    } else {
+        voiceToUse = timbre_->allocateVoice(note);
+    }
     if (voiceToUse == -1) {
         return;
     }
     timbre_->clearMpeMapping(voiceToUse);
 
-    startVoice(timbre_->voices_[voiceToUse], program_[timbreNumber_], note, velocity, timbre_->voiceIndex_++);
+    startVoice(timbre_->voices_[voiceToUse], program_[timbreNumber_], note, velocity, timbre_->voiceIndex_++, mono);
 
     timbre_->lastPlayedNote_ = voiceToUse;
-    if (note <= timbre_->lowerNote_ || timbre_->lowerNoteReleased_) {
+    if (note <= timbre_->lowerNote_ || timbre_->lowerNoteReleased_ || mono) {
         timbre_->lowerNote_ = note;
         timbre_->lowerNoteReleased_ = false;
         timbre_->lowerNoteFrequency_ = diatonicScaleFrequency[(int)note];
@@ -286,7 +350,8 @@ void Dx7SynthEngine::noteOff(char note) {
         timbre_->lowerNoteReleased_ = true;
     }
 
-    for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
+    int voiceCount = dx7TimbreIsMono(dx7State_) ? 1 : (int)timbre_->numberOfVoices_;
+    for (int k = 0; k < voiceCount; k++) {
         int n = timbre_->voiceNumber_[k];
 
         if (!timbre_->voices_[n]->isPlaying()) {
