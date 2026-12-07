@@ -64,6 +64,88 @@ int32_t readDisplayCounterAnim = 0;
 extern int32_t writeDisplayCounter;
 int32_t writeDisplayCounterAnim = 0;
 
+// Centred status popup: black panel with a 1px white border, plus a green
+// progress bar with a white outline for the format/flash messages.
+static const int POPUP_X = 20;
+static const int POPUP_Y = 110;
+static const int POPUP_W = 200;
+static const int POPUP_H = 100;
+
+static const int TITLE_Y = 130;
+static const int ERROR_Y = 168;
+
+static const int BAR_X = 40;
+static const int BAR_Y = 170;
+static const int BAR_W = 160;
+static const int BAR_H = 10;
+
+static int barFilledPx = 0;
+
+static int textLen(const char* s) {
+    int n = 0;
+    while (s[n] != 0) {
+        n++;
+    }
+    return n;
+}
+
+static int intDigits(int v) {
+    int n = 1;
+    while (v >= 10) {
+        v /= 10;
+        n++;
+    }
+    return n;
+}
+
+// Clears only a text row inside the popup and prints `s` centred horizontally.
+static void popupText(const char* s, int y, TFT_COLOR color) {
+    const int len = textLen(s);
+    const int x = (TFT_WIDTH - len * Font_Large.stepX) / 2;
+    tft.fillArea(POPUP_X + 1, y, POPUP_W - 2, Font_Large.stepY, COLOR_BLACK);
+    tft.setCharBackgroundColor(COLOR_BLACK);
+    tft.setCharColor(color);
+    tft.setCursorInPixel(x, y);
+    tft.print(s);
+}
+
+static void popupFrame() {
+    tft.fillArea(POPUP_X, POPUP_Y, POPUP_W, POPUP_H, COLOR_BLUE_DARK);
+    tft.fillArea(POPUP_X + 1, POPUP_Y + 1, POPUP_W - 2, POPUP_H - 2, COLOR_BLACK);
+}
+
+// White-outlined black trough, and resets the fill position.
+static void popupBarFrame() {
+    tft.fillArea(BAR_X - 2, BAR_Y - 2, BAR_W + 4, BAR_H + 4, COLOR_WHITE);
+    tft.fillArea(BAR_X, BAR_Y, BAR_W, BAR_H, COLOR_BLACK);
+    barFilledPx = 0;
+}
+
+// Fills only the delta so the bar grows without redrawing (no flicker).
+static void popupBarSet(int percent) {
+    if (percent < 0) {
+        percent = 0;
+    } else if (percent > 100) {
+        percent = 100;
+    }
+    const int target = percent * BAR_W / 100;
+    if (target > barFilledPx) {
+        tft.fillArea(BAR_X + barFilledPx, BAR_Y, target - barFilledPx, BAR_H, COLOR_GREEN);
+        barFilledPx = target;
+    }
+}
+
+static void popupError(const char* label, int code) {
+    const int len = textLen(label) + intDigits(code);
+    const int x = (TFT_WIDTH - len * Font_Large.stepX) / 2;
+    tft.fillArea(POPUP_X + 1, BAR_Y - 2, POPUP_W - 2, BAR_H + 4, COLOR_BLACK);
+    tft.setCharBackgroundColor(COLOR_BLACK);
+    tft.setCharColor(COLOR_RED);
+    tft.setCursorInPixel(x, ERROR_Y);
+    tft.print(label);
+    tft.print(code);
+}
+
 class BootloaderEncoderListener : public EncodersListener {
     void buttonPressed(int button);
     void encoderTurned(int encoder, int ticks) {};
@@ -159,7 +241,6 @@ void bootloaderLoop() {
         tft.setCharColor(COLOR_WHITE);
         tft.printSmallChars("SELECT");
         HAL_Delay(25);
-
 
         tft.setCharColor(COLOR_GRAY_LIGHT);
         tft.setCursorSmallChar(7, 8);
@@ -302,45 +383,35 @@ void flashFirmware(const FirmwarePFM3File* pfm2File) {
     uint32_t retFlash;
 
     if (fatFSResult == FR_OK) {
-        tft.setCursor(6, 10);
-        tft.print("Flashing");
+        popupFrame();
+        popupText("Flashing", TITLE_Y, COLOR_WHITE);
+        popupBarFrame();
         HAL_Delay(20);
-        tft.setCharColor(COLOR_GRAY_LIGHT);
 
         while (offset < size) {
             float percent = offset * 100 / size;
-            tft.setCursor(9, 11);
-            tft.print((int)percent);
-            tft.print("%");
+            popupBarSet((int)percent);
             HAL_Delay(10);
 
             f_read(&firmwareFile, (void*)d2Buffer, BLOCK_SIZE_UINT8, &byteRead);
             sizeToFlash = ((byteRead + 3) / 4);
             retFlash = FLASH_If_Write(flashAdress, d2Buffer, sizeToFlash);
             if (retFlash != FLASHIF_OK) {
-                tft.setCharColor(COLOR_RED);
-                tft.setCursor(6, 12);
-                tft.print("#Error#");
-                tft.print((int)retFlash);
+                popupError("#Error# ", (int)retFlash);
                 HAL_Delay(50);
             }
             offset += byteRead;
             flashAdress += BLOCK_SIZE_UINT8;
         }
 
-        tft.setCursor(9, 11);
-        tft.print("100%");
-        HAL_Delay(10);
+        popupBarSet(100);
+        popupText("SUCCESS", TITLE_Y, COLOR_GREEN);
+        HAL_Delay(1500);
 
-        tft.setCharColor(COLOR_GREEN);
-        tft.setCursor(7, 12);
-        tft.print("Success");
-        tft.setCharColor(COLOR_WHITE);
         reboot();
     } else {
-        tft.setCharColor(COLOR_RED);
-        tft.setCursor(6, 12);
-        tft.print("#Error#");
+        popupFrame();
+        popupError("#Error# ", (int)fatFSResult);
         while (1)
             ;
     }
@@ -350,10 +421,9 @@ void formatFlash(int firmwareSize) {
     FLASH_EraseInitTypeDef pEraseInit;
     uint32_t SectorError;
 
-    tft.setCharBackgroundColor(COLOR_BLACK);
-    tft.setCharColor(COLOR_YELLOW);
-    tft.setCursor(6, 10);
-    tft.print("Formatting");
+    popupFrame();
+    popupText("Formatting", TITLE_Y, COLOR_WHITE);
+    popupBarFrame();
     HAL_Delay(20);
 
     // Erase every 128 KB sector touched by the firmware. The user area starts
@@ -368,11 +438,7 @@ void formatFlash(int firmwareSize) {
         bool bank2 = sectorAddress >= ADDR_FLASH_SECTOR_0_BANK2;
         uint32_t bankBase = bank2 ? ADDR_FLASH_SECTOR_0_BANK2 : ADDR_FLASH_SECTOR_0_BANK1;
 
-        tft.setCharColor(COLOR_GRAY_LIGHT);
-        tft.setCursor(9, 11);
-        tft.print((k + 1));
-        tft.print("/");
-        tft.print(number);
+        popupBarSet((k + 1) * 100 / number);
         HAL_Delay(30);
 
         HAL_FLASH_Unlock();
@@ -385,10 +451,7 @@ void formatFlash(int firmwareSize) {
         pEraseInit.Banks = bank2 ? FLASH_BANK_2 : FLASH_BANK_1;
 
         if (HAL_FLASHEx_Erase(&pEraseInit, &SectorError) != HAL_OK) {
-            tft.setCharColor(COLOR_RED);
-            tft.setCursor(6, 12);
-            tft.print("#Error#");
-            tft.print((int)SectorError);
+            popupError("#Error# ", (int)SectorError);
             while (1)
                 ;
         }
@@ -396,16 +459,14 @@ void formatFlash(int firmwareSize) {
         HAL_FLASH_Lock();
     }
 
-    tft.fillArea(0, 200, 240, 60, COLOR_BLACK);
     HAL_Delay(5);
 }
 
 // https://community.st.com/s/article/STM32H7-bootloader-jump-from-application
 void jumpToBootloader(void) {
-    tft.setCharColor(COLOR_YELLOW);
-    tft.setCursor(4, 12);
-    tft.print("- DFU MODE -");
-    HAL_Delay(1000);
+    popupFrame();
+    popupText("DFU MODE", TITLE_Y, COLOR_WHITE);
+    HAL_Delay(1500);
 
     uint32_t i = 0;
     void (*SysMemBootJump)(void);
@@ -446,10 +507,9 @@ void jumpToBootloader(void) {
 }
 
 void reboot() {
-    tft.setCharColor(COLOR_YELLOW);
-    tft.setCursor(5, 12);
-    tft.print("- REBOOT -");
-    HAL_Delay(2500);
+    popupFrame();
+    popupText("Rebooting...", TITLE_Y, COLOR_WHITE);
+    HAL_Delay(1500);
     __set_MSP(*(__IO uint32_t*)0x08000000);
     NVIC_SystemReset();
     while (1)
