@@ -35,6 +35,9 @@
 #include "usb_console.h"
 #include "usb_glue.h"
 
+#include "PreenSampRecorder.h"
+#include "sd_profiler.h"
+
 extern UART_HandleTypeDef huart1;
 extern SAI_HandleTypeDef hsai_BlockA1;
 extern SAI_HandleTypeDef hsai_BlockB1;
@@ -103,6 +106,9 @@ void dependencyInjection();
 void preenfm3Init() {
 
     uint32_t erreurSD = preenfm3LibInitSD();
+
+    // Temporary SD profiling (doc/usb_drops.md, Phase C).
+    sdProfInit();
 
     tft.init(&tftAlgo);
     ILI9341_Init();
@@ -181,6 +187,7 @@ void preenfm3Init() {
 // Some tasks self-pace with HAL_GetTick() (oscillo every 125 ms, CPU display
 // every 1 s). Audio does not run here; it runs from the SAI DMA IRQ.
 void preenfm3Loop() {
+    const SdProfStamp loopStart = sdProfStart();
     uint32_t currentMillis = HAL_GetTick();
 
     /*
@@ -192,6 +199,9 @@ void preenfm3Loop() {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         synth.getTimbre(t)->mainLoopTask();
     }
+
+    // USB sampler: open/write/close the WAV in the main loop (FatFs).
+    sampRecorderTask();
 
     // Always process actions if any from the encoders and button
     encoders.processActions();
@@ -322,6 +332,7 @@ void preenfm3Loop() {
             }
         }
     }
+    sdProfEnd(SD_PROF_LOOP, loopStart);
 }
 
 // Two execution contexts: this 1 kHz SysTick ISR does only short, deterministic
@@ -344,6 +355,10 @@ void preenfm3Loop() {
 void preenfm3Tic() {
 
     usbAudioPlaybackDrain();
+    // Keep the UAC2 capture IN FIFO fed from the 1 kHz tick: the host derives
+    // its playback rate from that stream (implicit feedback), so starving it
+    // while the main loop loads a preset makes the host slow its OUT stream.
+    usbAudioTask();
 
     if (unlikely(!readyForTFT)) {
         return;
@@ -419,10 +434,80 @@ static void mixUsbPlayback(int32_t* w1, int32_t* w2, int32_t* w3) {
     }
 }
 
+// Audio ISR health. The SAI refills one 32-sample half every ~668 us. A gap
+// of 2 ms or more means at least one block was missed: the DAC repeated a
+// buffer, an audible click that pb_underruns cannot see. The tick counter is
+// used alone: it is authoritative and does not wrap for 49 days. A cycle-based
+// version was tried and removed because its 1000 us cap produced false
+// positives even while idle.
+static volatile uint32_t audioIsrLate = 0;
+static volatile uint32_t audioIsrMaxGapMs = 0;
+static volatile uint32_t audioIsrCalls = 0;
+static volatile uint32_t audioIsrPerMsMax = 0;
+static uint32_t audioIsrCountThisMs = 0;
+static uint32_t audioIsrLastTick = 0;
+
+static inline void audioIsrHealthCheck(void) {
+    audioIsrCalls++;
+    const uint32_t now = HAL_GetTick();
+    // The DAC asks for 32 samples every 0.67 ms, so a millisecond never needs
+    // more than 2 audio ISR entries. A larger number means the DMA callbacks
+    // fired more often than the DAC consumed, which both steals frames from
+    // the USB playback ring and refills the DAC buffer twice.
+    if (now != audioIsrLastTick) {
+        if (audioIsrCountThisMs > audioIsrPerMsMax) {
+            audioIsrPerMsMax = audioIsrCountThisMs;
+        }
+        audioIsrCountThisMs = 0;
+    }
+    audioIsrCountThisMs++;
+    if (audioIsrLastTick != 0) {
+        const uint32_t gap = now - audioIsrLastTick;
+        if (gap > audioIsrMaxGapMs) {
+            audioIsrMaxGapMs = gap;
+        }
+        if (gap >= 2) {
+            audioIsrLate++;
+        }
+    }
+    audioIsrLastTick = now;
+}
+
+unsigned int preenfm3AudioIsrLate(void) {
+    return audioIsrLate;
+}
+
+void preenfm3ClearAudioIsrLate(void) {
+    audioIsrLate = 0;
+    audioIsrMaxGapMs = 0;
+    audioIsrCalls = 0;
+    audioIsrPerMsMax = 0;
+    audioIsrCountThisMs = 0;
+    audioIsrLastTick = 0;
+}
+
+/* Total audio ISR entries (both SAI DMA callbacks). At 47916 Hz with 32-sample
+   halves this is ~1497 per second; anything higher means the audio ISR runs
+   more often than the DAC consumes, which would drain the USB playback ring. */
+unsigned int preenfm3AudioIsrCalls(void) {
+    return audioIsrCalls;
+}
+
+/* Most audio ISR entries seen inside a single millisecond. 2 is the normal
+   maximum (32-sample halves at 48 kHz). */
+unsigned int preenfm3AudioIsrPerMsMax(void) {
+    return audioIsrPerMsMax;
+}
+
+unsigned int preenfm3AudioIsrMaxGapMs(void) {
+    return audioIsrMaxGapMs;
+}
+
 // Audio ISR (DMA complete): the first half is playing, so refill the second
 // half. Missing this deadline glitches the audio.
 void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef* hsai) {
     if (hsai == &hsai_BlockA1) {
+        audioIsrHealthCheck();
         preenfm3DecodeMidiIn();
 
         saturatedOutput |= synth.buildNewSampleBlock(&waveform1[64], &waveform2[64], &waveform3[64]);
@@ -438,6 +523,7 @@ void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef* hsai) {
 // in the firmware; never block or allocate here.
 void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef* hsai) {
     if (hsai == &hsai_BlockA1) {
+        audioIsrHealthCheck();
         preenfm3DecodeMidiIn();
 
         saturatedOutput |= synth.buildNewSampleBlock(waveform1, waveform2, waveform3);

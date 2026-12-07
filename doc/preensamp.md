@@ -1,6 +1,6 @@
-# Rompler engine — design and implementation plan
+# PreenSamp engine — design and implementation plan
 
-The **ROM** engine (`RomplerEngine`) is a sample-playback engine: it reads WAV
+The **PreenSamp** engine (`PreenSampEngine`) is a sample-playback engine: it reads WAV
 files from `0:/samples/` on the SD card, pitches them across the keyboard and
 renders at `PREENFM_FREQUENCY` (47916 Hz). It is registered beside PFM3, DX7,
 BYOS and 909 through [EngineList.def](../firmware/src/app/engine/EngineList.def)
@@ -196,29 +196,29 @@ the measurements are recorded and the SD driver busy-waits have timeouts.
 
 ### Phase 1 — Skeleton and registration ✅ (done)
 
-Files under `firmware/src/app/engine/rompler/`:
+Files under `firmware/src/app/engine/preensamp/`:
 
 | File | Purpose |
 |------|---------|
-| `RomplerEngine.h/.cpp` | `RomplerEngine : public SynthEngine` |
-| `EditorRompler.h/.cpp` | `EditorRompler : public EditorEngine` |
-| `RomplerRegistration.cpp` | `EngineDescriptor` + editor singleton |
-| `RomplerParams.h` | root note, level, attack, release |
+| `PreenSampEngine.h/.cpp` | `PreenSampEngine : public SynthEngine` |
+| `EditorPreenSamp.h/.cpp` | `EditorPreenSamp : public EditorEngine` |
+| `PreenSampRegistration.cpp` | `EngineDescriptor` + editor singleton |
+| `PreenSampParams.h` | root note, level, attack, release |
 | `CMakeLists.txt` | glob sources, include dir |
 
 Registration:
 
 - One line in [EngineList.def](../firmware/src/app/engine/EngineList.def):
-  `X(ROM, rompler, RomplerEngine, 6, rompler)` (stable id **6**).
-- Descriptor magics `0x524F4D51` ("ROMQ", current) and `0x524F4D50` ("ROMP",
-  legacy, no sample name); `displayName` `"ROMP"`.
-- `friend class RomplerEngine;` in
+  `X(PREENSAMP, preensamp, PreenSampEngine, 6, preensamp)` (stable id **6**).
+- Descriptor magic `0x50534D50` ("PSMP"); `displayName` `"PSAM"` (4 characters,
+  the Mixer value column holds 6 at most).
+- `friend class PreenSampEngine;` in
   [Timbre.h](../firmware/src/app/synth/Timbre.h) and
   [Voice.h](../firmware/src/app/synth/Voice.h).
 
 Sound engine:
 
-- `getMaxVoices() == ROMPLER_MAX_VOICES` (4): chords and overlapping release
+- `getMaxVoices() == PREENSAMP_MAX_VOICES` (4): chords and overlapping release
   tails play simultaneously. Each voice has its own phase and stream window.
 - The engine is **silent until a WAV is loaded** (no built-in fallback tone).
 - `voicesNextBlock()` renders every bound playing voice into its own
@@ -241,17 +241,17 @@ Sound engine:
 **Single-timbre enforcement:** last timbre to play a note owns the engine; the
 previous owner is silenced (a file-static owner index).
 
-**Verified on hardware:** ROM selectable in the Mixer; notes sound at the right
+**Verified on hardware:** PreenSamp selectable in the Mixer; notes sound at the right
 pitch; note-off stops cleanly.
 
 ### Phase 2 — WAV parsing and RAM playback ✅ (done)
 
-Files: `RomplerSample.h/.cpp` (shared single-instance sample + WAV loader).
+Files: `PreenSampSample.h/.cpp` (shared single-instance sample + WAV loader).
 
 - **WAV parser:** RIFF/WAVE, walks `fmt ` / `data` chunks. PCM only; 8/16/24/32
   bit (24→16, 32→16); mono or stereo (stereo mixed to mono). Any sample rate
   (resampled at playback).
-- **RAM buffer:** `int16` mono, up to `ROMPLER_MAX_FRAMES` = 49152 frames
+- **RAM buffer:** `int16` mono, up to `PREENSAMP_MAX_FRAMES` = 49152 frames
   (96 KiB) in `.ram_d1`. The whole short WAV is loaded there.
 - **Cache-safe load:** FatFs reads into a non-cacheable `.ram_d2c` chunk, the CPU
   copies/decodes into the `.ram_d1` buffer. `loaded` is cleared during the load
@@ -263,7 +263,7 @@ Files: `RomplerSample.h/.cpp` (shared single-instance sample + WAV loader).
 - **Parameters:** root note, level, attack, release, loop mode. The editor splits
   them across **Sample → Load / Env / Loop** sub-pages.
 - **Loading trigger:** the sample browser UI (Phase 4). The old
-  `romload` console command was removed; samples are selected on the ROM page.
+  `romload` console command was removed; samples are selected on the PreenSamp page.
 
 **Exit:** short WAVs play, pitch correctly, loop, and stop on note-off.
 
@@ -276,20 +276,20 @@ that failed to load.
 
 ### Phase 3 — Preload and streaming ✅ (done)
 
-Layout in `RomplerSample` (all in `.ram_d1`, 36 KiB total):
+Layout in `PreenSampSample` (all in `.ram_d1`, 36 KiB total):
 
-- **Resident preload window** — `ROMPLER_PRELOAD_FRAMES` = 2048 frames (4 KiB),
+- **Resident preload window** — `PREENSAMP_PRELOAD_FRAMES` = 2048 frames (4 KiB),
   **shared by all voices**. It holds frames `[preloadStart, preloadStart+frames)`
   where `preloadStart` is the sample's **start pointer**, not necessarily 0.
   `noteOn()` reads it from RAM, so a note always begins instantly, never on an
   SD read. When the start pointer changes, the window is reloaded (debounced
-  300 ms, `ROMPLER_PRELOAD_DEBOUNCE_MS`) by `romplerMaintenanceTask()` in the
+  300 ms, `PREENSAMP_PRELOAD_DEBOUNCE_MS`) by `sampMaintenanceTask()` in the
   main loop — moving the encoder does not hammer the SD. Until the reload
   completes, playback keeps using the previous window (`activeStart_` is latched
-  in `RomplerEngine`); it switches to the new start when the reload lands. If
+  in `PreenSampEngine`); it switches to the new start when the reload lands. If
   the new start is still inside the current window, it is adopted immediately.
-- **Per-voice double buffer** — `ROMPLER_MAX_VOICES` (4) voices, each with two
-  `ROMPLER_STREAM_HALF` = 2048-frame halves (8 KiB per voice, 32 KiB total).
+- **Per-voice double buffer** — `PREENSAMP_MAX_VOICES` (4) voices, each with two
+  `PREENSAMP_STREAM_HALF` = 2048-frame halves (8 KiB per voice, 32 KiB total).
   Each half records its absolute `halfStart` and `halfValid` frame count. The
   audio ISR reads the half covering the voice's play head; the main loop fills
   the other (and re-anchors the window when the head jumps, e.g. loop wrap).
@@ -327,32 +327,32 @@ Layout in `RomplerSample` (all in `.ram_d1`, 36 KiB total):
 
   So `0 %` means *no half completed in the window* (a resident short loop after
   its initial fill), not "the card is idle at a perfect speed". A real dropout —
-  `romplerReadFrame()` failing — forces 100 % directly.
+  `sampReadFrame()` failing — forces 100 % directly.
 
   It is a read-latency measure, not a bandwidth one: the number is large when a
   refill finished late, whatever the transfer size.
 
-Playback (`RomplerEngine::voicesNextBlock`, ISR): each voice reads absolute
-frame `i` via `romplerReadFrame(v, ...)` (preload, then that voice's double
+Playback (`PreenSampEngine::voicesNextBlock`, ISR): each voice reads absolute
+frame `i` via `sampReadFrame(v, ...)` (preload, then that voice's double
 buffer). It publishes `voice.playFrame` each block so the main loop knows where
 to read ahead.
 
-Main loop (`RomplerEngine::mainLoopTask` → `romplerMaintenanceTask` +
-`romplerStreamTask`, only the owning timbre):
-- first runs `romplerMaintenanceTask()`: if a start edit has settled for 300 ms,
+Main loop (`PreenSampEngine::mainLoopTask` → `sampMaintenanceTask` +
+`sampStreamTask`, only the owning timbre):
+- first runs `sampMaintenanceTask()`: if a start edit has settled for 300 ms,
   reload the preload window from the new start and latch it,
 - orders active voices by **least contiguous lookahead first**, so the
   most-starved (fast, high-pitched) voice is refilled ahead of the others,
 - anchors the needed half at the voice's play head (or right after the preload
   window while the head is inside it),
 - fills up to the whole remaining half, capped by a shared
-  **`ROMPLER_FILL_BUDGET_BYTES` = 8 KiB per iteration** across all voices, so a
+  **`PREENSAMP_FILL_BUDGET_BYTES` = 8 KiB per iteration** across all voices, so a
   single call cannot stall the UI,
 - keeps the lookahead half anchored so forward playback is seamless.
 
 **Pitch vs lookahead:** the read head advances
 `increment = (sampleRate / PREENFM_FREQUENCY) * 2^(semitones/12)` source frames
-per output frame, so a half holds `ROMPLER_STREAM_HALF / increment` output
+per output frame, so a half holds `PREENSAMP_STREAM_HALF / increment` output
 samples — ~43 ms at the root note but ~10 ms two octaves up. High notes therefore
 consume the buffer faster and need a higher refill rate; the 2048-frame halves
 and 8 KiB/iteration budget are sized to cover several octaves of headroom.
@@ -361,7 +361,7 @@ One shared `FIL` is used for all voices (each fill seeks to that voice's source
 offset). Per-voice `FIL`s are not viable because `FF_FS_TINY=0` puts a 512-byte
 window in every `FIL` and RAM_D2C is nearly full.
 
-Underrun: if a frame is not yet buffered, `romplerReadFrame()` returns false and
+Underrun: if a frame is not yet buffered, `sampReadFrame()` returns false and
 the engine outputs silence for it — never blocks the ISR.
 
 Serialization: all FatFs calls are in the main loop; the ISR never touches SD.
@@ -396,12 +396,12 @@ Mono 16-bit, one voice, one half = 2048 samples = two 1024-sample SD reads:
 
 `0 %` therefore means *nothing was read from the card in this window* (a fully
 preloaded sample after its first fill), not "the card was perfectly fast". A
-genuine underrun — `romplerReadFrame()` failing with no re-anchor in progress —
+genuine underrun — `sampReadFrame()` failing with no re-anchor in progress —
 forces 100 % directly. A frame missing *while* a half is being re-anchored is the
 refill moving the window under the head: it costs a sample or two, is masked by
 the envelope, and does not raise the alarm.
 
-`EditorRompler::slowTick()` shows the **peak** of the last window as a single
+`EditorPreenSamp::slowTick()` shows the **peak** of the last window as a single
 percentage at (60, 240) in small chars (`SD Load: 12%`), then resets it. Colour:
 green < 50, yellow < 90, red ≥ 90.
 
@@ -411,17 +411,18 @@ current main-loop load.
 
 ### Phase 4 — Editor ✅ (done)
 
-Two main-menu pages (bottom buttons): **Sample** and **Arp/Fx**. The **Sample**
-menu has three sub-pages, each with its own bottom buttons.
+Two main-menu pages (bottom buttons): **Play** and **Record**, plus the shared
+**Arp/Fx** page. The **Play** menu has three sub-pages, in this order:
+**Sample**, **Edit**, **Env**.
 
-**Sample → Load**
+**Play → Sample**
 
 | Encoder | Control |
 |---|---|
 | E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). Shows the full 8.3 base name. |
 | E4 | Root note |
 
-**Sample → Env**
+**Play → Env**
 
 | Encoder | Control |
 |---|---|
@@ -429,54 +430,100 @@ menu has three sub-pages, each with its own bottom buttons.
 | E2 | Release |
 | E3 | Level |
 
-**Sample → Loop**
+**Play → Edit**
 
 | Encoder | Control |
 |---|---|
-| E1 | **Start** (0–100 %) |
-| E2 | **End** (0–100 %) |
+| E1 | **Start** (sample index) |
+| E2 | **End** (sample index) |
 | E3 | Loop: `Off` (one-shot) / `On` (forward loop) |
+| E4 | **Zoom** of the waveform view, 1.0x … 100.0x |
 
-Start/End are stored 0..127 (fraction of the file) and shown as %. They clamp
-immediately: playback start/loop-wrap uses `start`, one-shot/loop stop uses
-`end`; moving either while a note plays re-clamps the read phase.
+Switches 4/5/6 on the Edit page are **action buttons**, not page selectors: they
+are drawn as black buttons with a green border and grey text and never change the
+page. Switch 4 is **Zoom** and fits the view to the start/end selection: the zoom
+is rounded *down* to an allowed value, then `viewStart` is set to `start`, so the
+start marker sits at the left edge and the end marker lands at the right edge or
+a little inside it (the window is usually slightly wider than the selection).
 
-`loopMode` is `ROMPLER_LOOP_ONESHOT` (0, shown `Off`) or `ROMPLER_LOOP_FORWARD`
+Start/End are stored as 14-bit fractions of the file (`PREENSAMP_POS_MAX` =
+16383) and shown as the **sample index** they resolve to, so a loop point can be
+read against an audio editor. They clamp immediately: playback start/loop-wrap uses
+`start`, one-shot/loop stop uses `end`; moving either while a note plays
+re-clamps the read phase.
+
+One encoder detent moves a marker by about one pixel of the **visible window**
+(`step = 16384 × viewFrames / (frames × 127)`), so the resolution follows the
+zoom; at 1.0x this is 129 units per detent, the same feel as the old 0..127
+range.
+
+The zoom step depends on the current value: **0.1** below 2.0x, **0.5** from
+2.0x to 10.0x, **2.0** above 10.0x, up to a maximum of **100.0x**. Stepping down
+uses the band just below the current value, so 2.0x goes back to 1.9x and 10.0x
+back to 9.5x instead of jumping over the boundary.
+
+`loopMode` is `PREENSAMP_LOOP_ONESHOT` (0, shown `Off`) or `PREENSAMP_LOOP_FORWARD`
 (1, shown `On`). There is no ping-pong mode: a preset saved by an older build
 with `loopMode = 2` is clamped to a forward loop when it is loaded.
 
 The browser scans `0:/samples` once with `f_opendir`/`f_readdir` (case-insensitive
-`.wav` extension, up to `ROMPLER_MAX_FILES` = 32 files), caches the names, and
-`romplerLoadSample(index)` builds the full path and calls the Phase 2/3 loader.
+`.wav` extension, up to `PREENSAMP_MAX_FILES` = 32 files), caches the names, and
+`sampLoadSample(index)` builds the full path and calls the Phase 2/3 loader.
 The cached list is then **sorted alphabetically** (shared `selectionSort()` in
 `preen_lib/include/SelectionSort.h`, same algorithm as the bank listing), and the
 current selection is re-mapped to the loaded file so a rescan does not move the
 highlight. The browser **does not wrap**: E1 stops at the first/last sample.
 The selected name is shown under E1 (first 5 chars, big font).
 
-**Waveform instead of the live oscilloscope.** The ROM engine returns
+**Waveform instead of the live oscilloscope.** The PreenSamp engine returns
 `wantsLiveOscillo() == false`, so `ScreenEditor::refreshOscilloBG()` disables the
-live audio trace. `EditorRompler::drawAlgorithm()` paints a static **whole-file**
-min/max waveform (blue) in the oscillo rect, with **green = start** and
-**red = end** vertical markers.
+live audio trace. `EditorPreenSamp::drawAlgorithm()` paints a static min/max
+waveform (blue) of the **visible window** in the oscillo rect, with
+**yellow = start**, **red = end**, and the anchored marker (the zoom pivot)
+drawn 2 px wide.
 
-The overview (`int8_t overviewMin/Max[160]` in `RomplerSample`) is built **lazily
-by `mainLoopTask()`** (thread mode), a few columns per call: for each column it
-seeks to an evenly-spaced frame and reads a small 128-frame window (no full-file
-pass), then paints the columns incrementally so the UI never stalls. It is reset
-on each sample load and rebuilt in ~2–3 s.
+**Sample view (zoom / scroll).** The view is state of the editor, never stored in
+the preset: `zoomX10_` (10…100), `viewStart_`, `viewAnchor_` (0 = start, 1 = end,
+the cursor that was moved last; start at boot).
+
+- `viewFrames = frames × 10 / zoomX10_`; at 1.0x it is the whole file and
+  `viewStart_` is forced to 0.
+- **E4** zooms around the anchor: the anchor keeps its **exact screen column**
+  (`viewStart = anchorFrame − anchorX × viewFrames / width`) and the window is
+  clamped to the file, so only the file edges can move the cursor off its column.
+  The view is never scrolled to reveal the other marker: that would move the
+  followed cursor, and zooming around a cursor that shifts is unusable.
+- **E1/E2** move a marker and make it the anchor. The window does not move while
+  the marker stays inside it. When the marker leaves the window it re-enters from
+  the **opposite edge**: leaving on the left puts it at the right edge, leaving
+  on the right puts it at the left edge. The view thus scrolls by about one
+  window per crossing, and the cursor sweeps across the plot.
+- A new sample resets the view to 1.0x on the full file.
+
+The overview (`int8_t overviewMin/Max[160]` plus `overviewStart`/`overviewFrames`
+in `PreenSampSample`) covers the **visible window**, not the whole file, so the
+plot keeps one column per pixel at any zoom. It is built **lazily by
+`mainLoopTask()`** (thread mode), a few columns per call: for each column it seeks
+to an evenly-spaced frame and reads a small 128-frame window (no full-file pass),
+then paints the columns incrementally so the UI never stalls. It is reset on each
+sample load and rebuilt in ~2–3 s.
+
+When the view changes (zoom or scroll) the markers are redrawn immediately, the
+plot is repainted from the previous envelope as a preview, and
+`sampOverviewReset(viewStart_, viewFrames())` is scheduled 150 ms after the last
+encoder detent, so turning E4 does not trigger a storm of SD reads.
 
 **Important:** it must **not** run from `slowTick()`. `slowTick()` is driven by
 the SysTick ISR, and doing FatFs/SD I/O there corrupted the streaming file (the
-sample stopped after ~1 s). `EditorRompler::slowTick()` is now a no-op and the
-overview build/draw happens in `EditorRompler::mainLoopTask()`, reached via
+sample stopped after ~1 s). `EditorPreenSamp::slowTick()` is now a no-op and the
+overview build/draw happens in `EditorPreenSamp::mainLoopTask()`, reached via
 `ScreenCoordinator::mainLoopTask()` → `ScreenEditor::mainLoopTask()` from
 `preenfm3Loop()`.
 
 The overview reads the file through its **own `FIL` handle and buffer**
-(`romplerOverviewFile` / `romplerOverviewChunk` in `.ram_d2c`), opened lazily
+(`sampOverviewFile` / `sampOverviewChunk` in `.ram_d2c`), opened lazily
 while building and closed when done. It must **not** use the streaming
-`romplerFile`: sharing that handle made the overview's seeks move the stream's
+`sampFile`: sharing that handle made the overview's seeks move the stream's
 file cursor. Two independent `FIL`s on the same file are allowed by FatFs.
 
 `init()` calls `parent->insertEditor(this)`; theme and page tables follow the
@@ -490,13 +537,13 @@ does not go through the engine-parameter path.
 - `getStorageBlob()` / `loadStorageBlob()` with a fixed-size file name plus the
   parameters, and include `TimbreSharedParams` (restore with
   `Timbre::setSharedParams()`), per [add_new_engine.md](add_new_engine.md).
-- `getStorageMagic()` returns `ROMPLER_PRESET_MAGIC_V2`.
+- `getStorageMagic()` returns `PREENSAMP_PRESET_MAGIC_V2`.
 
 Blob layout (`maxSize` = `ALIGNED_PATCH_SIZE - 5` = 1019 bytes):
 
 | Offset | Size | Content |
 |---|---|---|
-| 0 | 7 | `RomplerParams` |
+| 0 | 7 | `PreenSampParams` |
 | 7 | 16 | `presetName` (13 chars, padded) |
 | 23 | 136 | `TimbreSharedParams` |
 | 159 | 13 | sample base name (`KICK.WAV`, NUL padded) — V2 only |
@@ -505,8 +552,8 @@ The sample is referenced **by base name**, not by index: the browser list is
 rebuilt from the card on every boot, so an index would not survive. On load the
 name is matched case-insensitively against the scanned list; when it is missing
 the sample is cleared, the engine stays silent and the browser shows `-----`.
-The magic distinguishes the layouts — `0x524F4D51` ("ROMQ") carries the name,
-`0x524F4D50` ("ROMP") is the earlier blob and loads with no sample.
+The blob carries the sample name; presets written with the earlier `ROMP`/
+`ROMQ` magics are no longer recognised.
 
 `loadStorageBlob()` therefore touches FatFs. Every caller is on the main loop
 (preset load from the menu or from `processAsyncActions()`); it must stay there.
@@ -535,7 +582,7 @@ restored.
 | Main-loop stutter during refill | Refill one chunk per loop iteration |
 | Cache incoherency on stream buffer | `SCB_InvalidateDCache_by_Addr()` after each read |
 | RAM pressure | One voice, one shared stream, 16-bit; µ-law only if needed |
-| Second rompler timbre | Enforced single-timbre selection |
+| Second sampler timbre | Enforced single-timbre selection |
 | FatFs reentrancy | All I/O in the main loop, serialized with storage |
 
 ## Out of scope

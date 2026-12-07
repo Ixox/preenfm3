@@ -30,7 +30,7 @@ class Voice {
     friend class Drum909Engine;
     friend class Tb303Engine;
     friend class FminiEngine;
-    friend class RomplerEngine;
+    friend class PreenSampEngine;
 
 public:
     Voice();

@@ -1,6 +1,8 @@
 #ifndef USB_GLUE_H
 #define USB_GLUE_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,6 +14,13 @@ extern "C" {
 void usbInit(int mode);
 /* Call from the main loop: runs tud_task() and the class glue. */
 void usbTask(void);
+
+/* Diagnostic counters: how often the main loop ran usbTask(), and how often the
+   SD driver serviced USB events/MIDI from its busy-wait loops. Audio is not
+   part of that service any more; SysTick owns both UAC2 FIFOs. */
+uint32_t usbTaskCallCount(void);
+uint32_t usbSdWaitHookCallCount(void);
+void usbResetCallCounters(void);
 
 #ifdef __cplusplus
 }

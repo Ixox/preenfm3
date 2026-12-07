@@ -20,6 +20,7 @@
 
 #include "Common.h"
 #include "Menu.h"
+#include "NameEditor.h"
 
 class SynthState;
 class TftDisplay;
@@ -68,9 +69,12 @@ private:
     void drawConfigValueLine();
     void drawConfigEncoderHints();
 
+    void beginNameEditor(FullState* fullState, const MenuItem* item);
+
     TftDisplay* tft_;
     SynthState* synthState_;
     Storage* storage_;
+    NameEditor nameEditor_;
 
     uint8_t menuStateRow_;
 

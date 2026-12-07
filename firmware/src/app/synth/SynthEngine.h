@@ -268,6 +268,16 @@ public:
         return MAX_NUMBER_OF_VOICES;
     }
 
+    // Gain applied to the summed voices of a timbre. 0.2 is the reference level
+    // the per-timbre compressor and saturators are calibrated for, so engines
+    // that keep it sound exactly as before. An engine whose voices are not
+    // meant to be attenuated (the sampler) can raise it; the difference is
+    // applied after the dynamics, so the compressor/saturation character does
+    // not change.
+    virtual float voiceSumGain() const {
+        return 0.2f;
+    }
+
     virtual bool supportsStepSequencer() const {
         return true;
     }

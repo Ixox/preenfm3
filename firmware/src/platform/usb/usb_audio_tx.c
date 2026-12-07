@@ -11,6 +11,13 @@ static uint8_t audioMode = 1;
 static volatile uint8_t captureStreaming;
 static volatile uint8_t playbackStreaming;
 
+/* Gap tracking for the diagnostics. Both are re-based when a stream starts, so
+   a host pause (alt setting 0 for a while) is not reported as one huge stall. */
+static volatile uint32_t pbDrainLastTick = 0;
+static volatile uint8_t pbDrainGapStarted = 0;
+static volatile uint32_t pbInLastTick = 0;
+static volatile uint8_t pbInGapStarted = 0;
+
 static bool mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX + 1];
 static uint16_t volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_TX + 1];
 static uint32_t sampFreq;
@@ -147,6 +154,8 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const* req) {
             usbAudioReset();
             usbAudioSetStreaming(1);
             captureStreaming = 1;
+            pbInLastTick = HAL_GetTick();
+            pbInGapStarted = 0;
             usbAudioTask();
         } else {
             captureStreaming = 0;
@@ -154,9 +163,14 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const* req) {
         }
     } else if (itf == 4U) {
         if (alt == 1U) {
+            // The OUT endpoint is now armed for several packets; start from an
+            // empty FIFO so a stale packet cannot make it overrun.
+            tud_audio_n_clear_ep_out_ff(0);
             usbAudioPlaybackReset();
             usbAudioSetPlaybackStreaming(1);
             playbackStreaming = 1;
+            pbDrainLastTick = HAL_GetTick();
+            pbDrainGapStarted = 0;
         } else {
             playbackStreaming = 0;
             usbAudioSetPlaybackStreaming(0);
@@ -166,14 +180,142 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const* req) {
     return true;
 }
 
+static volatile bool pbDrainBusy = false;
+
+static volatile uint32_t pbFifoFull = 0;
+static volatile uint32_t pbFifoPeak = 0;
+static volatile uint32_t pbDrainGapMaxMs = 0;
+
+static volatile uint32_t pbStatsStartMs = 0;
+static volatile uint32_t pbInGapMaxMs = 0;
+
+static volatile uint32_t pbOutPackets = 0;
+static volatile uint32_t pbOutGapMaxMs = 0;
+static volatile uint32_t pbOutLastTick = 0;
+static volatile uint8_t pbOutGapStarted = 0;
+
+/* Called from the OTG ISR after each packet landed in ep_out_ff. Measures the
+   worst interval between two host packets: the UAC2 OUT stream is 1 ms, so a
+   gap near the playback ring depth means the host stopped sending. */
+bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received, uint8_t func_id, uint8_t ep_out,
+                           uint8_t cur_alt_setting) {
+    (void)rhport;
+    (void)func_id;
+    (void)ep_out;
+    (void)cur_alt_setting;
+    if (n_bytes_received > 0) {
+        const uint32_t now = HAL_GetTick();
+        if (pbOutGapStarted) {
+            const uint32_t gap = now - pbOutLastTick;
+            if (gap > pbOutGapMaxMs && gap < 2000u) {
+                pbOutGapMaxMs = gap;
+            }
+        }
+        pbOutLastTick = now;
+        pbOutGapStarted = 1;
+        pbOutPackets++;
+    }
+    return true;
+}
+
+uint32_t usbAudioPlaybackOutPackets(void) {
+    return pbOutPackets;
+}
+
+/* Wall clock since usbdrops reset, so packet and ISR rates can be turned into
+   absolute rates instead of being measured against each other. */
+uint32_t usbAudioPlaybackStatsMs(void) {
+    return HAL_GetTick() - pbStatsStartMs;
+}
+
+/* Worst interval between two capture IN top-ups. The IN FIFO is 6 ms deep, so
+   a larger gap means the host saw nothing from us for longer than that and its
+   implicit feedback can start throttling the playback stream. */
+uint32_t usbAudioPlaybackInGapMaxMs(void) {
+    return pbInGapMaxMs;
+}
+
+uint32_t usbAudioPlaybackOutGapMaxMs(void) {
+    return pbOutGapMaxMs;
+}
+
+uint32_t usbAudioPlaybackFifoFull(void) {
+    return pbFifoFull;
+}
+
+uint32_t usbAudioPlaybackDrainGapMaxMs(void) {
+    return pbDrainGapMaxMs;
+}
+
+uint32_t usbAudioPlaybackFifoPeakFrames(void) {
+    const int frameBytes = rxFrameBytes();
+    return pbFifoPeak / (uint32_t)frameBytes;
+}
+
+uint32_t usbAudioPlaybackFifoDepthFrames(void) {
+    return (uint32_t)CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ / (uint32_t)rxFrameBytes();
+}
+
+void usbAudioPlaybackClearFifoStats(void) {
+    pbStatsStartMs = HAL_GetTick();
+    pbInGapMaxMs = 0;
+    pbInLastTick = HAL_GetTick();
+    pbInGapStarted = 0;
+    pbFifoFull = 0;
+    pbFifoPeak = 0;
+    pbDrainGapMaxMs = 0;
+    pbDrainLastTick = HAL_GetTick();
+    pbDrainGapStarted = 0;
+    pbOutPackets = 0;
+    pbOutGapMaxMs = 0;
+    pbOutLastTick = HAL_GetTick();
+    pbOutGapStarted = 0;
+}
+
 void usbAudioPlaybackDrain(void) {
+    // Called from both the 1 kHz SysTick and the SD wait hook (thread mode).
+    // The guard keeps them from touching the TinyUSB FIFO and pbRing at the
+    // same time.
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (pbDrainBusy) {
+        __set_PRIMASK(primask);
+        return;
+    }
+    pbDrainBusy = true;
+    __set_PRIMASK(primask);
+
     if (!playbackStreaming) {
+        pbDrainBusy = false;
         return;
     }
 
     const int frameBytes = rxFrameBytes();
     uint8_t rx[AUDIO_TX_BYTES_16];
     uint16_t avail = tud_audio_n_available(0);
+
+    /* Worst interval between two drains. The 1 kHz SysTick drains too, so a
+       value above ~2 ms means something blocked interrupts or the task. The
+       playback ring is USB_AUDIO_RING_FRAMES frames, so a gap beyond that is
+       an audible underrun. */
+    const uint32_t nowMs = HAL_GetTick();
+    if (pbDrainGapStarted) {
+        const uint32_t gap = nowMs - pbDrainLastTick;
+        if (gap > pbDrainGapMaxMs && gap < 2000u) {
+            pbDrainGapMaxMs = gap;
+        }
+    }
+    pbDrainLastTick = nowMs;
+    pbDrainGapStarted = 1;
+    // The FIFO is overwritable: a backlog at the depth means the oldest audio
+    // was already replaced by the ISR, i.e. the stream was spliced.
+    if ((uint32_t)avail > pbFifoPeak) {
+        pbFifoPeak = (uint32_t)avail;
+    }
+    if ((uint32_t)avail >= (uint32_t)CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ) {
+        pbFifoFull++;
+    }
+    uint32_t framesThisCall = 0;
     while (avail >= (uint16_t)frameBytes) {
         uint16_t n = (avail > sizeof(rx)) ? (uint16_t)sizeof(rx) : avail;
         n = (uint16_t)(n - (n % (uint16_t)frameBytes));
@@ -185,14 +327,41 @@ void usbAudioPlaybackDrain(void) {
             break;
         }
         usbAudioPlaybackPush(rx, got / frameBytes);
+        framesThisCall += got / frameBytes;
         avail = tud_audio_n_available(0);
     }
+    usbAudioPlaybackNoteDrain(framesThisCall);
+    pbDrainBusy = false;
 }
+
+static volatile bool inTaskBusy = false;
 
 void usbAudioTask(void) {
     if (!captureStreaming) {
         return;
     }
+
+    // Called from the main loop, the SD wait hook (thread mode) and now the
+    // 1 kHz SysTick, so the IN FIFO keeps being topped up while the main loop
+    // is busy loading a preset. The guard keeps two contexts out of the FIFO.
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (inTaskBusy) {
+        __set_PRIMASK(primask);
+        return;
+    }
+    inTaskBusy = true;
+    __set_PRIMASK(primask);
+
+    const uint32_t nowMs = HAL_GetTick();
+    if (pbInGapStarted) {
+        const uint32_t gap = nowMs - pbInLastTick;
+        if (gap > pbInGapMaxMs && gap < 2000u) {
+            pbInGapMaxMs = gap;
+        }
+    }
+    pbInLastTick = nowMs;
+    pbInGapStarted = 1;
 
     const int tx = txBytes();
     tu_fifo_t* ff = tud_audio_n_get_ep_in_ff(0);
@@ -203,4 +372,6 @@ void usbAudioTask(void) {
             break;
         }
     }
+
+    inTaskBusy = false;
 }

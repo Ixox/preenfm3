@@ -7,23 +7,22 @@
  * (at your option) any later version.
  */
 
-#ifndef ROMPLER_ENGINE_H_
-#define ROMPLER_ENGINE_H_
+#ifndef PREENSAMP_ENGINE_H_
+#define PREENSAMP_ENGINE_H_
 
-#include "RomplerParams.h"
-#include "RomplerSample.h"
+#include "PreenSampParams.h"
+#include "PreenSampSample.h"
 #include "SynthEngine.h"
 
-constexpr uint32_t ROMPLER_PRESET_MAGIC = 0x524F4D50;    // "ROMP", no sample name
-constexpr uint32_t ROMPLER_PRESET_MAGIC_V2 = 0x524F4D51; // "ROMQ", with sample name
+constexpr uint32_t PREENSAMP_PRESET_MAGIC = 0x50534D50; // "PSMP"
 
-// Bytes reserved for the sample base name in a V2 preset ("KICK.WAV" + NUL).
+// Bytes reserved for the sample base name in a preset ("KICK.WAV" + NUL).
 constexpr uint32_t kSampleNameSize = 13;
 
 /*
- * ROM sample-playback engine.
+ * PreenSamp sample-playback engine.
  *
- * Up to ROMPLER_MAX_VOICES (4) simultaneous voices per timbre. Each voice has
+ * Up to PREENSAMP_MAX_VOICES (4) simultaneous voices per timbre. Each voice has
  * its own phase and stream window; the sample data (preload cache and shared
  * file handle) is global. The engine is silent until a WAV is loaded.
  *
@@ -31,9 +30,9 @@ constexpr uint32_t kSampleNameSize = 13;
  * becomes the owner and previous owners go silent (a single shared stream is
  * the design, so the ownership rule is enforced from the start).
  */
-class RomplerEngine : public SynthEngine {
+class PreenSampEngine : public SynthEngine {
 public:
-    RomplerEngine();
+    PreenSampEngine();
 
     void init(Timbre* timbre, SynthState* synthState) override;
     void afterNewParamsLoad() override;
@@ -68,7 +67,14 @@ public:
     void patchMemoryChanged() override;
 
     uint8_t getMaxVoices() const override {
-        return ROMPLER_MAX_VOICES;
+        return PREENSAMP_MAX_VOICES;
+    }
+    // A sample is already a finished sound at its own level: no polyphony
+    // headroom is applied, so `level` 100 plays a full-scale sample at full
+    // scale. Four simultaneous voices can therefore reach 4x; the Mix volume
+    // is the control for that, as on any sampler.
+    float voiceSumGain() const override {
+        return 1.0f;
     }
     bool supportsStepSequencer() const override {
         return false;
@@ -97,26 +103,26 @@ private:
     Timbre* timbre_;
     SynthState* synthState_;
     int timbreNumber_;
-    RomplerParams params_;
+    PreenSampParams params_;
 
     // The start actually used for playback. Latched (Option A): while a start
     // edit is debounced/pending, notes keep using this value (which matches the
     // still-valid preload window); it switches when the preload reloads.
-    uint8_t activeStart_;
+    uint16_t activeStart_;
 
     // Per-voice state. One entry per simultaneously playing voice; the audio
     // ISR writes the shared sample stream state through streamIndex_.
     enum EnvStage : uint8_t { ENV_IDLE, ENV_ATTACK, ENV_SUSTAIN, ENV_RELEASE };
-    struct RomplerVoice {
+    struct PreenSampVoice {
         Voice* voice = nullptr; // nullptr = entry free
-        int stream = -1;        // romplerVoiceAcquire() index, -1 = none
+        int stream = -1;        // sampVoiceAcquire() index, -1 = none
         float phase = 0.0f;     // fractional read position in source frames
         uint8_t envStage = ENV_IDLE;
         float envLevel = 0.0f;
         float attackInc = 1.0f;
         float releaseInc = 1.0f;
     };
-    RomplerVoice voices_[ROMPLER_MAX_VOICES];
+    PreenSampVoice voices_[PREENSAMP_MAX_VOICES];
 };
 
 #endif

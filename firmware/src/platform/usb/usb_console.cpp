@@ -9,7 +9,10 @@
 #include "engine/pfm3/Pfm3Param.h"
 #include "engine/pfm3/Pfm3ParamUiData.h"
 #include "engine/pfm3/Preenfm3Engine.h"
+#include "engine/preensamp/PreenSampSample.h"
 #include "fatfs.h"
+#include "preenfm3.h"
+#include "sd_profiler.h"
 #include "stm32h7xx_hal.h"
 #include "synth/Synth.h"
 #include "synth/SynthEngineFactory.h"
@@ -18,8 +21,11 @@
 #include "synth/Timbre.h"
 #include "synth/waves.h"
 #include "tusb.h"
+#include "usb_audio.h"
+#include "usb_audio_input.h"
+#include "usb_audio_tx.h"
+#include "usb_glue.h"
 #include "version.h"
-
 extern Synth synth;
 extern SynthState synthState;
 extern float userWaveform[6][1024];
@@ -637,6 +643,8 @@ static const char kHelp[] = "preenfm3 console 7\n"
                             "- rmdir <path>  remove an empty directory\n"
                             "- push <remote> <bytes>  upload a file, then raw bytes\n"
                             "- pull <path>  send a file to the host\n"
+                            "- sdprof [on|off|reset]  worst FatFs call durations\n"
+                            "- usbdrops [reset]  frames lost in the USB audio paths\n"
                             "- ps / shot  raw screenshot\n"
                             "- pc  compressed screenshot\n"
                             "- send 0x18 (CAN) to cancel a pull/dump/ls/shot\n"
@@ -1887,6 +1895,102 @@ void executeLine() {
             errArg("stats");
         } else {
             cmdStats();
+        }
+    } else if (strcmp(cmd, "usbdrops") == 0) {
+        if (strcmp(arg, "reset") == 0) {
+            usbAudioPlaybackClearDropped();
+            usbAudioPlaybackClearStats();
+            usbAudioPlaybackClearFifoStats();
+            sampClearStreamMisses();
+            preenfm3ClearAudioIsrLate();
+            usbResetCallCounters();
+            sendStr("OK\n");
+        } else if (*arg != 0) {
+            sendStr("ERR usage: usbdrops [reset]\n");
+        } else {
+            writer.reset();
+            writer.str("pb_dropped=");
+            writer.u32(usbAudioPlaybackDropped());
+            writer.str("\n pb_underruns=");
+            writer.u32(usbAudioPlaybackUnderruns());
+            writer.str("\n pb_fill_min=");
+            writer.u32(usbAudioPlaybackFillMin());
+            writer.str("/");
+            writer.u32(usbAudioPlaybackFillTarget());
+            writer.str("\n under_gap_max_ms=");
+            writer.u32(usbAudioPlaybackUnderGapMaxMs());
+            writer.str("\n tap_dropped=");
+            writer.u32(usbInputDropped(USB_INPUT_CONSUMER_RECORDER));
+            writer.str("\n rom_misses=");
+            writer.u32(sampStreamMisses());
+            writer.str("\n drain_calls=");
+            writer.u32(usbAudioPlaybackDrainCalls());
+            writer.str("\n drain_empty=");
+            writer.u32(usbAudioPlaybackDrainEmpty());
+            writer.str("\n drain_frames=");
+            writer.u32(usbAudioPlaybackDrainFrames());
+            writer.str("\n drain_empty_run_max=");
+            writer.u32(usbAudioPlaybackEmptyRunMax());
+            writer.str("\n pb_fifo_full=");
+            writer.u32(usbAudioPlaybackFifoFull());
+            writer.str("\n pb_fifo_peak=");
+            writer.u32(usbAudioPlaybackFifoPeakFrames());
+            writer.str("/");
+            writer.u32(usbAudioPlaybackFifoDepthFrames());
+            writer.str("\n drain_gap_max_ms=");
+            writer.u32(usbAudioPlaybackDrainGapMaxMs());
+            writer.str("\n out_packets=");
+            writer.u32(usbAudioPlaybackOutPackets());
+            writer.str("\n out_gap_max_ms=");
+            writer.u32(usbAudioPlaybackOutGapMaxMs());
+            writer.str("\n sd_hook_calls=");
+            writer.u32(usbSdWaitHookCallCount());
+            writer.str("\n usb_task_calls=");
+            writer.u32(usbTaskCallCount());
+            writer.str("\n isr_late=");
+            writer.u32(preenfm3AudioIsrLate());
+            writer.str("\n isr_max_ms=");
+            writer.u32(preenfm3AudioIsrMaxGapMs());
+            writer.str("\n isr_calls=");
+            writer.u32(preenfm3AudioIsrCalls());
+            writer.str("\n isr_per_ms_max=");
+            writer.u32(preenfm3AudioIsrPerMsMax());
+            writer.str("\n pb_resets=");
+            writer.u32(usbAudioPlaybackResetCount());
+            writer.str("\n ms=");
+            writer.u32(usbAudioPlaybackStatsMs());
+            writer.str("\n in_gap_max_ms=");
+            writer.u32(usbAudioPlaybackInGapMaxMs());
+            writer.str("\nOK\n");
+            sendWriter();
+        }
+    } else if (strcmp(cmd, "sdprof") == 0) {
+        if (*arg == 0) {
+            // Dump: per operation, worst duration, call count, slow count.
+            writer.reset();
+            for (int i = 0; i < SD_PROF_COUNT; i++) {
+                writer.str(sdProfName(i));
+                writer.str(": max=");
+                writer.u32(sdProfMaxUs(i) / 1000u);
+                writer.str("ms n=");
+                writer.u32(sdProfCalls(i));
+                writer.str(" slow=");
+                writer.u32(sdProfSlow(i));
+                writer.str("\n");
+            }
+            writer.str("OK\n");
+            sendWriter();
+        } else if (strcmp(arg, "on") == 0) {
+            sdProfSetEnabled(1);
+            sendStr("OK\n");
+        } else if (strcmp(arg, "off") == 0) {
+            sdProfSetEnabled(0);
+            sendStr("OK\n");
+        } else if (strcmp(arg, "reset") == 0) {
+            sdProfReset();
+            sendStr("OK\n");
+        } else {
+            sendStr("ERR usage: sdprof [on|off|reset]\n");
         }
     } else if (strcmp(cmd, "param") == 0) {
         if (*arg == 0) {

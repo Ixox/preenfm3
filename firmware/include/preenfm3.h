@@ -22,6 +22,15 @@ extern "C" {
 void preenfm3Loop();
 void preenfm3Init();
 
+/* Audio ISR health: times the SAI callback arrived later than its block period
+   (i.e. a block was starved). Non-zero means the audio path is being delayed by
+   a higher-priority interrupt or DMA. */
+unsigned int preenfm3AudioIsrLate(void);
+void preenfm3ClearAudioIsrLate(void);
+unsigned int preenfm3AudioIsrMaxGapMs(void);
+unsigned int preenfm3AudioIsrCalls(void);
+unsigned int preenfm3AudioIsrPerMsMax(void);
+
 void preenfm3TftTic();
 void preenfm3_USART();
 void preenfm3_usbDataReceive(uint8_t* buffer);

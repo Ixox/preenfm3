@@ -497,7 +497,7 @@ temporary file is removed and the response is `ERR ...`. The maximum upload is
 32 MB. After a successful upload or a `del`, the engines are notified with
 `notifyFileChanged(type, path)` — where `type` is Added, Deleted or Updated and
 `path` is relative to the volume root (e.g. `samples/kick.wav`) — so e.g. the
-ROM sample browser rescans its folder and reloads the file it currently has
+PreenSamp sample browser rescans its folder and reloads the file it currently has
 open, without a reboot.
 
 `pull <path>` downloads a file from the SD card (the mirror of `push`):

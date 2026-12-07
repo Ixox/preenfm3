@@ -7,8 +7,8 @@
  * (at your option) any later version.
  */
 
-#ifndef ROMPLER_SAMPLE_H_
-#define ROMPLER_SAMPLE_H_
+#ifndef PREENSAMP_SAMPLE_H_
+#define PREENSAMP_SAMPLE_H_
 
 #include <stdint.h>
 
@@ -18,29 +18,32 @@
 //    shared by all voices. It is reloaded when the start pointer settles;
 //  - each voice has its own double buffer of two HALF-sized halves, refilled by
 //    the main loop while the audio ISR reads the other half.
-#define ROMPLER_MAX_VOICES     4
-#define ROMPLER_PRELOAD_FRAMES 2048 // 4 KiB (shared)
-#define ROMPLER_STREAM_HALF    2048 // 4 KiB per half, per voice (8 KiB/voice)
+#define PREENSAMP_MAX_VOICES     4
+#define PREENSAMP_PRELOAD_FRAMES 2048 // 4 KiB (shared)
+#define PREENSAMP_STREAM_HALF    2048 // 4 KiB per half, per voice (8 KiB/voice)
 
 // Waveform overview (min/max per column). Matches the oscillo width.
-#define ROMPLER_OVERVIEW_COLS 160
+#define PREENSAMP_OVERVIEW_COLS 160
 
 // Max bytes read from SD per main-loop iteration across all voices, so one
 // refill call cannot stall the UI. Larger than the old 512-frame cap so a
 // high-pitched voice (fast read head) can be refilled ahead of demand.
-#define ROMPLER_FILL_BUDGET_BYTES 8192
+#define PREENSAMP_FILL_BUDGET_BYTES 8192
 
 // Delay after the last start-pointer edit before the preload window reloads.
-#define ROMPLER_PRELOAD_DEBOUNCE_MS 300
+#define PREENSAMP_PRELOAD_DEBOUNCE_MS 300
 
 // Per-voice streaming state: each playing voice has its own read position and
 // double buffer so chords at different pitches diverge independently.
-struct RomplerVoiceState {
+struct PreenSampVoiceState {
     // Absolute frame index held by each half and how many frames are valid.
     uint32_t halfStart[2];
     uint16_t halfValid[2];
     // Absolute frame the audio ISR is currently reading (set by the engine).
     volatile uint32_t playFrame;
+    // Last frame a one-shot will ever play: `end` plus the release tail, clipped
+    // to the file. The streamer must not read past it. 0 = not known yet.
+    uint32_t tailEnd;
     // Half currently being filled by the main loop (-1 = idle).
     int8_t fillHalf;
     bool active;
@@ -56,11 +59,11 @@ struct RomplerVoiceState {
     volatile bool loopActive; // forward loop is on
 };
 
-struct RomplerSample {
+struct PreenSampSample {
     int16_t* preload;      // resident window (in .ram_d1)
     uint32_t preloadStart; // absolute frame of preload[0]
     uint32_t preloadFrames;
-    int16_t* stream; // ROMPLER_MAX_VOICES * 2 * ROMPLER_STREAM_HALF (in .ram_d1)
+    int16_t* stream; // PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF (in .ram_d1)
 
     uint32_t frames; // total frames in the file
     uint32_t sampleRate;
@@ -80,7 +83,7 @@ struct RomplerSample {
     bool fileOpen;
 
     // Per-voice streaming state.
-    RomplerVoiceState voice[ROMPLER_MAX_VOICES];
+    PreenSampVoiceState voice[PREENSAMP_MAX_VOICES];
 
     // Peak SD read cost since the last reset, as a percentage of one stream
     // half: the head offset (in frames) when the last half completed, so 25 %
@@ -90,122 +93,143 @@ struct RomplerSample {
     volatile uint8_t loadMaxPercent;
 
     // --- Waveform overview (built lazily, in columns) ---
-    int8_t overviewMin[ROMPLER_OVERVIEW_COLS];
-    int8_t overviewMax[ROMPLER_OVERVIEW_COLS];
+    int8_t overviewMin[PREENSAMP_OVERVIEW_COLS];
+    int8_t overviewMax[PREENSAMP_OVERVIEW_COLS];
+    uint32_t overviewStart;  // first frame covered by the overview
+    uint32_t overviewFrames; // frames covered by the overview (view window)
     int8_t overviewPeak;     // largest |min|/|max| over all columns (for normalization)
     int16_t overviewNextCol; // next column to build; == COLS when done
     bool overviewValid;      // fully built for the current sample
 };
 
 // Shared, single instance (one streaming voice).
-RomplerSample& romplerSample();
+PreenSampSample& sampData();
+
+// --- Sampler mode ---
+// While sampler mode is active the engine is silent (note-on ignored,
+// voices released, streaming stopped) and the first 8 KiB of the voice stream
+// area are lent to the recorder as staging. Main loop only.
+bool sampEnterSamplerMode();
+void sampExitSamplerMode();
+bool sampInSamplerMode();
+// Borrowed staging (2 * PREENSAMP_SAMPLER_STAGING int16), null when not in
+// sampler mode.
+int16_t* sampStaging();
+// Samples the recorder may use for each half of the staging area.
+#define PREENSAMP_SAMPLER_STAGING 2048
 
 // Parse a RIFF/WAVE file and load/prime it. MUST be called from the main loop
 // (uses FatFs). Returns false on error.
-bool romplerLoadWav(const char* path);
+bool sampLoadWav(const char* path);
 
 // Release the current sample: the engine is silent until a new one is loaded.
-void romplerClearSample();
+void sampClearSample();
 
 // --- Per-voice streaming context ---
-// Claim a free voice context. Returns its index (0..ROMPLER_MAX_VOICES-1) or
+// Claim a free voice context. Returns its index (0..PREENSAMP_MAX_VOICES-1) or
 // -1 if all are busy. Main loop only.
-int romplerVoiceAcquire();
+int sampVoiceAcquire();
 
 // Release a voice context (its double buffer becomes reusable).
-void romplerVoiceRelease(int v);
+void sampVoiceRelease(int v);
 
 // Prepare a voice context to play from absolute frame `startFrame`.
-void romplerVoiceReset(int v, uint32_t startFrame);
+void sampVoiceReset(int v, uint32_t startFrame);
 
 // Request a preload-window reload starting at absolute `startFrame` (debounced;
 // no SD access here). Main loop / param-change context only.
-void romplerMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs);
+void sampMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs);
 
 // Main-loop maintenance: once the debounce elapses, reload the preload window
 // from `pendingStart`. Returns true when a reload just completed and provides
 // the newly applied absolute start frame in `appliedStart` (else false).
-bool romplerMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart);
+bool sampMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart);
 
 // Main-loop streaming step: refill the inactive half of every active voice.
 // Never blocks on audio.
-void romplerStreamTask();
+void sampStreamTask();
 
 // Absolute frame index -> mono int16 for voice `v` (from preload or its stream
 // buffer). Returns false if the frame is not currently buffered (underrun).
-bool romplerReadFrame(int v, uint32_t frame, int16_t& out);
+bool sampReadFrame(int v, uint32_t frame, int16_t& out);
 
-// Peak SD read cost (0..100) since the last romplerLoadReset().
-int romplerLoadPeak();
+// Peak SD read cost (0..100) since the last sampLoadReset().
+int sampLoadPeak();
 
 // Clear the read-cost peak (called from slowTick after it is displayed).
-void romplerLoadReset();
+void sampLoadReset();
 
 // Last load result for diagnostics: 0 = OK, >0 = failure stage, <0 = -FRESULT.
-int romplerLastLoadError();
+int sampLastLoadError();
 
+// Frames the audio ISR asked for that the stream window did not hold: audible
+// holes in sample playback.
+uint32_t sampStreamMisses();
+void sampClearStreamMisses();
 // --- Sample browser (0:/samples) ---
-#define ROMPLER_MAX_FILES 32
+#define PREENSAMP_MAX_FILES 32
 // Folder name relative to the volume root, as used by notifyFileChanged().
-#define ROMPLER_SAMPLE_FOLDER "samples"
+#define PREENSAMP_SAMPLE_FOLDER "samples"
 
 // (Re)scan 0:/samples for .wav files. Returns the number of files found.
 // Main loop only (uses FatFs).
-int romplerScanSamples();
+int sampScanSamples();
 
-// Mark the cached file list stale so the next romplerSampleCount() rescans.
+// Mark the cached file list stale so the next sampCount() rescans.
 // No SD access, so it is safe to call from the console (main loop).
-void romplerInvalidateSamples();
+void sampInvalidateSamples();
 
 // Number of files found by the last scan (0 if never scanned).
-int romplerSampleCount();
+int sampCount();
 
 // Name of file `index` (without path), or "" when out of range.
-const char* romplerSampleName(int index);
+const char* sampSampleName(int index);
 
 // Index of the currently loaded file (-1 if none).
-int romplerCurrentSample();
+int sampCurrentSample();
 
 // Load file `index` from the scanned list. Main loop only.
-bool romplerLoadSample(int index);
+bool sampLoadSample(int index);
 
 // True if the loaded sample's path matches `relPath` (relative to the volume
 // root, e.g. "samples/kick.wav"). Main loop only.
-bool romplerLoadedPathIs(const char* relPath);
+bool sampLoadedPathIs(const char* relPath);
 
 // Index of the scanned sample whose base name matches `name`, compared
 // case-insensitively, or -1. Main loop only (may scan 0:/samples).
-int romplerFindSampleByName(const char* name);
+int sampFindSampleByName(const char* name);
 
 // Base name of the currently loaded sample (e.g. "KICK.WAV"), or "" when none.
 // Used to store the sample reference inside a preset.
-const char* romplerLoadedSampleName();
+const char* sampLoadedSampleName();
 
 // Reload the currently loaded sample from disk (re-reads header + buffers).
 // Main loop only.
-bool romplerReloadCurrent();
+bool sampReloadCurrent();
 
 // Unload the current sample (engine goes silent, browser shows "-----").
-void romplerClearCurrent();
+void sampClearCurrent();
 
 // Bumped on every successful load and on clear, so the UI can refresh.
-uint16_t romplerLoadGeneration();
+uint16_t sampLoadGeneration();
 
 // --- Waveform overview (lazy) ---
 // Reset the overview to "not built" (done at load).
-void romplerOverviewReset();
+// Rebuild the overview over [startFrame, startFrame+frames): the editor passes
+// the visible window, so the plot keeps one column per pixel at any zoom.
+void sampOverviewReset(uint32_t startFrame, uint32_t frames);
 
 // Build a few columns of the overview (call from the main loop). Returns true
 // once the overview is complete. Cheap per call; no full-file pass.
-bool romplerOverviewTask();
+bool sampOverviewTask();
 
 // True once the whole overview is available.
-bool romplerOverviewValid();
+bool sampOverviewValid();
 
-// Column value (-128..127) for min/max; only valid after romplerOverviewValid().
-int8_t romplerOverviewMin(int col);
-int8_t romplerOverviewMax(int col);
+// Column value (-128..127) for min/max; only valid after sampOverviewValid().
+int8_t sampOverviewMin(int col);
+int8_t sampOverviewMax(int col);
 // Peak magnitude over all columns (1..128); use to normalize the display.
-int8_t romplerOverviewPeak();
+int8_t sampOverviewPeak();
 
 #endif

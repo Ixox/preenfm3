@@ -25,6 +25,9 @@
 #include "ff_gen_drv.h"
 #include "sd_diskio.h"
 
+/* Implemented in adafruit_802_sd.c: services USB while the card is busy. */
+extern void sdServiceUsb(void);
+
 
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
@@ -148,6 +151,7 @@ DRESULT SD_read_DMA(BYTE lun, BYTE *buff, DWORD sector, UINT count) {
     if (PFM3_SD_ReadBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, true) == BSP_ERROR_NONE) {
         /* wait until the Write operation is finished */
         while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+            sdServiceUsb();
             if (timeout-- == 0) {
                 return RES_ERROR;
             }
@@ -195,6 +199,7 @@ DRESULT SD_write_DMA(BYTE lun, const BYTE *buff, DWORD sector, UINT count) {
     if (PFM3_SD_WriteBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, true) == BSP_ERROR_NONE) {
         /* wait until the Write operation is finished */
         while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+            sdServiceUsb();
             if (timeout-- == 0) {
                 return RES_ERROR;
             }
@@ -214,6 +219,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count) {
     if (PFM3_SD_WriteBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, false) == BSP_ERROR_NONE) {
         /* wait until the Write operation is finished */
         while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+            sdServiceUsb();
             if (timeout-- == 0) {
                 __enable_irq();
 

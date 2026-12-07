@@ -29,6 +29,10 @@
 #include "note_stack.h"
 
 extern float panTable[];
+
+// Reference level of the per-timbre chain: the gain applied to the summed
+// voices before the compressor and saturators, which are calibrated around it.
+#define TIMBRE_CHAIN_REF 0.2f
 class Voice;
 class VoicePool;
 
@@ -41,7 +45,7 @@ class Timbre {
     friend class Drum909Engine;
     friend class Tb303Engine;
     friend class FminiEngine;
-    friend class RomplerEngine;
+    friend class PreenSampEngine;
 
 public:
     Timbre();
@@ -285,6 +289,13 @@ public:
 
     bool isUnisonMode() {
         return engineImpl_->isUnisonMode();
+    }
+
+    // Turns the 0.2 chain reference level into the engine's own voice sum
+    // gain. Applied after the compressor and saturation stages so their
+    // calibration (thresholds and drive are in dBFS around 0.2) is untouched.
+    float getOutputTrim() const {
+        return engineImpl_ != nullptr ? (engineImpl_->voiceSumGain() / TIMBRE_CHAIN_REF) : 1.0f;
     }
 
     void stopPlayingNow();

@@ -1,7 +1,7 @@
 // Comment out the sound engine you don't want in your build
 // ## PFM3 is required ##
 X(PFM3,    pfm3,    Preenfm3Engine, 0, pfm3)
-X(ROMP,     rompler, RomplerEngine,  6, rompler)
+X(PREENSAMP, preensamp, PreenSampEngine, 6, preensamp)
 //X(DX7,     dx7,     Dx7SynthEngine, 1, msfa)
 //X(DRUM909, drum909, Drum909Engine,  3, drum909)
 //X(TB303,   tb303,   Tb303Engine,    4, tb303)

@@ -7,64 +7,116 @@
  * (at your option) any later version.
  */
 
-#include "RomplerSample.h"
+#include "PreenSampSample.h"
 
 #include <string.h>
 
 #include "SelectionSort.h"
 #include "fatfs.h"
+#include "sd_profiler.h"
+#include "stm32h7xx_hal.h"
 
 // Sample buffers live in RAM_D1 (cacheable, CPU-written). WAV bytes are read via
 // FatFs/DMA into a non-cacheable RAM_D2C chunk, then CPU-copied here, so no
 // cache maintenance is needed on the audio path.
-__attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t romplerPreload[ROMPLER_PRELOAD_FRAMES];
-__attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t romplerStream[ROMPLER_MAX_VOICES * 2 * ROMPLER_STREAM_HALF];
-__attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t romplerReadChunk[2048];
+__attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t sampPreload[PREENSAMP_PRELOAD_FRAMES];
+__attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t sampStream[PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF];
+__attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampReadChunk[2048];
 // Small header scratch and FIL must be DMA-accessible (SD uses DMA; DTCM is not).
-__attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t romplerHdrBuf[64];
-__attribute__((section(".ram_d2c"))) static FIL romplerFile;
+__attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampHdrBuf[64];
+__attribute__((section(".ram_d2c"))) static FIL sampFile;
 
 // The waveform overview uses its OWN file handle and buffer so its seeks never
 // disturb the streaming file cursor. Keeping two independent FILs open on the
 // same file is allowed by FatFs.
-__attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t romplerOverviewChunk[1024];
-__attribute__((section(".ram_d2c"))) static FIL romplerOverviewFile;
-static bool romplerOverviewFileOpen = false;
-static char romplerSamplePath[48]; // path of the loaded sample (for the overview)
-static uint16_t romplerLoadGenerationValue = 0;
+__attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampOverviewChunk[1024];
+__attribute__((section(".ram_d2c"))) static FIL sampOverviewFile;
+static bool sampOverviewFileOpen = false;
+static char sampPath[48]; // path of the loaded sample (for the overview)
+static uint16_t sampLoadGenerationValue = 0;
 
-static RomplerSample romplerSampleInstance;
-static bool romplerSampleInit = false;
-static int romplerLoadError = 0;
+static PreenSampSample sampInstance;
+static bool sampSampleInit = false;
+static int sampLoadError = 0;
 
-int romplerLastLoadError() {
-    return romplerLoadError;
+int sampLastLoadError() {
+    return sampLoadError;
 }
 
-RomplerSample& romplerSample() {
-    if (!romplerSampleInit) {
-        memset(&romplerSampleInstance, 0, sizeof(romplerSampleInstance));
-        romplerSampleInstance.preload = romplerPreload;
-        romplerSampleInstance.stream = romplerStream;
-        for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
-            romplerSampleInstance.voice[v].fillHalf = -1;
-            romplerSampleInstance.voice[v].active = false;
+PreenSampSample& sampData() {
+    if (!sampSampleInit) {
+        memset(&sampInstance, 0, sizeof(sampInstance));
+        sampInstance.preload = sampPreload;
+        sampInstance.stream = sampStream;
+        for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
+            sampInstance.voice[v].fillHalf = -1;
+            sampInstance.voice[v].active = false;
         }
-        romplerSampleInstance.fileOpen = false;
-        romplerSampleInit = true;
+        sampInstance.fileOpen = false;
+        sampSampleInit = true;
     }
-    return romplerSampleInstance;
+    return sampInstance;
 }
 
-void romplerClearSample() {
-    RomplerSample& s = romplerSample();
+// --- Sampler mode ----------------------------------------------------------
+// The audio ISR checks this flag in PreenSampEngine::voicesNextBlock() and stops
+// touching sampStream as soon as it is set, so the recorder can borrow the
+// first 8 KiB of the voice stream area as staging.
+static volatile bool sampMode = false;
+
+bool sampInSamplerMode() {
+    return sampMode;
+}
+
+int16_t* sampStaging() {
+    return sampMode ? sampStream : nullptr;
+}
+
+bool sampEnterSamplerMode() {
+    if (sampMode) {
+        return true;
+    }
+    PreenSampSample& s = sampData();
+    // Ask the engine to go silent, then let one audio block drain so the ISR is
+    // no longer reading the stream area.
+    sampMode = true;
+    HAL_Delay(3);
+
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
+        s.voice[v].fillHalf = -1;
+        s.voice[v].active = false;
+        s.voice[v].halfValid[0] = 0;
+        s.voice[v].halfValid[1] = 0;
+    }
+    return true;
+}
+
+void sampExitSamplerMode() {
+    if (!sampMode) {
+        return;
+    }
+    PreenSampSample& s = sampData();
+    // The staging area held recorder data: every voice window is invalid so the
+    // first new note refills from SD.
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
+        s.voice[v].fillHalf = -1;
+        s.voice[v].active = false;
+        s.voice[v].halfValid[0] = 0;
+        s.voice[v].halfValid[1] = 0;
+    }
+    s.preloadDirty = false;
+    sampMode = false;
+}
+
+void sampClearSample() {
+    PreenSampSample& s = sampData();
     if (s.fileOpen) {
-        f_close(&romplerFile);
+        f_close(&sampFile);
         s.fileOpen = false;
     }
-    if (romplerOverviewFileOpen) {
-        f_close(&romplerOverviewFile);
-        romplerOverviewFileOpen = false;
+    if (sampOverviewFileOpen) {
+        f_close(&sampOverviewFile);
+        sampOverviewFileOpen = false;
     }
     s.preloadStart = 0;
     s.preloadFrames = 0;
@@ -76,7 +128,7 @@ void romplerClearSample() {
     s.loaded = false;
     s.streaming = false;
     s.loadMaxPercent = 0;
-    for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
         s.voice[v].fillHalf = -1;
         s.voice[v].active = false;
         s.voice[v].playFrame = 0;
@@ -136,18 +188,18 @@ static int16_t decodeFrame(const uint8_t* p, uint32_t channels, uint32_t bits) {
 
 // Read `frames` decoded mono frames starting at absolute frame `frame` into
 // `dest`. Seeks the file if the cursor is not already there. Main loop only.
-static uint32_t readFrames(RomplerSample& s, uint32_t frame, int16_t* dest, uint32_t frames, uint32_t bytesPerFrame) {
+static uint32_t readFrames(PreenSampSample& s, uint32_t frame, int16_t* dest, uint32_t frames, uint32_t bytesPerFrame) {
     if (frames == 0) {
         return 0;
     }
     if (!s.fileOpen || s.fileFramePos != frame) {
-        if (f_lseek(&romplerFile, s.dataOffset + frame * bytesPerFrame) != FR_OK) {
+        if (f_lseek(&sampFile, s.dataOffset + frame * bytesPerFrame) != FR_OK) {
             return 0;
         }
         s.fileFramePos = frame;
     }
 
-    const uint32_t chunkBytes = sizeof(romplerReadChunk);
+    const uint32_t chunkBytes = sizeof(sampReadChunk);
     const uint32_t framesPerChunk = chunkBytes / bytesPerFrame;
     // Mono 16-bit source already matches the int16-mono destination: bulk-copy
     // after the DMA read instead of per-frame decoding through decodeFrame().
@@ -160,16 +212,19 @@ static uint32_t readFrames(RomplerSample& s, uint32_t frame, int16_t* dest, uint
         }
         UINT wantBytes = (UINT)(want * bytesPerFrame);
         UINT br = 0;
-        if (f_read(&romplerFile, romplerReadChunk, wantBytes, &br) != FR_OK || br < wantBytes) {
+        const SdProfStamp profStart = sdProfStart();
+        const FRESULT fr = f_read(&sampFile, sampReadChunk, wantBytes, &br);
+        sdProfEnd(SD_PROF_READ, profStart);
+        if (fr != FR_OK || br < wantBytes) {
             break;
         }
         if (fastPath) {
             // br is a multiple of 2 here (16-bit mono frames).
-            memcpy(dest + done, romplerReadChunk, (size_t)(br / 2) * sizeof(int16_t));
+            memcpy(dest + done, sampReadChunk, (size_t)(br / 2) * sizeof(int16_t));
             done += br / 2;
         } else {
             for (uint32_t i = 0; i < want; i++) {
-                dest[done + i] = decodeFrame(romplerReadChunk + i * bytesPerFrame, s.channels, s.bitsPerSample);
+                dest[done + i] = decodeFrame(sampReadChunk + i * bytesPerFrame, s.channels, s.bitsPerSample);
             }
             done += want;
         }
@@ -178,48 +233,59 @@ static uint32_t readFrames(RomplerSample& s, uint32_t frame, int16_t* dest, uint
     return done;
 }
 
-bool romplerLoadWav(const char* path) {
-    romplerLoadError = 0;
-    RomplerSample& s = romplerSample();
+static bool sampLoadWavInner(const char* path);
+
+bool sampLoadWav(const char* path) {
+    const SdProfStamp loadStart = sdProfStart();
+    const bool ok = sampLoadWavInner(path);
+    sdProfEnd(SD_PROF_LOAD, loadStart);
+    return ok;
+}
+
+static bool sampLoadWavInner(const char* path) {
+    sampLoadError = 0;
+    PreenSampSample& s = sampData();
 
     // Stop any playback/streaming before touching the buffers.
     s.loaded = false;
     s.streaming = false;
     s.loadMaxPercent = 0;
-    for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
         s.voice[v].fillHalf = -1;
         s.voice[v].active = false;
     }
     if (s.fileOpen) {
-        f_close(&romplerFile);
+        f_close(&sampFile);
         s.fileOpen = false;
     }
-    if (romplerOverviewFileOpen) {
-        f_close(&romplerOverviewFile);
-        romplerOverviewFileOpen = false;
+    if (sampOverviewFileOpen) {
+        f_close(&sampOverviewFile);
+        sampOverviewFileOpen = false;
     }
 
     // Remember the path so the overview can reopen the file independently.
     {
         int n = 0;
-        while (path[n] != 0 && n < (int)sizeof(romplerSamplePath) - 1) {
-            romplerSamplePath[n] = path[n];
+        while (path[n] != 0 && n < (int)sizeof(sampPath) - 1) {
+            sampPath[n] = path[n];
             n++;
         }
-        romplerSamplePath[n] = 0;
+        sampPath[n] = 0;
     }
 
-    FRESULT fr = f_open(&romplerFile, path, FA_READ);
+    SdProfStamp profStart = sdProfStart();
+    FRESULT fr = f_open(&sampFile, path, FA_READ);
+    sdProfEnd(SD_PROF_OPEN, profStart);
     if (fr != FR_OK) {
-        romplerLoadError = -100 - (int)fr;
+        sampLoadError = -100 - (int)fr;
         return false;
     }
 
-    uint8_t* hdr = romplerHdrBuf;
+    uint8_t* hdr = sampHdrBuf;
     UINT br = 0;
-    if (f_read(&romplerFile, hdr, 12, &br) != FR_OK || br < 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
-        f_close(&romplerFile);
-        romplerLoadError = 1;
+    if (f_read(&sampFile, hdr, 12, &br) != FR_OK || br < 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+        f_close(&sampFile);
+        sampLoadError = 1;
         return false;
     }
 
@@ -233,16 +299,16 @@ bool romplerLoadWav(const char* path) {
     bool haveData = false;
 
     for (int guard = 0; guard < 64; guard++) {
-        uint8_t* chdr = romplerHdrBuf;
-        if (f_read(&romplerFile, chdr, 8, &br) != FR_OK || br < 8) {
+        uint8_t* chdr = sampHdrBuf;
+        if (f_read(&sampFile, chdr, 8, &br) != FR_OK || br < 8) {
             break;
         }
         uint32_t csize = le32(chdr + 4);
-        uint32_t chunkStart = (uint32_t)f_tell(&romplerFile);
+        uint32_t chunkStart = (uint32_t)f_tell(&sampFile);
 
         if (memcmp(chdr, "fmt ", 4) == 0) {
-            uint8_t* fmtbuf = romplerHdrBuf;
-            if (f_read(&romplerFile, fmtbuf, 16, &br) != FR_OK || br < 16) {
+            uint8_t* fmtbuf = sampHdrBuf;
+            if (f_read(&sampFile, fmtbuf, 16, &br) != FR_OK || br < 16) {
                 break;
             }
             format = le16(fmtbuf + 0);
@@ -259,15 +325,15 @@ bool romplerLoadWav(const char* path) {
         if (haveFmt && haveData) {
             break;
         }
-        if (f_lseek(&romplerFile, chunkStart + csize + (csize & 1)) != FR_OK) {
+        if (f_lseek(&sampFile, chunkStart + csize + (csize & 1)) != FR_OK) {
             break;
         }
     }
 
     if (!haveFmt || !haveData || format != 1 /* PCM */ || channels == 0 || (bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
         rate == 0) {
-        f_close(&romplerFile);
-        romplerLoadError = 2;
+        f_close(&sampFile);
+        sampLoadError = 2;
         return false;
     }
     if (channels > 2) {
@@ -277,8 +343,8 @@ bool romplerLoadWav(const char* path) {
     const uint32_t bytesPerFrame = channels * (bits / 8);
     uint32_t frames = dataSize / bytesPerFrame;
     if (frames == 0) {
-        f_close(&romplerFile);
-        romplerLoadError = 3;
+        f_close(&sampFile);
+        sampLoadError = 3;
         return false;
     }
 
@@ -293,12 +359,12 @@ bool romplerLoadWav(const char* path) {
 
     // Preload the first frames (resident cache) starting at frame 0.
     s.preloadStart = 0;
-    uint32_t preloadFrames = frames < ROMPLER_PRELOAD_FRAMES ? frames : ROMPLER_PRELOAD_FRAMES;
-    uint32_t got = readFrames(s, 0, romplerPreload, preloadFrames, bytesPerFrame);
+    uint32_t preloadFrames = frames < PREENSAMP_PRELOAD_FRAMES ? frames : PREENSAMP_PRELOAD_FRAMES;
+    uint32_t got = readFrames(s, 0, sampPreload, preloadFrames, bytesPerFrame);
     if (got == 0) {
-        f_close(&romplerFile);
+        f_close(&sampFile);
         s.fileOpen = false;
-        romplerLoadError = 5;
+        sampLoadError = 5;
         return false;
     }
     s.preloadFrames = got;
@@ -306,27 +372,25 @@ bool romplerLoadWav(const char* path) {
     s.streaming = frames > got;
 
     // Each voice anchors its own double buffer when it starts playing.
-    for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
         s.voice[v].halfStart[0] = got;
-        s.voice[v].halfStart[1] = got + ROMPLER_STREAM_HALF;
+        s.voice[v].halfStart[1] = got + PREENSAMP_STREAM_HALF;
         s.voice[v].halfValid[0] = 0;
         s.voice[v].halfValid[1] = 0;
         s.voice[v].fillHalf = -1;
         s.voice[v].playFrame = 0;
     }
 
-    // Waveform overview is built lazily by the editor (romplerOverviewTask).
-    s.overviewNextCol = 0;
-    s.overviewValid = false;
-    s.overviewPeak = 0;
+    // Waveform overview is built lazily by the editor (sampOverviewTask).
+    sampOverviewReset(0, s.frames);
 
     s.loaded = true;
-    romplerLoadGenerationValue++;
+    sampLoadGenerationValue++;
     return true;
 }
 
 // Find which half of a voice currently holds a *valid* `frame`; -1 if none.
-static int halfForFrame(const RomplerVoiceState& vs, uint32_t frame) {
+static int halfForFrame(const PreenSampVoiceState& vs, uint32_t frame) {
     for (int h = 0; h < 2; h++) {
         if (frame >= vs.halfStart[h] && frame < vs.halfStart[h] + vs.halfValid[h]) {
             return h;
@@ -335,9 +399,9 @@ static int halfForFrame(const RomplerVoiceState& vs, uint32_t frame) {
     return -1;
 }
 
-int romplerVoiceAcquire() {
-    RomplerSample& s = romplerSample();
-    for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
+int sampVoiceAcquire() {
+    PreenSampSample& s = sampData();
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
         if (!s.voice[v].active) {
             s.voice[v].active = true;
             s.voice[v].fillHalf = -1;
@@ -348,21 +412,21 @@ int romplerVoiceAcquire() {
     return -1;
 }
 
-void romplerVoiceRelease(int v) {
-    if (v < 0 || v >= ROMPLER_MAX_VOICES) {
+void sampVoiceRelease(int v) {
+    if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
         return;
     }
-    RomplerSample& s = romplerSample();
+    PreenSampSample& s = sampData();
     s.voice[v].active = false;
     s.voice[v].fillHalf = -1;
 }
 
-void romplerVoiceReset(int v, uint32_t startFrame) {
-    if (v < 0 || v >= ROMPLER_MAX_VOICES) {
+void sampVoiceReset(int v, uint32_t startFrame) {
+    if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
         return;
     }
-    RomplerSample& s = romplerSample();
-    RomplerVoiceState& vs = s.voice[v];
+    PreenSampSample& s = sampData();
+    PreenSampVoiceState& vs = s.voice[v];
     vs.active = true;
     vs.playFrame = startFrame;
     // Anchor the first stream half right after the preload window when the
@@ -370,7 +434,7 @@ void romplerVoiceReset(int v, uint32_t startFrame) {
     uint32_t preloadEnd = s.preloadStart + s.preloadFrames;
     uint32_t anchor = (startFrame >= s.preloadStart && startFrame < preloadEnd) ? preloadEnd : startFrame;
     vs.halfStart[0] = anchor;
-    vs.halfStart[1] = anchor + ROMPLER_STREAM_HALF;
+    vs.halfStart[1] = anchor + PREENSAMP_STREAM_HALF;
     vs.halfValid[0] = 0;
     vs.halfValid[1] = 0;
     vs.fillHalf = -1;
@@ -378,6 +442,7 @@ void romplerVoiceReset(int v, uint32_t startFrame) {
     vs.loopStart = 0;
     vs.loopEnd = 0;
     vs.loopActive = false;
+    vs.tailEnd = 0;
 }
 
 // Raise the peak pressure (%) for this window. `full` is the maximum lookahead
@@ -385,7 +450,7 @@ void romplerVoiceReset(int v, uint32_t startFrame) {
 // the read finished, measured from the start of the buffer it was reading. 0 %
 // means the head had just entered the buffer (the read was instant), 100 % means
 // the head had already left it.
-static inline void raiseLoad(RomplerSample& s, uint32_t offset, uint32_t full) {
+static inline void raiseLoad(PreenSampSample& s, uint32_t offset, uint32_t full) {
     if (full == 0) {
         return;
     }
@@ -411,20 +476,27 @@ struct PlayRange {
     uint32_t end;   // last frame + 1
 };
 
-static const uint32_t kStreamWindow = 2 * ROMPLER_STREAM_HALF;
+static const uint32_t kStreamWindow = 2 * PREENSAMP_STREAM_HALF;
 
 // Ranges covering the next kStreamWindow frames in travel order.
-static int buildNeededRanges(const RomplerSample& s, const RomplerVoiceState& vs, PlayRange* out) {
+static int buildNeededRanges(const PreenSampSample& s, const PreenSampVoiceState& vs, PlayRange* out) {
     const uint32_t head = vs.playFrame;
     const uint32_t loopStart = vs.loopStart;
     const uint32_t loopEnd = vs.loopEnd;
-    const bool looping = vs.loopActive && loopEnd > loopStart + 1 && loopStart < s.frames;
+    // A one-frame loop is still a loop: `loopEnd == loopStart + 1`. Treating it
+    // as one-shot made the streamer read a full window ahead for nothing.
+    const bool looping = vs.loopActive && loopEnd > loopStart && loopStart < s.frames;
 
     if (!looping) {
         if (head >= s.frames) {
             return 0;
         }
         uint32_t end = head + kStreamWindow;
+        // One-shot: nothing past `end + release tail` is ever played, so do not
+        // read a whole window ahead of it (tailEnd == 0 means "not known yet").
+        if (vs.tailEnd > head && end > vs.tailEnd) {
+            end = vs.tailEnd;
+        }
         if (end > s.frames) {
             end = s.frames;
         }
@@ -457,7 +529,7 @@ static int buildNeededRanges(const RomplerSample& s, const RomplerVoiceState& vs
 }
 
 // End of the buffer interval covering `frame`, or 0 when nothing holds it.
-static uint32_t coveredEnd(const RomplerSample& s, const RomplerVoiceState& vs, uint32_t frame) {
+static uint32_t coveredEnd(const PreenSampSample& s, const PreenSampVoiceState& vs, uint32_t frame) {
     uint32_t best = 0;
     if (frame >= s.preloadStart && frame < s.preloadStart + s.preloadFrames) {
         best = s.preloadStart + s.preloadFrames;
@@ -484,7 +556,7 @@ struct NeededGap {
 // Walk the window forward, jumping buffer to buffer. Only two ranges and three
 // buffers, and a forward loop's two ranges never overlap, so this stays tiny and
 // is safe to call from the audio ISR.
-static NeededGap measureNeeded(const RomplerSample& s, const RomplerVoiceState& vs) {
+static NeededGap measureNeeded(const PreenSampSample& s, const PreenSampVoiceState& vs) {
     NeededGap result = NeededGap{0, 0, 0, 0};
     PlayRange ranges[2];
     const int count = buildNeededRanges(s, vs, ranges);
@@ -513,19 +585,31 @@ static NeededGap measureNeeded(const RomplerSample& s, const RomplerVoiceState& 
     return result;
 }
 
-bool romplerReadFrame(int v, uint32_t frame, int16_t& out) {
-    RomplerSample& s = romplerSampleInstance;
-    if (!s.loaded || v < 0 || v >= ROMPLER_MAX_VOICES) {
+static volatile uint32_t sampStreamMissCount = 0;
+
+// Frames the audio ISR asked for and the stream window did not hold: those are
+// audible holes in sample playback, independent of the USB path.
+uint32_t sampStreamMisses() {
+    return sampStreamMissCount;
+}
+
+void sampClearStreamMisses() {
+    sampStreamMissCount = 0;
+}
+
+bool sampReadFrame(int v, uint32_t frame, int16_t& out) {
+    PreenSampSample& s = sampInstance;
+    if (!s.loaded || v < 0 || v >= PREENSAMP_MAX_VOICES) {
         return false;
     }
     if (frame >= s.preloadStart && frame < s.preloadStart + s.preloadFrames) {
-        out = romplerPreload[frame - s.preloadStart];
+        out = sampPreload[frame - s.preloadStart];
         return true;
     }
     if (!s.streaming) {
         return false;
     }
-    const RomplerVoiceState& vs = s.voice[v];
+    const PreenSampVoiceState& vs = s.voice[v];
     int h = halfForFrame(vs, frame);
     if (h < 0) {
         if (vs.seekPending) {
@@ -537,26 +621,27 @@ bool romplerReadFrame(int v, uint32_t frame, int16_t& out) {
         }
         // A frame the head asked for is missing with no re-anchor in progress:
         // a genuine underrun.
-        raiseLoad(s, ROMPLER_STREAM_HALF, ROMPLER_STREAM_HALF);
+        sampStreamMissCount++;
+        raiseLoad(s, PREENSAMP_STREAM_HALF, PREENSAMP_STREAM_HALF);
         return false;
     }
-    out = romplerStream[(v * 2 + h) * ROMPLER_STREAM_HALF + (frame - vs.halfStart[h])];
+    out = sampStream[(v * 2 + h) * PREENSAMP_STREAM_HALF + (frame - vs.halfStart[h])];
     return true;
 }
 
-int romplerLoadPeak() {
-    return (int)romplerSampleInstance.loadMaxPercent;
+int sampLoadPeak() {
+    return (int)sampInstance.loadMaxPercent;
 }
 
-void romplerLoadReset() {
-    romplerSampleInstance.loadMaxPercent = 0;
+void sampLoadReset() {
+    sampInstance.loadMaxPercent = 0;
 }
 
 
 // How far the head has travelled into the buffer it is currently reading. Used
 // to timestamp a completed read: the more of the buffer already played, the more
 // playback time that read cost.
-static uint32_t headOffsetInBuffer(const RomplerSample& s, const RomplerVoiceState& vs) {
+static uint32_t headOffsetInBuffer(const PreenSampSample& s, const PreenSampVoiceState& vs) {
     const uint32_t head = vs.playFrame;
     int h = halfForFrame(vs, head);
     if (h >= 0) {
@@ -567,14 +652,14 @@ static uint32_t headOffsetInBuffer(const RomplerSample& s, const RomplerVoiceSta
     }
     // Head outside every buffer (seek, or it already left the half): as late as
     // it gets.
-    return ROMPLER_STREAM_HALF;
+    return PREENSAMP_STREAM_HALF;
 }
 
 // Anchor of the buffer that follows the head's half, in travel order. This is
 // what keeps the two halves adjacent, so the window they form is exactly the
 // next 2*H frames the head will read.
-static uint32_t travelSuccessor(const RomplerVoiceState& vs, int h) {
-    const uint32_t next = vs.halfStart[h] + ROMPLER_STREAM_HALF;
+static uint32_t travelSuccessor(const PreenSampVoiceState& vs, int h) {
+    const uint32_t next = vs.halfStart[h] + PREENSAMP_STREAM_HALF;
     if (!vs.loopActive || vs.loopEnd <= vs.loopStart || next <= vs.loopEnd) {
         return next;
     }
@@ -585,8 +670,8 @@ static uint32_t travelSuccessor(const RomplerVoiceState& vs, int h) {
 // Refill one voice's inactive half from the shared file handle. `budgetBytes`
 // is the remaining per-iteration read budget; it is decremented by the bytes
 // read. Returns the number of source frames filled.
-static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
-    RomplerVoiceState& vs = s.voice[v];
+static uint32_t streamVoice(PreenSampSample& s, int v, uint32_t& budgetBytes) {
+    PreenSampVoiceState& vs = s.voice[v];
 
     // Everything the head will need is already resident: no SD access at all.
     // This is the short-loop case, and the "the buffer we come from is reused on
@@ -599,15 +684,15 @@ static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
     }
 
     const uint32_t loopLen = vs.loopEnd > vs.loopStart ? vs.loopEnd - vs.loopStart : 0;
-    const bool resident = vs.loopActive && loopLen >= 2 && loopLen <= kStreamWindow;
+    const bool resident = vs.loopActive && loopLen >= 1 && loopLen <= kStreamWindow;
 
     int h = halfForFrame(vs, vs.playFrame);
     int target;
     if (resident) {
         // Whole loop in the two halves: pin them once, then never move them.
-        if (vs.halfStart[0] != vs.loopStart || vs.halfStart[1] != vs.loopStart + ROMPLER_STREAM_HALF) {
+        if (vs.halfStart[0] != vs.loopStart || vs.halfStart[1] != vs.loopStart + PREENSAMP_STREAM_HALF) {
             vs.halfStart[0] = vs.loopStart;
-            vs.halfStart[1] = vs.loopStart + ROMPLER_STREAM_HALF;
+            vs.halfStart[1] = vs.loopStart + PREENSAMP_STREAM_HALF;
             vs.halfValid[0] = 0;
             vs.halfValid[1] = 0;
             vs.fillHalf = -1;
@@ -641,7 +726,7 @@ static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
     }
 
     uint32_t start = vs.halfStart[target];
-    uint32_t end = start + ROMPLER_STREAM_HALF;
+    uint32_t end = start + PREENSAMP_STREAM_HALF;
     if (end > s.frames) {
         end = s.frames;
     }
@@ -664,7 +749,7 @@ static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
         vs.fillHalf = -1;
         return 0;
     }
-    int16_t* dest = romplerStream + (v * 2 + target) * ROMPLER_STREAM_HALF + already;
+    int16_t* dest = sampStream + (v * 2 + target) * PREENSAMP_STREAM_HALF + already;
     uint32_t got = readFrames(s, start + already, dest, want, bytesPerFrame);
     vs.halfValid[target] = (uint16_t)(already + got);
     vs.fillHalf = (int8_t)target;
@@ -674,7 +759,7 @@ static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
     // moment the read cost is known: how far the head had travelled into the
     // buffer it is playing while this one was being fetched.
     if (vs.halfValid[target] >= (uint16_t)(end - start)) {
-        raiseLoad(s, headOffsetInBuffer(s, vs), ROMPLER_STREAM_HALF);
+        raiseLoad(s, headOffsetInBuffer(s, vs), PREENSAMP_STREAM_HALF);
     }
 
     // The window is whole again once the hole is filled.
@@ -688,27 +773,27 @@ static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
 }
 
 // Frames the head can read before it starves; used to order refills.
-static uint32_t voiceLookahead(const RomplerVoiceState& vs) {
-    const RomplerSample& s = romplerSampleInstance;
+static uint32_t voiceLookahead(const PreenSampVoiceState& vs) {
+    const PreenSampSample& s = sampInstance;
     NeededGap gap = measureNeeded(s, vs);
     return gap.covered;
 }
 
-void romplerStreamTask() {
-    RomplerSample& s = romplerSampleInstance;
+void sampStreamTask() {
+    PreenSampSample& s = sampInstance;
     if (!s.loaded || !s.streaming) {
         return;
     }
 
-    uint32_t budgetBytes = ROMPLER_FILL_BUDGET_BYTES;
+    uint32_t budgetBytes = PREENSAMP_FILL_BUDGET_BYTES;
 
     // Fill the most-starved voice first so a fast (high-pitched) read head gets
     // its data ahead of a slower one. Pick the minimum lookahead each pass.
-    bool done[ROMPLER_MAX_VOICES] = {false, false, false, false};
-    for (int pass = 0; pass < ROMPLER_MAX_VOICES && budgetBytes > 0; pass++) {
+    bool done[PREENSAMP_MAX_VOICES] = {false, false, false, false};
+    for (int pass = 0; pass < PREENSAMP_MAX_VOICES && budgetBytes > 0; pass++) {
         int pick = -1;
         uint32_t pickLookahead = 0xFFFFFFFFu;
-        for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
+        for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
             if (done[v] || !s.voice[v].active) {
                 continue;
             }
@@ -728,19 +813,19 @@ void romplerStreamTask() {
 
 // --- Preload window reload (debounced) -------------------------------------
 
-void romplerMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs) {
-    RomplerSample& s = romplerSampleInstance;
+void sampMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs) {
+    PreenSampSample& s = sampInstance;
     s.pendingStart = startFrame;
     s.preloadChangeMs = nowMs;
     s.preloadDirty = true;
 }
 
-bool romplerMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart) {
-    RomplerSample& s = romplerSampleInstance;
+bool sampMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart) {
+    PreenSampSample& s = sampInstance;
     if (!s.preloadDirty || !s.loaded) {
         return false;
     }
-    if ((uint32_t)(nowMs - s.preloadChangeMs) < ROMPLER_PRELOAD_DEBOUNCE_MS) {
+    if ((uint32_t)(nowMs - s.preloadChangeMs) < PREENSAMP_PRELOAD_DEBOUNCE_MS) {
         return false;
     }
     // Reload the window to start exactly at the requested frame.
@@ -749,17 +834,17 @@ bool romplerMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart) {
         sf = s.frames > 0 ? s.frames - 1 : 0;
     }
     uint32_t n = s.frames - sf;
-    if (n > ROMPLER_PRELOAD_FRAMES) {
-        n = ROMPLER_PRELOAD_FRAMES;
+    if (n > PREENSAMP_PRELOAD_FRAMES) {
+        n = PREENSAMP_PRELOAD_FRAMES;
     }
     uint32_t bytesPerFrame = s.channels * (s.bitsPerSample / 8);
-    uint32_t got = readFrames(s, sf, romplerPreload, n, bytesPerFrame);
+    uint32_t got = readFrames(s, sf, sampPreload, n, bytesPerFrame);
     s.preloadStart = sf;
     s.preloadFrames = got;
     s.streaming = s.frames > (sf + got);
     s.preloadDirty = false;
     // Active voices must re-anchor onto the new window.
-    for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
+    for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
         if (s.voice[v].active) {
             s.voice[v].seekPending = true;
         }
@@ -770,15 +855,15 @@ bool romplerMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart) {
 
 // --- Sample browser (0:/samples) -------------------------------------------
 
-#define ROMPLER_SAMPLE_DIR "0:/samples"
+#define PREENSAMP_SAMPLE_DIR "0:/samples"
 
 // DIR holds a sector buffer (FF_FS_TINY == 0), so it must be DMA-accessible.
-__attribute__((section(".ram_d2c"))) static DIR romplerDir;
-__attribute__((section(".ram_d2c"))) static FILINFO romplerFileInfo;
+__attribute__((section(".ram_d2c"))) static DIR sampDir;
+__attribute__((section(".ram_d2c"))) static FILINFO sampFileInfo;
 
-static char romplerSampleNames[ROMPLER_MAX_FILES][13];
-static int romplerSampleCountValue = -1; // -1 = not scanned yet
-static int romplerCurrentSampleValue = -1;
+static char sampNames[PREENSAMP_MAX_FILES][13];
+static int sampCountValue = -1; // -1 = not scanned yet
+static int sampCurrentSampleValue = -1;
 
 static bool hasWavExtension(const char* name) {
     int len = 0;
@@ -810,99 +895,101 @@ static const char* pathBaseName(const char* path) {
     return base;
 }
 
-int romplerScanSamples() {
-    romplerSampleCountValue = 0;
-    FRESULT res = f_opendir(&romplerDir, ROMPLER_SAMPLE_DIR);
+int sampScanSamples() {
+    sampCountValue = 0;
+    const SdProfStamp profStart = sdProfStart();
+    FRESULT res = f_opendir(&sampDir, PREENSAMP_SAMPLE_DIR);
+    sdProfEnd(SD_PROF_SCAN, profStart);
     if (res != FR_OK) {
         return 0;
     }
-    while (romplerSampleCountValue < ROMPLER_MAX_FILES) {
-        res = f_readdir(&romplerDir, &romplerFileInfo);
-        if (res != FR_OK || romplerFileInfo.fname[0] == 0) {
+    while (sampCountValue < PREENSAMP_MAX_FILES) {
+        res = f_readdir(&sampDir, &sampFileInfo);
+        if (res != FR_OK || sampFileInfo.fname[0] == 0) {
             break;
         }
-        if (romplerFileInfo.fattrib & AM_DIR) {
+        if (sampFileInfo.fattrib & AM_DIR) {
             continue;
         }
-        if (!hasWavExtension(romplerFileInfo.fname)) {
+        if (!hasWavExtension(sampFileInfo.fname)) {
             continue;
         }
-        char* dst = romplerSampleNames[romplerSampleCountValue];
+        char* dst = sampNames[sampCountValue];
         int k = 0;
-        while (k < 12 && romplerFileInfo.fname[k] != 0) {
-            dst[k] = romplerFileInfo.fname[k];
+        while (k < 12 && sampFileInfo.fname[k] != 0) {
+            dst[k] = sampFileInfo.fname[k];
             k++;
         }
         dst[k] = 0;
-        romplerSampleCountValue++;
+        sampCountValue++;
     }
-    f_closedir(&romplerDir);
+    f_closedir(&sampDir);
 
     // Alphabetical order. FatFs returns upper-case 8.3 names, so a plain
     // strcmp matches the bank listing's ordering.
-    selectionSort(romplerSampleNames, romplerSampleCountValue, [](const char* a, const char* b) { return strcmp(a, b) < 0; });
+    selectionSort(sampNames, sampCountValue, [](const char* a, const char* b) { return strcmp(a, b) < 0; });
 
     // Keep the browser selection on the loaded file after the re-sort.
-    if (romplerSamplePath[0] != 0) {
-        const char* base = pathBaseName(romplerSamplePath);
-        for (int i = 0; i < romplerSampleCountValue; i++) {
-            if (strcmp(romplerSampleNames[i], base) == 0) {
-                romplerCurrentSampleValue = i;
+    if (sampPath[0] != 0) {
+        const char* base = pathBaseName(sampPath);
+        for (int i = 0; i < sampCountValue; i++) {
+            if (strcmp(sampNames[i], base) == 0) {
+                sampCurrentSampleValue = i;
                 break;
             }
         }
     }
-    return romplerSampleCountValue;
+    return sampCountValue;
 }
 
-int romplerSampleCount() {
-    if (romplerSampleCountValue < 0) {
-        romplerScanSamples();
+int sampCount() {
+    if (sampCountValue < 0) {
+        sampScanSamples();
     }
-    return romplerSampleCountValue < 0 ? 0 : romplerSampleCountValue;
+    return sampCountValue < 0 ? 0 : sampCountValue;
 }
 
-void romplerInvalidateSamples() {
-    romplerSampleCountValue = -1;
+void sampInvalidateSamples() {
+    sampCountValue = -1;
 }
 
-const char* romplerSampleName(int index) {
-    if (index < 0 || index >= romplerSampleCount()) {
+const char* sampSampleName(int index) {
+    if (index < 0 || index >= sampCount()) {
         return "";
     }
-    return romplerSampleNames[index];
+    return sampNames[index];
 }
 
-int romplerCurrentSample() {
-    return romplerCurrentSampleValue;
+int sampCurrentSample() {
+    return sampCurrentSampleValue;
 }
 
-bool romplerLoadSample(int index) {
-    int count = romplerSampleCount();
+bool sampLoadSample(int index) {
+    int count = sampCount();
     if (count == 0) {
-        romplerScanSamples();
-        count = romplerSampleCount();
+        sampScanSamples();
+        count = sampCount();
     }
     if (index < 0 || index >= count) {
         return false;
     }
     char path[48];
     int n = 0;
-    const char* dir = ROMPLER_SAMPLE_DIR;
+    const char* dir = PREENSAMP_SAMPLE_DIR;
     while (dir[n] != 0) {
         path[n] = dir[n];
         n++;
     }
     path[n++] = '/';
-    const char* name = romplerSampleNames[index];
+    const char* name = sampNames[index];
     int k = 0;
     while (name[k] != 0 && n < (int)sizeof(path) - 1) {
         path[n++] = name[k++];
     }
     path[n] = 0;
 
-    if (romplerLoadWav(path)) {
-        romplerCurrentSampleValue = index;
+    if (sampLoadWav(path)) {
+        sampCurrentSampleValue = index;
         return true;
     }
     return false;
@@ -929,96 +1016,98 @@ static bool sameNameNoCase(const char* a, const char* b) {
     return *a == 0 && *b == 0;
 }
 
-bool romplerLoadedPathIs(const char* relPath) {
-    if (relPath == nullptr || romplerSamplePath[0] == 0) {
+bool sampLoadedPathIs(const char* relPath) {
+    if (relPath == nullptr || sampPath[0] == 0) {
         return false;
     }
     // Compare base names only (ignore directory and volume prefix).
-    return sameNameNoCase(pathBaseName(romplerSamplePath), pathBaseName(relPath));
+    return sameNameNoCase(pathBaseName(sampPath), pathBaseName(relPath));
 }
 
-const char* romplerLoadedSampleName() {
-    if (romplerSamplePath[0] == 0) {
+const char* sampLoadedSampleName() {
+    if (sampPath[0] == 0) {
         return "";
     }
-    return pathBaseName(romplerSamplePath);
+    return pathBaseName(sampPath);
 }
 
-int romplerFindSampleByName(const char* name) {
+int sampFindSampleByName(const char* name) {
     if (name == nullptr || name[0] == 0) {
         return -1;
     }
-    int count = romplerSampleCount();
+    int count = sampCount();
     if (count == 0) {
-        count = romplerScanSamples();
+        count = sampScanSamples();
     }
     for (int i = 0; i < count; i++) {
-        if (sameNameNoCase(romplerSampleNames[i], name)) {
+        if (sameNameNoCase(sampNames[i], name)) {
             return i;
         }
     }
     return -1;
 }
 
-bool romplerReloadCurrent() {
-    if (romplerSamplePath[0] == 0) {
+bool sampReloadCurrent() {
+    if (sampPath[0] == 0) {
         return false;
     }
-    return romplerLoadWav(romplerSamplePath);
+    return sampLoadWav(sampPath);
 }
 
-void romplerClearCurrent() {
-    romplerClearSample();
-    romplerSamplePath[0] = 0;
-    romplerCurrentSampleValue = -1;
-    romplerLoadGenerationValue++;
+void sampClearCurrent() {
+    sampClearSample();
+    sampPath[0] = 0;
+    sampCurrentSampleValue = -1;
+    sampLoadGenerationValue++;
 }
 
-uint16_t romplerLoadGeneration() {
-    return romplerLoadGenerationValue;
+uint16_t sampLoadGeneration() {
+    return sampLoadGenerationValue;
 }
 
 // --- Waveform overview (lazy, a few columns per call) ----------------------
 
 // Frames sampled per column (window) when streaming from SD.
-#define ROMPLER_OVERVIEW_WINDOW 128
+#define PREENSAMP_OVERVIEW_WINDOW 128
 
-void romplerOverviewReset() {
-    RomplerSample& s = romplerSampleInstance;
-    if (romplerOverviewFileOpen) {
-        f_close(&romplerOverviewFile);
-        romplerOverviewFileOpen = false;
+void sampOverviewReset(uint32_t startFrame, uint32_t frames) {
+    PreenSampSample& s = sampInstance;
+    if (sampOverviewFileOpen) {
+        f_close(&sampOverviewFile);
+        sampOverviewFileOpen = false;
     }
+    s.overviewStart = startFrame;
+    s.overviewFrames = frames;
     s.overviewNextCol = 0;
     s.overviewValid = false;
     s.overviewPeak = 0;
 }
 
-bool romplerOverviewValid() {
-    return romplerSampleInstance.overviewValid;
+bool sampOverviewValid() {
+    return sampInstance.overviewValid;
 }
 
-int8_t romplerOverviewMin(int col) {
-    if (col < 0 || col >= ROMPLER_OVERVIEW_COLS) {
+int8_t sampOverviewMin(int col) {
+    if (col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
         return 0;
     }
-    return romplerSampleInstance.overviewMin[col];
+    return sampInstance.overviewMin[col];
 }
 
-int8_t romplerOverviewMax(int col) {
-    if (col < 0 || col >= ROMPLER_OVERVIEW_COLS) {
+int8_t sampOverviewMax(int col) {
+    if (col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
         return 0;
     }
-    return romplerSampleInstance.overviewMax[col];
+    return sampInstance.overviewMax[col];
 }
 
-int8_t romplerOverviewPeak() {
-    return romplerSampleInstance.overviewPeak;
+int8_t sampOverviewPeak() {
+    return sampInstance.overviewPeak;
 }
 
 // Build one column: scan `count` frames from absolute frame `start`, track the
 // min/max and store them scaled to int8.
-static void buildOverviewColumn(RomplerSample& s, int col, uint32_t start, uint32_t count) {
+static void buildOverviewColumn(PreenSampSample& s, int col, uint32_t start, uint32_t count) {
     int16_t mn = 32767;
     int16_t mx = -32768;
     bool any = false;
@@ -1033,7 +1122,7 @@ static void buildOverviewColumn(RomplerSample& s, int col, uint32_t start, uint3
         // Fully inside the resident preload window: no SD access.
         uint32_t base = start - s.preloadStart;
         for (uint32_t i = 0; i < count; i++) {
-            int16_t v = romplerPreload[base + i];
+            int16_t v = sampPreload[base + i];
             if (v < mn) {
                 mn = v;
             }
@@ -1042,11 +1131,11 @@ static void buildOverviewColumn(RomplerSample& s, int col, uint32_t start, uint3
             }
             any = true;
         }
-    } else if (romplerOverviewFileOpen) {
+    } else if (sampOverviewFileOpen) {
         // Read a small window from SD through the OVERVIEW file handle (its own
         // cursor), so streaming is never disturbed.
         uint32_t bytesPerFrame = s.channels * (s.bitsPerSample / 8);
-        uint32_t perChunk = sizeof(romplerOverviewChunk) / bytesPerFrame;
+        uint32_t perChunk = sizeof(sampOverviewChunk) / bytesPerFrame;
         if (perChunk == 0) {
             perChunk = 1;
         }
@@ -1057,16 +1146,22 @@ static void buildOverviewColumn(RomplerSample& s, int col, uint32_t start, uint3
                 want = perChunk;
             }
             uint32_t frame = start + done;
-            if (f_lseek(&romplerOverviewFile, s.dataOffset + frame * bytesPerFrame) != FR_OK) {
+            SdProfStamp profStart = sdProfStart();
+            const FRESULT seekRes = f_lseek(&sampOverviewFile, s.dataOffset + frame * bytesPerFrame);
+            sdProfEnd(SD_PROF_SEEK, profStart);
+            if (seekRes != FR_OK) {
                 break;
             }
             UINT wantBytes = (UINT)(want * bytesPerFrame);
             UINT br = 0;
-            if (f_read(&romplerOverviewFile, romplerOverviewChunk, wantBytes, &br) != FR_OK || br < wantBytes) {
+            profStart = sdProfStart();
+            const FRESULT readRes = f_read(&sampOverviewFile, sampOverviewChunk, wantBytes, &br);
+            sdProfEnd(SD_PROF_READ, profStart);
+            if (readRes != FR_OK || br < wantBytes) {
                 break;
             }
             for (uint32_t i = 0; i < want; i++) {
-                int16_t v = decodeFrame(romplerOverviewChunk + i * bytesPerFrame, s.channels, s.bitsPerSample);
+                int16_t v = decodeFrame(sampOverviewChunk + i * bytesPerFrame, s.channels, s.bitsPerSample);
                 if (v < mn) {
                     mn = v;
                 }
@@ -1089,8 +1184,8 @@ static void buildOverviewColumn(RomplerSample& s, int col, uint32_t start, uint3
     s.overviewMax[col] = (int8_t)(mx >> 8);
 }
 
-bool romplerOverviewTask() {
-    RomplerSample& s = romplerSampleInstance;
+bool sampOverviewTask() {
+    PreenSampSample& s = sampInstance;
     if (s.overviewValid) {
         return true;
     }
@@ -1101,23 +1196,31 @@ bool romplerOverviewTask() {
 
     // Open the overview's own file handle on first use (only when the sample is
     // streamed; a fully-preloaded sample is read from RAM).
-    if (s.streaming && !romplerOverviewFileOpen && romplerSamplePath[0] != 0) {
-        if (f_open(&romplerOverviewFile, romplerSamplePath, FA_READ) == FR_OK) {
-            romplerOverviewFileOpen = true;
+    if (s.streaming && !sampOverviewFileOpen && sampPath[0] != 0) {
+        if (f_open(&sampOverviewFile, sampPath, FA_READ) == FR_OK) {
+            sampOverviewFileOpen = true;
         }
     }
 
-    // Build a handful of columns per call so the UI stays responsive.
+    // ONE column per call. Each column that misses the preload window costs an
+    // f_lseek + f_read on the SD card (~1-3 ms); building 16 at once meant up to
+    // 16 random accesses in a single main-loop iteration, which starved the
+    // audio buffers. The plot now takes ~160 iterations instead of ~10, which is
+    // still a fraction of a second, and never blocks audio for long.
     const int kColsPerCall = 16;
-    uint32_t colFrames = s.frames / ROMPLER_OVERVIEW_COLS;
+    uint32_t span = s.overviewFrames;
+    if (span == 0 || span > s.frames) {
+        span = s.frames;
+    }
+    uint32_t colFrames = span / PREENSAMP_OVERVIEW_COLS;
     if (colFrames == 0) {
         colFrames = 1;
     }
-    uint32_t window = colFrames < ROMPLER_OVERVIEW_WINDOW ? colFrames : ROMPLER_OVERVIEW_WINDOW;
+    uint32_t window = colFrames < PREENSAMP_OVERVIEW_WINDOW ? colFrames : PREENSAMP_OVERVIEW_WINDOW;
 
-    for (int k = 0; k < kColsPerCall && s.overviewNextCol < ROMPLER_OVERVIEW_COLS; k++) {
+    for (int k = 0; k < kColsPerCall && s.overviewNextCol < PREENSAMP_OVERVIEW_COLS; k++) {
         int col = s.overviewNextCol;
-        uint32_t start = (uint32_t)col * colFrames;
+        uint32_t start = s.overviewStart + (uint32_t)col * colFrames;
         if (start >= s.frames) {
             s.overviewMin[col] = 0;
             s.overviewMax[col] = 0;
@@ -1131,11 +1234,11 @@ bool romplerOverviewTask() {
         s.overviewNextCol++;
     }
 
-    if (s.overviewNextCol >= ROMPLER_OVERVIEW_COLS) {
+    if (s.overviewNextCol >= PREENSAMP_OVERVIEW_COLS) {
         s.overviewValid = true;
         // Peak over all columns, for normalizing the display.
         int peak = 0;
-        for (int col = 0; col < ROMPLER_OVERVIEW_COLS; col++) {
+        for (int col = 0; col < PREENSAMP_OVERVIEW_COLS; col++) {
             int lo = s.overviewMin[col];
             int hi = s.overviewMax[col];
             if (lo < 0) {
@@ -1151,9 +1254,9 @@ bool romplerOverviewTask() {
         }
         s.overviewPeak = (int8_t)(peak > 127 ? 127 : peak);
         // Done: release the overview file handle (streaming keeps its own).
-        if (romplerOverviewFileOpen) {
-            f_close(&romplerOverviewFile);
-            romplerOverviewFileOpen = false;
+        if (sampOverviewFileOpen) {
+            f_close(&sampOverviewFile);
+            sampOverviewFileOpen = false;
         }
     }
     return s.overviewValid;

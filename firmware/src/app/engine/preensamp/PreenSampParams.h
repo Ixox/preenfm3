@@ -1,0 +1,36 @@
+/*
+ * Copyright 2026 Xavier Hosxe
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+#ifndef PREENSAMP_PARAMS_H_
+#define PREENSAMP_PARAMS_H_
+
+#include <stdint.h>
+
+// Phase 1: root note, level and a simple attack/release envelope. The WAV /
+// streaming phases add loop points and sample selection.
+enum PreenSampLoopMode : uint8_t {
+    PREENSAMP_LOOP_ONESHOT = 0,
+    PREENSAMP_LOOP_FORWARD = 1,
+};
+
+// Start/end are 14-bit fractions of the file so the zoomed view can place a
+// marker with ~1 pixel accuracy up to 100x (0 = first frame, MAX = last).
+#define PREENSAMP_POS_MAX 16383
+
+struct PreenSampParams {
+    uint8_t rootNote;  // MIDI note the sample plays back at its native rate
+    uint8_t level;     // 0..200, 100 = unity (a full-scale sample plays at full scale)
+    uint8_t attack;    // 0..127 (0 = instant)
+    uint8_t release;   // 0..127 (0 = instant)
+    uint8_t loopMode;  // PreenSampLoopMode
+    uint16_t start;    // 0..PREENSAMP_POS_MAX -> fraction of the file (playback start)
+    uint16_t end;      // 0..PREENSAMP_POS_MAX -> fraction of the file (playback end)
+};
+
+#endif

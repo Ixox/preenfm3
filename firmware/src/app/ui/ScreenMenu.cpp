@@ -209,28 +209,8 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
             }
             break;
         case MENUTYPE_ENTERNAME:
-            switch (button) {
-            case 0:
-                tft_->drawButton("Save", 270, 29, button, 0, 1, menuTheme.buttonBackground, menuTheme.buttonText,
-                                 menuTheme.buttonTextInactive);
-                return;
-            case 1:
-                tft_->drawSimpleButton("' '", 270, 29, button, menuTheme.secondaryButtonText, menuTheme.buttonBackground);
-                return;
-            case 2:
-                tft_->drawSimpleButton("'0'", 270, 29, button, menuTheme.secondaryButtonText, menuTheme.buttonBackground);
-                return;
-            case 3:
-                tft_->drawSimpleButton("'A'", 270, 29, button, menuTheme.secondaryButtonText, menuTheme.buttonBackground);
-                return;
-            case 4:
-                tft_->drawSimpleButton("'a'", 270, 29, button, menuTheme.secondaryButtonText, menuTheme.buttonBackground);
-                return;
-            case 5:
-                tft_->drawSimpleButton(">", 270, 29, button, menuTheme.mutedButtonText, menuTheme.buttonBackground);
-                return;
-            }
-            // Then draw Load button 0 => so no break
+            nameEditor_.drawButton(tft_, button);
+            return;
         case MENUTYPE_FILESELECT_LOAD:
         case MENUTYPE_FILESELECT_SAVE:
             if (button == 0) {
@@ -403,19 +383,12 @@ void ScreenMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
     case MENU_SD_RENAME_MIXER_ENTER_NAME:
     case MENU_SD_RENAME_PRESET_ENTER_NAME:
     case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
-        if (encoder == 0) {
-            changePresetSelect(&fullState->menuSelect, ticks, 7);
-        } else if (encoder == 3) {
-            changeCharSelect(&fullState->name[fullState->menuSelect], ticks);
-        }
-        break;
     case MENU_MIXER_SAVE_ENTER_NAME:
     case MENU_PRESET_SAVE_ENTER_NAME:
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
-        if (encoder == 0) {
-            changePresetSelect(&fullState->menuSelect, ticks, 11);
-        } else if (encoder == 3) {
-            changeCharSelect(&fullState->name[fullState->menuSelect], ticks);
+        if (encoder == 0 || encoder == 3) {
+            nameEditor_.encoderTurned(encoder, ticks);
+            fullState->menuSelect = nameEditor_.cursor();
         }
         break;
     case MENU_PRESET_RANDOMIZER:
@@ -554,18 +527,14 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
         }
     }
 
-    // Enter name ?
-    if (fullState->currentMenuItem->menuType == MENUTYPE_ENTERNAME) {
-        if (button >= 1 && button <= 4) {
-            char staticChars[4] = {' ', '0', 'A', 'a'};
-            fullState->name[fullState->menuSelect] = staticChars[button - 1];
-            synthState_->propagateNewMenuSelect();
-            return;
-        } else if (button == 5) {
-            if (fullState->menuSelect < 11) {
-                fullState->menuSelect++;
-                fullState->name[fullState->menuSelect] = fullState->name[fullState->menuSelect - 1];
-            }
+    // Enter name ? Buttons 1..5 edit, button 0 (Save) falls through to the
+    // commit switch below.
+    if (fullState->currentMenuItem->menuType == MENUTYPE_ENTERNAME && button <= BUTTON_SWITCH_6) {
+        if (button == 0) {
+            nameEditor_.cancel();
+        } else {
+            nameEditor_.buttonPressed(button);
+            fullState->menuSelect = nameEditor_.cursor();
             synthState_->propagateNewMenuSelect();
             return;
         }
@@ -873,8 +842,54 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     }
 
     fullState->currentMenuItem = nextMenu;
+    if (nextMenu->menuType == MENUTYPE_ENTERNAME) {
+        beginNameEditor(fullState, nextMenu);
+    } else {
+        nameEditor_.cancel();
+    }
     synthState_->propagateNewMenuState();
     synthState_->propagateNewMenuSelect();
+}
+
+// Editable length depends on the state: create-file names are 8 characters,
+// save names 12. Renames edit 8 characters and show the extension after them.
+void ScreenMenu::beginNameEditor(FullState* fullState, const MenuItem* item) {
+    uint8_t editable = 12;
+    uint8_t visible = 12;
+    switch (item->menuState) {
+    case MENU_SD_CREATE_PRESET_FILE:
+    case MENU_SD_CREATE_MIXER_FILE:
+    case MENU_SD_CREATE_SEQUENCE_FILE:
+        editable = 8;
+        visible = 8;
+        break;
+    case MENU_SD_RENAME_MIXER_ENTER_NAME:
+    case MENU_SD_RENAME_PRESET_ENTER_NAME:
+    case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
+        editable = 8;
+        visible = 12;
+        break;
+    default:
+        break;
+    }
+
+    NameEditorTheme theme;
+    theme.background = menuTheme.screenBackground;
+    theme.text = menuTheme.nameChar;
+    theme.selectedText = menuTheme.nameCharSelected;
+    theme.selectedBackground = menuTheme.screenBackground;
+    theme.buttonBackground = menuTheme.buttonBackground;
+    theme.buttonText = menuTheme.buttonText;
+    theme.secondaryButtonText = menuTheme.secondaryButtonText;
+    theme.x = 4;
+    theme.y = 9;
+    theme.pixelCursor = false;
+    theme.buttonY = 270;
+    theme.buttonDy = 29;
+
+    nameEditor_.begin(fullState->name, editable, NameEditorMode::Text, theme);
+    nameEditor_.setVisibleLength(visible);
+    fullState->menuSelect = nameEditor_.cursor();
 }
 
 void ScreenMenu::updatePreviousChoice(uint8_t menuState) {
@@ -1178,8 +1193,6 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
 
 void ScreenMenu::newMenuSelect(FullState* fullState) {
 
-    int length;
-
     if (fullState->currentMenuItem->menuState != MENU_CONFIG_SETTINGS) {
         displayPatchEngine(0, false);
     }
@@ -1271,33 +1284,13 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_SD_CREATE_PRESET_FILE:
     case MENU_SD_CREATE_MIXER_FILE:
     case MENU_SD_CREATE_SEQUENCE_FILE:
-        length = 8;
-        goto displayChars;
-
     case MENU_SD_RENAME_MIXER_ENTER_NAME:
     case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
     case MENU_SD_RENAME_PRESET_ENTER_NAME:
     case MENU_MIXER_SAVE_ENTER_NAME:
     case MENU_PRESET_SAVE_ENTER_NAME:
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
-        length = 12;
-
-    displayChars:
-        tft_->setCharBackgroundColor(menuTheme.screenBackground);
-        tft_->setCursor(4, 9);
-        for (int k = 0; k < length; k++) {
-            if (likely(k != fullState->menuSelect)) {
-                tft_->setCharColor(menuTheme.nameChar);
-                tft_->print(fullState->name[k]);
-            } else {
-                tft_->setCharColor(menuTheme.nameCharSelected);
-                if (unlikely(fullState->name[fullState->menuSelect] == ' ')) {
-                    tft_->print('_');
-                } else {
-                    tft_->print(fullState->name[fullState->menuSelect]);
-                }
-            }
-        }
+        nameEditor_.drawName(tft_);
         break;
     case MENU_PRESET_RANDOMIZER:
         tft_->setCharBackgroundColor(menuTheme.screenBackground);

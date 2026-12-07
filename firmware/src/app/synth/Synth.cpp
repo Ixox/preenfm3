@@ -322,7 +322,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
         }
 
         // We divide by 5 to have headroom before saturating (>1.0f)
-        timbres_[timbre].voicesToTimbre(smoothVolume_[timbre] * .2f);
+        timbres_[timbre].voicesToTimbre(smoothVolume_[timbre] * TIMBRE_CHAIN_REF);
         timbres_[timbre].gateFx();
         timbres_[timbre].applyTimbreFx();
 
@@ -358,6 +358,17 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
             break;
         default:
             break;
+        }
+
+        // Engines that do not use the chain reference level are trimmed here,
+        // after the compressor and saturation, so their calibration is kept.
+        const float outputTrim = timbres_[timbre].getOutputTrim();
+        if (outputTrim != 1.0f) {
+            float* trimBlock = sampleFromTimbre;
+            const float* trimEnd = trimBlock + BLOCK_SIZE * 2;
+            while (trimBlock < trimEnd) {
+                *trimBlock++ *= outputTrim;
+            }
         }
 
         // Send to bus fx, to mix with other timbres

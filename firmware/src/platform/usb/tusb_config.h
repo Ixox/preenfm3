@@ -50,6 +50,10 @@ extern "C" {
 #define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX          576
 #define CFG_TUD_AUDIO_FUNC_1_EP_IN_SW_BUF_SZ       1728
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX         288
+/* Playback OUT FIFO: 288 B/ms at 48 kHz stereo 24-bit, so 1152 B = 4 ms.
+   The buffer is plain .bss and only the CPU touches it (TinyUSB is in slave
+   mode), so it lands in DTCMRAM; move it to a DMA-accessible region if DWC2
+   DMA is ever enabled. */
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ      1152
 
 #define CFG_TUD_MSC    0

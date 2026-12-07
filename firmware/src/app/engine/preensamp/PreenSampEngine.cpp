@@ -7,41 +7,41 @@
  * (at your option) any later version.
  */
 
-#include "RomplerEngine.h"
+#include "PreenSampEngine.h"
 
 #include <math.h>
 #include <string.h>
 
 #include "stm32h7xx_hal.h"
 
-#include "RomplerSample.h"
+#include "PreenSampSample.h"
 #include "SynthEngineFactory.h"
 #include "Timbre.h"
 #include "Voice.h"
 
 // Single-timbre ownership: the last timbre to play a note owns the engine.
-static int romplerOwnerTimbre = -1;
+static int sampOwnerTimbre = -1;
 
-RomplerEngine::RomplerEngine() : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), activeStart_(0) {
+PreenSampEngine::PreenSampEngine() : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), activeStart_(0) {
     memset(&params_, 0, sizeof(params_));
     params_.rootNote = 69; // A4: note A4 plays 440 Hz
     params_.level = 100;
     params_.attack = 0;   // instant
     params_.release = 20; // short fade so note-off is click-free
-    params_.loopMode = ROMPLER_LOOP_FORWARD;
+    params_.loopMode = PREENSAMP_LOOP_FORWARD;
     params_.start = 0;
-    params_.end = 127;
-    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
-        voices_[i] = RomplerVoice();
+    params_.end = PREENSAMP_POS_MAX;
+    for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
+        voices_[i] = PreenSampVoice();
     }
 }
 
-void RomplerEngine::init(Timbre* timbre, SynthState* synthState) {
+void PreenSampEngine::init(Timbre* timbre, SynthState* synthState) {
     timbre_ = timbre;
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
-    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
-        voices_[i] = RomplerVoice();
+    for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
+        voices_[i] = PreenSampVoice();
     }
 
     memset(&params_, 0, sizeof(params_));
@@ -49,33 +49,33 @@ void RomplerEngine::init(Timbre* timbre, SynthState* synthState) {
     params_.level = 100;
     params_.attack = 0;
     params_.release = 20;
-    params_.loopMode = ROMPLER_LOOP_FORWARD;
+    params_.loopMode = PREENSAMP_LOOP_FORWARD;
     params_.start = 0;
-    params_.end = 127;
+    params_.end = PREENSAMP_POS_MAX;
     activeStart_ = 0;
 
     // Force the shared sample state to initialise before the audio ISR uses it.
-    romplerSample();
+    sampData();
 }
 
-void RomplerEngine::applyParams() {
+void PreenSampEngine::applyParams() {
     // Phase 1: nothing to push into a DSP; params are read at render time.
 }
 
-void RomplerEngine::afterNewParamsLoad() {
+void PreenSampEngine::afterNewParamsLoad() {
     applyParams();
     // A preset load replaces params_ (including start). Adopt it immediately:
     // latch the active start and refresh the preload window to match.
     activeStart_ = params_.start;
-    RomplerSample& sample = romplerSample();
+    PreenSampSample& sample = sampData();
     if (sample.loaded && sample.frames > 0) {
-        uint32_t startFrame = (uint32_t)params_.start * sample.frames / 127u;
-        romplerMarkPreloadDirty(startFrame, HAL_GetTick());
+        uint32_t startFrame = (uint32_t)params_.start * sample.frames / (PREENSAMP_POS_MAX + 1);
+        sampMarkPreloadDirty(startFrame, HAL_GetTick());
     }
 }
 
-int RomplerEngine::entryForVoice(Voice* voice) const {
-    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+int PreenSampEngine::entryForVoice(Voice* voice) const {
+    for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
         if (voices_[i].voice == voice) {
             return i;
         }
@@ -83,8 +83,8 @@ int RomplerEngine::entryForVoice(Voice* voice) const {
     return -1;
 }
 
-int RomplerEngine::freeEntry() const {
-    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+int PreenSampEngine::freeEntry() const {
+    for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
         if (voices_[i].voice == nullptr) {
             return i;
         }
@@ -92,21 +92,21 @@ int RomplerEngine::freeEntry() const {
     return -1;
 }
 
-void RomplerEngine::releaseEntry(int i) {
-    RomplerVoice& rv = voices_[i];
+void PreenSampEngine::releaseEntry(int i) {
+    PreenSampVoice& rv = voices_[i];
     if (rv.voice != nullptr) {
         rv.voice->playing_ = false;
         rv.voice->released_ = false;
         rv.voice->emptyBuffer();
     }
     if (rv.stream >= 0) {
-        romplerVoiceRelease(rv.stream);
+        sampVoiceRelease(rv.stream);
     }
-    rv = RomplerVoice();
+    rv = PreenSampVoice();
 }
 
-void RomplerEngine::startEnvelope(int i) {
-    RomplerVoice& rv = voices_[i];
+void PreenSampEngine::startEnvelope(int i) {
+    PreenSampVoice& rv = voices_[i];
     rv.envLevel = 0.0f;
     // Attack 0..127 -> 0..~2 s. Square the value for a nicer feel.
     const float attackSec = ((float)params_.attack / 127.0f) * ((float)params_.attack / 127.0f) * 2.0f;
@@ -115,8 +115,8 @@ void RomplerEngine::startEnvelope(int i) {
     rv.envStage = ENV_ATTACK;
 }
 
-void RomplerEngine::releaseEnvelope(int i) {
-    RomplerVoice& rv = voices_[i];
+void PreenSampEngine::releaseEnvelope(int i) {
+    PreenSampVoice& rv = voices_[i];
     if (rv.envStage == ENV_IDLE || rv.envStage == ENV_RELEASE) {
         return;
     }
@@ -129,7 +129,7 @@ void RomplerEngine::releaseEnvelope(int i) {
     rv.envStage = ENV_RELEASE;
 }
 
-void RomplerEngine::bindVoice(Voice* voice) {
+void PreenSampEngine::bindVoice(Voice* voice) {
     voice->bindTimbre(timbre_);
     voice->playing_ = true;
     voice->released_ = false;
@@ -143,8 +143,13 @@ void RomplerEngine::bindVoice(Voice* voice) {
     }
 }
 
-void RomplerEngine::noteOn(char note, char velocity) {
+void PreenSampEngine::noteOn(char note, char velocity) {
     if (timbre_->maxVoices_ == 0) {
+        return;
+    }
+    // Sampler mode: the engine is silent and its stream area is lent to the
+    // recorder. Notes are dropped (no queue): play again after leaving the page.
+    if (sampInSamplerMode()) {
         return;
     }
 
@@ -156,19 +161,19 @@ void RomplerEngine::noteOn(char note, char velocity) {
     }
 
     // Last-played timbre takes ownership; silence the previous owner.
-    if (romplerOwnerTimbre != timbreNumber_) {
-        if (romplerOwnerTimbre >= 0) {
-            SynthEngine* prev = SynthEngineFactory::get(SYNTH_ENGINE_ROMP, romplerOwnerTimbre);
+    if (sampOwnerTimbre != timbreNumber_) {
+        if (sampOwnerTimbre >= 0) {
+            SynthEngine* prev = SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, sampOwnerTimbre);
             if (prev != nullptr && prev != this) {
-                RomplerEngine* prevRom = static_cast<RomplerEngine*>(prev);
-                for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+                PreenSampEngine* prevRom = static_cast<PreenSampEngine*>(prev);
+                for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
                     if (prevRom->voices_[i].voice != nullptr) {
                         prevRom->releaseEntry(i);
                     }
                 }
             }
         }
-        romplerOwnerTimbre = timbreNumber_;
+        sampOwnerTimbre = timbreNumber_;
     }
 
     const int voiceIndex = timbre_->allocateVoice(note & 0x7f);
@@ -185,7 +190,7 @@ void RomplerEngine::noteOn(char note, char velocity) {
         }
         voices_[i].voice = carrier;
     }
-    RomplerVoice& rv = voices_[i];
+    PreenSampVoice& rv = voices_[i];
 
     carrier->note_ = (char)(note & 0x7f);
     carrier->midiVelocity_ = (char)(velocity & 0x7f);
@@ -194,25 +199,25 @@ void RomplerEngine::noteOn(char note, char velocity) {
 
     // (Re)acquire a stream slot and start from the sample's start frame.
     if (rv.stream >= 0) {
-        romplerVoiceRelease(rv.stream);
+        sampVoiceRelease(rv.stream);
         rv.stream = -1;
     }
-    rv.stream = romplerVoiceAcquire();
+    rv.stream = sampVoiceAcquire();
     rv.phase = 0.0f;
 
-    RomplerSample& sample = romplerSample();
+    PreenSampSample& sample = sampData();
     if (sample.loaded && sample.frames > 0) {
-        uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / 127u;
+        uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / (PREENSAMP_POS_MAX + 1);
         rv.phase = (float)startFrame;
-        romplerVoiceReset(rv.stream, startFrame);
+        sampVoiceReset(rv.stream, startFrame);
     }
 
     startEnvelope(i);
 }
 
-void RomplerEngine::noteOff(char note) {
-    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
-        RomplerVoice& rv = voices_[i];
+void PreenSampEngine::noteOff(char note) {
+    for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
+        PreenSampVoice& rv = voices_[i];
         if (rv.voice != nullptr && rv.voice->playing_ && rv.voice->note_ == note) {
             rv.voice->released_ = true;
             releaseEnvelope(i);
@@ -220,7 +225,7 @@ void RomplerEngine::noteOff(char note) {
     }
 }
 
-void RomplerEngine::killVoice(Voice* voice) {
+void PreenSampEngine::killVoice(Voice* voice) {
     int i = entryForVoice(voice);
     if (i >= 0) {
         releaseEntry(i);
@@ -231,7 +236,7 @@ void RomplerEngine::killVoice(Voice* voice) {
     }
 }
 
-void RomplerEngine::noteOffVoice(Voice* voice) {
+void PreenSampEngine::noteOffVoice(Voice* voice) {
     voice->released_ = true;
     int i = entryForVoice(voice);
     if (i >= 0) {
@@ -239,7 +244,7 @@ void RomplerEngine::noteOffVoice(Voice* voice) {
     }
 }
 
-void RomplerEngine::noteOffVoiceQuick(Voice* voice) {
+void PreenSampEngine::noteOffVoiceQuick(Voice* voice) {
     voice->released_ = true;
     int i = entryForVoice(voice);
     if (i >= 0) {
@@ -247,15 +252,25 @@ void RomplerEngine::noteOffVoiceQuick(Voice* voice) {
     }
 }
 
-uint8_t RomplerEngine::voicesNextBlock() {
-    RomplerSample& sample = romplerSample();
+uint8_t PreenSampEngine::voicesNextBlock() {
+    if (sampInSamplerMode()) {
+        // Never read the stream area while the recorder borrows it.
+        for (int i = 0; i < PREENSAMP_MAX_VOICES; i++) {
+            if (voices_[i].voice != nullptr) {
+                releaseEntry(i);
+            }
+        }
+        return 0;
+    }
+    PreenSampSample& sample = sampData();
     const bool sampleReady = sample.loaded && sample.frames > 0;
-    const bool loop = (params_.loopMode == ROMPLER_LOOP_FORWARD);
-    const float amp = (float)params_.level / 127.0f;
+    const bool loop = (params_.loopMode == PREENSAMP_LOOP_FORWARD);
+    // 100 = unity: a full-scale sample plays at full scale. 200 gives +6 dB.
+    const float amp = (float)params_.level * (1.0f / 100.0f);
 
     uint8_t playing = 0;
-    for (int vi = 0; vi < ROMPLER_MAX_VOICES; vi++) {
-        RomplerVoice& rv = voices_[vi];
+    for (int vi = 0; vi < PREENSAMP_MAX_VOICES; vi++) {
+        PreenSampVoice& rv = voices_[vi];
         Voice* voice = rv.voice;
         if (voice == nullptr) {
             continue;
@@ -265,7 +280,7 @@ uint8_t RomplerEngine::voicesNextBlock() {
             continue;
         }
         if (!sampleReady) {
-            // No sample loaded: the ROM engine is silent (that is expected).
+            // No sample loaded: the engine is silent (that is expected).
             releaseEntry(vi);
             continue;
         }
@@ -276,8 +291,8 @@ uint8_t RomplerEngine::voicesNextBlock() {
 
         // Read increment in source frames per output frame.
         float increment = ((float)sample.sampleRate / PREENFM_FREQUENCY) * pitch;
-        float playStart = (float)((uint32_t)activeStart_ * sample.frames / 127u);
-        float playEnd = (float)((uint32_t)params_.end * sample.frames / 127u);
+        float playStart = (float)((uint32_t)activeStart_ * sample.frames / (PREENSAMP_POS_MAX + 1));
+        float playEnd = (float)((uint32_t)params_.end * sample.frames / (PREENSAMP_POS_MAX + 1));
         if (playEnd <= playStart) {
             playEnd = playStart + 1.0f;
         }
@@ -346,10 +361,10 @@ uint8_t RomplerEngine::voicesNextBlock() {
             int16_t v0 = 0;
             int16_t v1 = 0;
             // Underrun: if a frame is not buffered yet, output silence for it.
-            if (!romplerReadFrame(rv.stream, i0, v0)) {
+            if (!sampReadFrame(rv.stream, i0, v0)) {
                 v0 = 0;
             }
-            if (!romplerReadFrame(rv.stream, i1, v1)) {
+            if (!sampReadFrame(rv.stream, i1, v1)) {
                 v1 = 0;
             }
             const float s0 = (float)v0 * (1.0f / 32768.0f);
@@ -385,6 +400,18 @@ uint8_t RomplerEngine::voicesNextBlock() {
             sample.voice[rv.stream].loopStart = (uint32_t)playStart;
             sample.voice[rv.stream].loopEnd = (uint32_t)playEnd;
             sample.voice[rv.stream].loopActive = loop;
+            // One-shot plays `end` then fades through the release tail: that is
+            // the last frame the streamer has to provide.
+            uint32_t tail = (uint32_t)playEnd;
+            if (!loop) {
+                const float rel = (float)params_.release / 127.0f;
+                const float tailFrames = rel * rel * 2.0f * (float)sample.sampleRate * pitch + 64.0f;
+                tail = (uint32_t)(playEnd + tailFrames);
+                if (tail > sample.frames) {
+                    tail = sample.frames;
+                }
+            }
+            sample.voice[rv.stream].tailEnd = tail;
         }
 
         if (finished) {
@@ -402,69 +429,96 @@ uint8_t RomplerEngine::voicesNextBlock() {
     return playing;
 }
 
-void RomplerEngine::noteOnMpe(uint8_t channel, uint8_t note, uint8_t velocity) {
+void PreenSampEngine::noteOnMpe(uint8_t channel, uint8_t note, uint8_t velocity) {
     (void)channel;
     (void)note;
     (void)velocity;
 }
 
-void RomplerEngine::noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity) {
+void PreenSampEngine::noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity) {
     (void)channel;
     (void)note;
     (void)velocity;
 }
 
-void RomplerEngine::mainLoopTask() {
-    // Only the owning (currently playing) timbre drives the shared stream.
-    if (timbreNumber_ == romplerOwnerTimbre) {
-        // Debounced preload-window reload; latch the new start once applied.
-        // `pendingStart` always reflects the latest params_.start, so the
-        // latched value is simply the current start param.
-        uint32_t appliedStart = 0;
-        if (romplerMaintenanceTask(HAL_GetTick(), appliedStart)) {
+void PreenSampEngine::mainLoopTask() {
+    // Sampler mode: no maintenance, no SD reads; the staging is borrowed.
+    if (sampInSamplerMode()) {
+        return;
+    }
+    // The preload window is shared by every PreenSamp timbre, so its reload must
+    // not be gated on the owner: before the first note there is no owner at all,
+    // and an edit made then would never be applied. The call is idempotent and
+    // does nothing unless a reload is pending.
+    uint32_t appliedStart = 0;
+    sampMaintenanceTask(HAL_GetTick(), appliedStart);
+
+    // activeStart_ means "the start whose frames are actually loaded": latch it
+    // only when the shared window begins where this timbre wants it, so a voice
+    // never plays ahead of the buffer (and a reload requested by another timbre
+    // cannot latch the wrong value here).
+    PreenSampSample& sample = sampData();
+    if (sample.loaded && sample.frames > 0) {
+        uint32_t want = (uint32_t)params_.start * sample.frames / (PREENSAMP_POS_MAX + 1);
+        if (want >= sample.frames) {
+            want = sample.frames - 1;
+        }
+        if (sample.preloadStart == want) {
             activeStart_ = params_.start;
         }
-        romplerStreamTask();
+    }
+
+    // Only the owning (currently playing) timbre drives the shared stream.
+    if (timbreNumber_ == sampOwnerTimbre) {
+        sampStreamTask();
     }
 }
 
-void RomplerEngine::notifyFileChanged(FileChangeType type, const char* path) {
+void PreenSampEngine::notifyFileChanged(FileChangeType type, const char* path) {
     if (path == nullptr) {
         return;
     }
     // Only files under "samples" matter. Compare the first path component.
     const char* slash = strchr(path, '/');
     size_t len = slash != nullptr ? (size_t)(slash - path) : strlen(path);
-    const char* folder = ROMPLER_SAMPLE_FOLDER;
+    const char* folder = PREENSAMP_SAMPLE_FOLDER;
     if (len != strlen(folder) || strncmp(path, folder, len) != 0) {
         return;
     }
-    romplerInvalidateSamples();
-    if (romplerLoadedPathIs(path)) {
+    sampInvalidateSamples();
+    if (sampLoadedPathIs(path)) {
         if (type == FileChangeType::Updated) {
-            if (romplerReloadCurrent()) {
+            if (sampReloadCurrent()) {
                 // Reloaded from disk: re-prime the preload window at the active
                 // start (debounced) so notes still begin from RAM.
-                RomplerSample& sample = romplerSample();
+                PreenSampSample& sample = sampData();
                 if (sample.loaded && sample.frames > 0) {
-                    uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / 127u;
-                    romplerMarkPreloadDirty(startFrame, HAL_GetTick());
+                    uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / (PREENSAMP_POS_MAX + 1);
+                    sampMarkPreloadDirty(startFrame, HAL_GetTick());
                 }
             }
         } else if (type == FileChangeType::Deleted) {
-            romplerClearCurrent();
+            sampClearCurrent();
         }
     }
 }
 
-void RomplerEngine::engineParamChanged(int paramId, int context, float oldValue, float newValue) {
+void PreenSampEngine::engineParamChanged(int paramId, int context, float oldValue, float newValue) {
     (void)oldValue;
     (void)context;
     int v = (int)(newValue + 0.5f);
+    // level reaches 200 (100 = unity, 200 = +6 dB), start/end are 12-bit
+    // fractions of the file; the other parameters are still 0..127.
+    int maxValue = 127;
+    if (paramId == 1) {
+        maxValue = 200;
+    } else if (paramId == 5 || paramId == 6) {
+        maxValue = PREENSAMP_POS_MAX;
+    }
     if (v < 0) {
         v = 0;
-    } else if (v > 127) {
-        v = 127;
+    } else if (v > maxValue) {
+        v = maxValue;
     }
     switch (paramId) {
     case 0:
@@ -480,16 +534,16 @@ void RomplerEngine::engineParamChanged(int paramId, int context, float oldValue,
         params_.release = (uint8_t)v;
         break;
     case 4:
-        params_.loopMode = (uint8_t)(v != 0 ? ROMPLER_LOOP_FORWARD : ROMPLER_LOOP_ONESHOT);
+        params_.loopMode = (uint8_t)(v != 0 ? PREENSAMP_LOOP_FORWARD : PREENSAMP_LOOP_ONESHOT);
         break;
     case 5: {
-        params_.start = (uint8_t)v;
+        params_.start = (uint16_t)v;
         if (params_.start >= params_.end) {
-            params_.end = (uint8_t)(params_.start < 127 ? params_.start + 1 : 127);
+            params_.end = (uint16_t)(params_.start < PREENSAMP_POS_MAX ? params_.start + 1 : PREENSAMP_POS_MAX);
         }
-        RomplerSample& sample = romplerSample();
+        PreenSampSample& sample = sampData();
         if (sample.loaded && sample.frames > 0) {
-            uint32_t startFrame = (uint32_t)params_.start * sample.frames / 127u;
+            uint32_t startFrame = (uint32_t)params_.start * sample.frames / (PREENSAMP_POS_MAX + 1);
             // If the new start is already inside the resident preload window,
             // adopt it immediately (no SD access, no audible gap). Otherwise the
             // window is reloaded after the debounce and activeStart_ latches then.
@@ -497,15 +551,15 @@ void RomplerEngine::engineParamChanged(int paramId, int context, float oldValue,
             if (startFrame >= sample.preloadStart && startFrame < preloadEnd) {
                 activeStart_ = params_.start;
             } else {
-                romplerMarkPreloadDirty(startFrame, HAL_GetTick());
+                sampMarkPreloadDirty(startFrame, HAL_GetTick());
             }
         }
         break;
     }
     case 6:
-        params_.end = (uint8_t)v;
+        params_.end = (uint16_t)v;
         if (params_.end <= params_.start) {
-            params_.start = (uint8_t)(params_.end > 0 ? params_.end - 1 : 0);
+            params_.start = (uint16_t)(params_.end > 0 ? params_.end - 1 : 0);
         }
         break;
     default:
@@ -513,40 +567,40 @@ void RomplerEngine::engineParamChanged(int paramId, int context, float oldValue,
     }
 }
 
-uint8_t* RomplerEngine::getPatchMemory() {
+uint8_t* PreenSampEngine::getPatchMemory() {
     return (uint8_t*)&params_;
 }
 
-void RomplerEngine::patchMemoryChanged() {
+void PreenSampEngine::patchMemoryChanged() {
 }
 
-uint32_t RomplerEngine::getStorageMagic() const {
-    return ROMPLER_PRESET_MAGIC_V2;
+uint32_t PreenSampEngine::getStorageMagic() const {
+    return PREENSAMP_PRESET_MAGIC;
 }
 
-int RomplerEngine::getStorageNameOffset(uint32_t magic) const {
-    return (magic == ROMPLER_PRESET_MAGIC || magic == ROMPLER_PRESET_MAGIC_V2) ? (int)sizeof(RomplerParams) : -1;
+int PreenSampEngine::getStorageNameOffset(uint32_t magic) const {
+    return (magic == PREENSAMP_PRESET_MAGIC) ? (int)sizeof(PreenSampParams) : -1;
 }
 
-const char* RomplerEngine::getStorageDefaultName() const {
-    return "ROMP";
+const char* PreenSampEngine::getStorageDefaultName() const {
+    return "PSAM";
 }
 
-uint32_t RomplerEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const TimbreSharedParams& shared) {
-    const uint32_t nameOffset = sizeof(RomplerParams);
+uint32_t PreenSampEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const TimbreSharedParams& shared) {
+    const uint32_t nameOffset = sizeof(PreenSampParams);
     const uint32_t sharedOffset = nameOffset + 16;
     const uint32_t sampleOffset = sharedOffset + sizeof(TimbreSharedParams);
     const uint32_t total = sampleOffset + kSampleNameSize;
     if (maxSize < total) {
         return 0;
     }
-    memcpy(out, &params_, sizeof(RomplerParams));
+    memcpy(out, &params_, sizeof(PreenSampParams));
     memcpy(out + nameOffset, shared.presetName, 13);
     memcpy(out + sharedOffset, &shared, sizeof(TimbreSharedParams));
 
     // Reference the sample by base name, so a preset finds it again on reload
     // even though the browser list is rebuilt from the card each boot.
-    const char* loaded = romplerLoadedSampleName();
+    const char* loaded = sampLoadedSampleName();
     char* dst = (char*)(out + sampleOffset);
     uint32_t k = 0;
     while (k + 1 < kSampleNameSize && loaded[k] != 0) {
@@ -559,23 +613,23 @@ uint32_t RomplerEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const Tim
     return total;
 }
 
-bool RomplerEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) {
-    if (magic != ROMPLER_PRESET_MAGIC && magic != ROMPLER_PRESET_MAGIC_V2) {
+bool PreenSampEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) {
+    if (magic != PREENSAMP_PRESET_MAGIC) {
         return false;
     }
 
-    const uint32_t nameOffset = sizeof(RomplerParams);
+    const uint32_t nameOffset = sizeof(PreenSampParams);
     const uint32_t sharedOffset = nameOffset + 16;
     const uint32_t sampleOffset = sharedOffset + sizeof(TimbreSharedParams);
     if (size < sampleOffset) {
         return false;
     }
 
-    memcpy(&params_, in, sizeof(RomplerParams));
+    memcpy(&params_, in, sizeof(PreenSampParams));
     // Presets saved before ping-pong was removed may carry loopMode 2: treat any
     // non-zero value as a plain forward loop rather than a dangling enum.
-    if (params_.loopMode > ROMPLER_LOOP_FORWARD) {
-        params_.loopMode = ROMPLER_LOOP_FORWARD;
+    if (params_.loopMode > PREENSAMP_LOOP_FORWARD) {
+        params_.loopMode = PREENSAMP_LOOP_FORWARD;
     }
     TimbreSharedParams shared;
     memcpy(&shared, in + sharedOffset, sizeof(shared));
@@ -585,18 +639,18 @@ bool RomplerEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t m
     // scan the card. A preset from the older magic carries no name, and a name
     // that no longer exists clears the sample, so the engine stays silent and
     // the browser shows "-----".
-    bool wantSample = (magic == ROMPLER_PRESET_MAGIC_V2) && size >= sampleOffset + kSampleNameSize;
+    bool wantSample = size >= sampleOffset + kSampleNameSize;
     int index = -1;
     if (wantSample) {
         char wanted[kSampleNameSize];
         memcpy(wanted, in + sampleOffset, kSampleNameSize);
         wanted[kSampleNameSize - 1] = 0;
         if (wanted[0] != 0) {
-            index = romplerFindSampleByName(wanted);
+            index = sampFindSampleByName(wanted);
         }
     }
-    if (index < 0 || !romplerLoadSample(index)) {
-        romplerClearCurrent();
+    if (index < 0 || !sampLoadSample(index)) {
+        sampClearCurrent();
     }
 
     afterNewParamsLoad();

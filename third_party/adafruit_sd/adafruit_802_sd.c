@@ -247,6 +247,33 @@ void spi2TransferComplete() {
     spi2TransferState = 1;
 }
 
+/*
+ * PFM3: service USB while the main loop is blocked inside an SD transfer.
+ * Called from every long SD wait (DMA completion, card busy, data token,
+ * command response).
+ *
+ * This no longer carries audio: the 1 kHz SysTick drains the UAC2 OUT FIFO and
+ * tops up the IN FIFO, so a 100+ ms card busy period cannot starve host audio.
+ * The hook keeps USB events (tud_task) and the MIDI RX FIFO moving, and it
+ * deliberately excludes the CDC console, which could call FatFs and re-enter
+ * the storage stack.
+ *
+ * Throttled to 250 us.
+ */
+__attribute__((weak)) void sdWaitHook(void) {
+}
+
+#define SD_WAIT_HOOK_CYCLES 120000u /* 250 us at 480 MHz */
+static uint32_t sdWaitHookLastCycles = 0;
+
+void sdServiceUsb(void) {
+    const uint32_t now = DWT->CYCCNT;
+    if ((uint32_t)(now - sdWaitHookLastCycles) >= SD_WAIT_HOOK_CYCLES) {
+        sdWaitHookLastCycles = now;
+        sdWaitHook();
+    }
+}
+
 /**
  * @}
  */
@@ -392,10 +419,12 @@ int32_t PFM3_SD_ReadBlocks(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlo
                         HAL_SPI_Abort(&sd_spi2);
                         goto error;
                     }
+                    sdServiceUsb();
                     HAL_Delay(1);
                 }
                 uint32_t timeout = 100000U;
                 while (spi2TransferState == 0) {
+                    sdServiceUsb();
                     if (timeout-- == 0U) {
                         HAL_SPI_Abort(&sd_spi2);
                         goto error;
@@ -480,10 +509,12 @@ static int32_t PFM3_SD_ReadBurst(uint32_t* pData, uint32_t ReadAddr, uint32_t Nu
                     HAL_SPI_Abort(&sd_spi2);
                     goto stop;
                 }
+                sdServiceUsb();
                 HAL_Delay(1);
             }
             uint32_t timeout = 100000U;
             while (spi2TransferState == 0) {
+                sdServiceUsb();
                 if (timeout-- == 0U) {
                     HAL_SPI_Abort(&sd_spi2);
                     goto stop;
@@ -637,10 +668,12 @@ int32_t PFM3_SD_WriteBlocks(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfB
                     HAL_SPI_Abort(&sd_spi2);
                     goto error;
                 }
+                sdServiceUsb();
                 HAL_Delay(1);
             }
             uint32_t timeout = 100000U;
             while (spi2TransferState == 0) {
+                sdServiceUsb();
                 if (timeout-- == 0U) {
                     HAL_SPI_Abort(&sd_spi2);
                     goto error;
@@ -692,6 +725,7 @@ static int32_t SD_GetDataResponseKeepCS(void) {
 
     /* Skip 0xFF until the data-response token arrives. */
     do {
+        sdServiceUsb();
         if (BSP_SPI_SendRecv(&tmp, &rx, 1U) != BSP_ERROR_NONE) {
             return BSP_ERROR_PERIPH_FAILURE;
         }
@@ -707,6 +741,7 @@ static int32_t SD_GetDataResponseKeepCS(void) {
     /* Wait for the busy period to end (line returns 0xFF). */
     timeout = 0xFFFFFU;
     do {
+        sdServiceUsb();
         if (BSP_SPI_SendRecv(&tmp, &rx, 1U) != BSP_ERROR_NONE) {
             return BSP_ERROR_PERIPH_FAILURE;
         }
@@ -757,10 +792,12 @@ static int32_t PFM3_SD_WriteBurst(uint32_t* pData, uint32_t WriteAddr, uint32_t 
                     HAL_SPI_Abort(&sd_spi2);
                     goto stop;
                 }
+                sdServiceUsb();
                 HAL_Delay(1);
             }
             uint32_t timeout = 100000U;
             while (spi2TransferState == 0) {
+                sdServiceUsb();
                 if (timeout-- == 0U) {
                     HAL_SPI_Abort(&sd_spi2);
                     goto stop;
@@ -1333,6 +1370,7 @@ static uint32_t SD_SendCmd(uint8_t Cmd, uint32_t Arg, uint8_t Crc, uint8_t Answe
         }
         uint32_t busyTimeout = 100000U;
         while (response_tmp != 0xFFU) {
+            sdServiceUsb();
             if (busyTimeout-- == 0U) {
                 return 0xFFFF;
             }
@@ -1423,6 +1461,7 @@ static int32_t SD_GetDataResponse(uint8_t* DataResponse) {
                 return BSP_ERROR_PERIPH_FAILURE;
             }
             while (tmp1 != 0xFFU) {
+                sdServiceUsb();
                 if (BSP_SPI_SendRecv(&tmp, &tmp1, 1U) != BSP_ERROR_NONE) {
                     return BSP_ERROR_PERIPH_FAILURE;
                 }
@@ -1467,6 +1506,7 @@ static int32_t SD_GoIdleState(void) {
             }
         }
         /* Give a busy card (finishing a previous write) time to answer CMD0. */
+        sdServiceUsb();
         HAL_Delay(1);
     } while ((uint8_t)(response & 0xFFU) != (uint8_t)SD_R1_IN_IDLE_STATE);
 
@@ -1564,6 +1604,7 @@ static int32_t SD_ReadData(uint8_t* Data) {
     tmp = SD_DUMMY_BYTE;
     /* Check if response is got or a timeout is happen */
     do {
+        sdServiceUsb();
         if (BSP_SPI_SendRecv(&tmp, Data, 1) != BSP_ERROR_NONE) {
             return BSP_ERROR_PERIPH_FAILURE;
         }
@@ -1593,6 +1634,7 @@ static int32_t SD_WaitData(uint8_t Data) {
 
     /* Check if response is got or a timeout is happen */
     do {
+        sdServiceUsb();
         if (BSP_SPI_SendRecv(&tmp, &readvalue, 1) != BSP_ERROR_NONE) {
             return BSP_ERROR_PERIPH_FAILURE;
         }
@@ -1617,6 +1659,7 @@ static void SPI_IO_Delay(uint32_t Delay) {
     int32_t tickstart;
     tickstart = BSP_GetTick();
     while ((BSP_GetTick() - tickstart) < (int32_t)Delay) {
+        sdServiceUsb();
     }
 }
 

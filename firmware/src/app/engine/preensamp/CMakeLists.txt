@@ -1,4 +1,4 @@
-# ROM sample-playback engine (Phase 1: skeleton + built-in test tone).
+# PreenSamp sample-playback engine.
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/*.c
     ${CMAKE_CURRENT_SOURCE_DIR}/*.cc
