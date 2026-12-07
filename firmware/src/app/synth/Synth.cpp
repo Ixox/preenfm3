@@ -71,13 +71,17 @@ void Synth::init(SynthState* synthState) {
 
         // Default is No compressor
         // We set the sample rate /32 because we update the env only once per BLOCK
+        volumeLinear_[t] = dBToLinear(synthState_->mixerState_.instrumentState_[t].volume);
         instrumentCompressor_[t].setSampleRate(PREENFM_FREQUENCY / 32.0f);
         instrumentCompressor_[t].setRatio(1.0f);
         instrumentCompressor_[t].setThresh(1000.0f);
         instrumentCompressor_[t].setKnee(0.0f);
-        instrumentCompressor_[t].setMakeup(0.0f);
         instrumentCompressor_[t].setAttack(10.0);
         instrumentCompressor_[t].setRelease(100.0);
+    }
+
+    for (int b = 0; b < 3; b++) {
+        busLimiterGain_[b] = 1.0f;
     }
 
     // Cpu usage
@@ -315,10 +319,11 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
             continue;
         }
         // Gate and mixer are per timbre
-        if (abs(smoothVolume_[timbre] - synthState_->mixerState_.instrumentState_[timbre].volume) < .0005f) {
-            smoothVolume_[timbre] = synthState_->mixerState_.instrumentState_[timbre].volume;
+        const float targetVolume = volumeLinear_[timbre];
+        if (abs(smoothVolume_[timbre] - targetVolume) < .0005f) {
+            smoothVolume_[timbre] = targetVolume;
         } else {
-            smoothVolume_[timbre] = smoothVolume_[timbre] * .9f + synthState_->mixerState_.instrumentState_[timbre].volume * .1f;
+            smoothVolume_[timbre] = smoothVolume_[timbre] * .9f + targetVolume * .1f;
         }
 
         // We divide by 5 to have headroom before saturating (>1.0f)
@@ -335,33 +340,8 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
         // It allows to retrieve the volume in DB
         instrumentCompressor_[timbre].compressBlock(sampleFromTimbre);
 
-        // Dynamics processing: compressor + matched saturation
-        int dynMode = synthState_->mixerState_.instrumentState_[timbre].compressorType;
-        switch (dynMode) {
-        case 1:
-            FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_WARM, timbre);
-            break;
-        case 2:
-            FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_PUNCH, timbre);
-            break;
-        case 3:
-            FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_TUBE, timbre);
-            break;
-        case 4:
-            FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_DRIVE, timbre);
-            break;
-        case 5:
-            FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_OVERDRIVE, timbre);
-            break;
-        case 6:
-            FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_FUZZ, timbre);
-            break;
-        default:
-            break;
-        }
-
         // Engines that do not use the chain reference level are trimmed here,
-        // after the compressor and saturation, so their calibration is kept.
+        // after the compressor, so their calibration is kept.
         const float outputTrim = timbres_[timbre].getOutputTrim();
         if (outputTrim != 1.0f) {
             float* trimBlock = sampleFromTimbre;
@@ -622,6 +602,8 @@ void Synth::afterNewMixerLoad() {
         timbres_[timbre].afterNewParamsLoad();
         // values to force check lfo used
         timbres_[timbre].verifyLfoUsed(0, 0.0f, 1.0f);
+        // Update volume (stored in dB)
+        volumeLinear_[timbre] = dBToLinear(this->synthState_->mixerState_.instrumentState_[timbre].volume);
         // Update compressor
         newMixerValue(MIXER_VALUE_COMPRESSOR, timbre, -1, this->synthState_->mixerState_.instrumentState_[timbre].compressorType);
     }
@@ -716,71 +698,157 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
         break;
     }
     case MIXER_VALUE_COMPRESSOR:
+        // Only the shape of the compressor changes: ratio, knee, attack and
+        // release. The threshold is a separate per timbre setting.
         switch ((int)newValue) {
         case 0:
             instrumentCompressor_[timbre].setRatio(1.0f);
             instrumentCompressor_[timbre].setThresh(1000.0f);
             instrumentCompressor_[timbre].setKnee(0.0f);
-            instrumentCompressor_[timbre].setMakeup(0.0f);
             instrumentCompressor_[timbre].setAttack(10.0f);
             instrumentCompressor_[timbre].setRelease(100.0f);
             break;
         // Glue
         case 1:
             instrumentCompressor_[timbre].setRatio(0.58f);
-            instrumentCompressor_[timbre].setThresh(-17.5f);
             instrumentCompressor_[timbre].setKnee(10.0f);
-            instrumentCompressor_[timbre].setMakeup(2.5f);
             instrumentCompressor_[timbre].setAttack(30.0f);
             instrumentCompressor_[timbre].setRelease(550.0f);
             break;
         // Punch
         case 2:
             instrumentCompressor_[timbre].setRatio(0.10f);
-            instrumentCompressor_[timbre].setThresh(-24.0f);
             instrumentCompressor_[timbre].setKnee(2.0f);
-            instrumentCompressor_[timbre].setMakeup(8.5f);
             instrumentCompressor_[timbre].setAttack(30.0f);
             instrumentCompressor_[timbre].setRelease(50.0f);
             break;
-        // Tube
+        // Round
         case 3:
             instrumentCompressor_[timbre].setRatio(0.22f);
-            instrumentCompressor_[timbre].setThresh(-18.0f);
             instrumentCompressor_[timbre].setKnee(8.0f);
-            instrumentCompressor_[timbre].setMakeup(4.5f);
             instrumentCompressor_[timbre].setAttack(12.0f);
             instrumentCompressor_[timbre].setRelease(140.0f);
             break;
         // Limit
         case 4:
             instrumentCompressor_[timbre].setRatio(0.10f);
-            instrumentCompressor_[timbre].setThresh(-14.0f);
             instrumentCompressor_[timbre].setKnee(6.0f);
-            instrumentCompressor_[timbre].setMakeup(3.5f);
             instrumentCompressor_[timbre].setAttack(0.5f);
             instrumentCompressor_[timbre].setRelease(180.0f);
             break;
-        // Drive
+        // Tame
         case 5:
             instrumentCompressor_[timbre].setRatio(0.28f);
-            instrumentCompressor_[timbre].setThresh(-20.0f);
             instrumentCompressor_[timbre].setKnee(6.0f);
-            instrumentCompressor_[timbre].setMakeup(5.5f);
             instrumentCompressor_[timbre].setAttack(16.0f);
             instrumentCompressor_[timbre].setRelease(110.0f);
             break;
-        // Fuzz
+        // Squash
         case 6:
             instrumentCompressor_[timbre].setRatio(0.12f);
-            instrumentCompressor_[timbre].setThresh(-22.0f);
             instrumentCompressor_[timbre].setKnee(4.0f);
-            instrumentCompressor_[timbre].setMakeup(6.5f);
             instrumentCompressor_[timbre].setAttack(10.0f);
             instrumentCompressor_[timbre].setRelease(80.0f);
             break;
         }
+        if ((int)newValue != 0) {
+            setCompressorThreshold(timbre, synthState_->mixerState_.instrumentState_[timbre].thresholdDb);
+        }
         break;
+    case MIXER_VALUE_THRESHOLD:
+        // The threshold is shared by all the profiles: just apply it.
+        setCompressorThreshold(timbre, (int)newValue);
+        break;
+    case MIXER_VALUE_VOLUME:
+        // Stored in dB, applied as a linear gain.
+        volumeLinear_[timbre] = dBToLinear(newValue);
+        break;
+    }
+}
+
+/*
+ * Bus limiter, one per DAC output buffer, applied to the summed mix just before
+ * the DAC clamp. A per timbre compressor cannot protect this sum: several loud
+ * timbres on the same output would still reach full scale and be truncated.
+ *
+ * The whole block is known before it is scaled, so the peak is caught with no
+ * overshoot and no added latency. Attack is instant (the block is scaled with a
+ * constant gain when it has to come down), release is smooth so it does not
+ * pump.
+ */
+void Synth::busLimit(int32_t* buffer, int count, int index) {
+    if (count <= 0) {
+        return;
+    }
+    // The buffers are 24-bit samples shifted left by 8 before they reach the
+    // DAC (see the clamp loop in buildNewSampleBlock), so the peak is brought
+    // back to the 24-bit domain the ceiling is expressed in.
+    float peak = 0.0f;
+    const int32_t* p = buffer;
+    const int32_t* end = buffer + count;
+    while (p < end) {
+        float a = fabsf((float)(*p++ >> 8));
+        if (a > peak) {
+            peak = a;
+        }
+    }
+
+    const float ceiling = BUS_LIMITER_CEILING;
+    float previous = busLimiterGain_[index];
+    if (peak <= ceiling) {
+        if (previous >= 1.0f) {
+            return;
+        }
+        // Release smoothly back to unity.
+        float gain = 1.0f - (1.0f - previous) * BUS_LIMITER_RELEASE;
+        float inc = (gain - previous) * (1.0f / (float)count);
+        float g = previous;
+        for (int i = 0; i < count; i++) {
+            g += inc;
+            buffer[i] = (int32_t)((float)buffer[i] * g);
+        }
+        busLimiterGain_[index] = gain;
+        return;
+    }
+
+    // The peak needs `target`. Ramp from the previous gain so the envelope does
+    // not step between blocks, but never go above `target`: that is what keeps
+    // the block under the ceiling whatever the ramp does.
+    float target = ceiling / peak;
+    float inc = (target - previous) * (1.0f / (float)count);
+    float g = previous;
+    for (int i = 0; i < count; i++) {
+        g += inc;
+        float gi = (g < target) ? g : target;
+        buffer[i] = (int32_t)((float)buffer[i] * gi);
+    }
+    busLimiterGain_[index] = target;
+}
+
+void Synth::limitOutputs(int32_t* buffer1, int32_t* buffer2, int32_t* buffer3) {
+    busLimit(buffer1, BLOCK_SIZE * 2, 0);
+    busLimit(buffer2, BLOCK_SIZE * 2, 1);
+    busLimit(buffer3, BLOCK_SIZE * 2, 2);
+}
+
+/*
+ * Threshold of the compressor profile, in dBFS. The profile itself only holds
+ * the shape (ratio, knee, attack, release), so every threshold change has to go
+ * through here. "Off" keeps its 1000 dB threshold so nothing moves.
+ */
+void Synth::setCompressorThreshold(int timbre, int thresholdDb) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (thresholdDb < COMPRESSOR_THRESHOLD_MIN) {
+        thresholdDb = COMPRESSOR_THRESHOLD_MIN;
+    } else if (thresholdDb > COMPRESSOR_THRESHOLD_MAX) {
+        thresholdDb = COMPRESSOR_THRESHOLD_MAX;
+    }
+    MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[timbre];
+    inst.thresholdDb = (int8_t)thresholdDb;
+    if (inst.compressorType != 0) {
+        instrumentCompressor_[timbre].setThresh((float)thresholdDb);
     }
 }
 
@@ -791,6 +859,11 @@ void Synth::loadPresetFromMidi(int timbre, int bank, int bankLSB, int patchNumbe
 void Synth::setNewMixerValueFromMidi(int timbre, int mixerValue, float newValue) {
     switch (mixerValue) {
     case MIXER_VALUE_VOLUME: {
+        if (newValue < MIXER_VOLUME_MIN_DB) {
+            newValue = MIXER_VOLUME_MIN_DB;
+        } else if (newValue > MIXER_VOLUME_MAX_DB) {
+            newValue = MIXER_VOLUME_MAX_DB;
+        }
         float oldValue = this->synthState_->mixerState_.instrumentState_[timbre].volume;
         this->synthState_->mixerState_.instrumentState_[timbre].volume = newValue;
         if (oldValue != newValue) {
@@ -833,6 +906,19 @@ void Synth::setNewMixerValueFromMidi(int timbre, int mixerValue, float newValue)
         newMixerValue(MIXER_VALUE_COMPRESSOR, timbre, oldValue, (float)compProfile);
         if (oldValue != (float)compProfile) {
             this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float)compProfile);
+        }
+        break;
+    }
+    case MIXER_VALUE_THRESHOLD: {
+        int threshold = (int)newValue;
+        if (threshold < COMPRESSOR_THRESHOLD_MIN)
+            threshold = COMPRESSOR_THRESHOLD_MIN;
+        if (threshold > COMPRESSOR_THRESHOLD_MAX)
+            threshold = COMPRESSOR_THRESHOLD_MAX;
+        float oldValue = (float)this->synthState_->mixerState_.instrumentState_[timbre].thresholdDb;
+        newMixerValue(MIXER_VALUE_THRESHOLD, timbre, oldValue, (float)threshold);
+        if (oldValue != (float)threshold) {
+            this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float)threshold);
         }
         break;
     }

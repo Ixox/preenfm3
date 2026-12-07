@@ -37,6 +37,7 @@ enum SharedControlChange {
     CC_PLAY_MODE = 43,
     CC_MFX_RETURN = 44,
     CC_MFX_PRESET = 45,
+    CC_COMP_THRESHOLD = 46,
     CC_HOLD_PEDAL = 64,
     CC_PORTAMENTO_SWITCH = 65,
     CC_FILTER2_TYPE = 66,

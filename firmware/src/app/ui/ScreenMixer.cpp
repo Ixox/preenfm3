@@ -23,6 +23,8 @@
 #include "Timbre.h"
 #include "engine/EngineDescriptor.h"
 
+#include <math.h>
+
 // To access comp values
 #include "preenfm3.h"
 
@@ -55,7 +57,7 @@ struct MixerTheme {
 static const MixerTheme mixerTheme;
 
 const char* outDisplay[] = {"1", "1-2", "  2", "3", "3-4", "  4", "5", "5-6", "  6"};
-const char* compDisplay[] = {"Off", "Glue", "Punch", "Tube", "Limit", "Drive", "Fuzz"};
+const char* compDisplay[] = {"Off", "Glue", "Punch", "Round", "Limit", "Tame", "Squash"};
 const char* enableNames[] = {"Off", "On"};
 const char* levelMeterWhere[] = {"Off", "Mix", "All"};
 const char* scalaMapNames[] = {"keyb", "cont"};
@@ -72,8 +74,8 @@ const char* midiWithAll[] = {"All", "1", "2", "3", "4", "5", "6", "7", "8", "9",
 
 // clang-format off
 const struct Pfm3MixerButtonState volumeButtonState = {
-      "Volume", MIXER_VALUE_VOLUME,
-        {0, 4, 401, DISPLAY_TYPE_FLOAT, nullNames},
+      "Volume dB", MIXER_VALUE_VOLUME,
+        {MIXER_VOLUME_MIN_DB, MIXER_VOLUME_MAX_DB, 85, DISPLAY_TYPE_FLOAT, nullNames},
 };
 
 const struct Pfm3MixerButtonState panButtonState = {
@@ -82,8 +84,8 @@ const struct Pfm3MixerButtonState panButtonState = {
 };
 
 const struct Pfm3MixerButtonState fxButtonState = {
-      "Reverb dry/wet", MIXER_VALUE_SEND,
-      {0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames }
+      "Reverb send", MIXER_VALUE_SEND,
+      {0, 1, 101, DISPLAY_TYPE_PERCENT, nullNames }
 };
 
 const struct Pfm3MixerButton volumeButton = {
@@ -104,10 +106,15 @@ const struct Pfm3MixerButtonState outButtonState = {
 };
 
 
+const struct Pfm3MixerButtonState thresholdButtonState = {
+      "Threshold", MIXER_VALUE_THRESHOLD,
+        {COMPRESSOR_THRESHOLD_MIN, COMPRESSOR_THRESHOLD_MAX, COMPRESSOR_THRESHOLD_MAX - COMPRESSOR_THRESHOLD_MIN + 1, DISPLAY_TYPE_INT, nullNames }
+};
+
 const struct Pfm3MixerButton outButton = {
   "Out",
-  2,
-  { &outButtonState, &compButtonState }
+  3,
+  { &outButtonState, &compButtonState, &thresholdButtonState }
 };
 
 const struct Pfm3MixerButtonState voiceButtonState = {
@@ -295,6 +302,9 @@ void* ScreenMixer::getValuePointer(int valueType, int encoder) {
         break;
     case MIXER_VALUE_COMPRESSOR:
         valueP = (void*)&synthState_->mixerState_.instrumentState_[encoder].compressorType;
+        break;
+    case MIXER_VALUE_THRESHOLD:
+        valueP = (void*)&synthState_->mixerState_.instrumentState_[encoder].thresholdDb;
         break;
     case MIXER_VALUE_PAN:
         valueP = (void*)&synthState_->mixerState_.instrumentState_[encoder].pan;
@@ -533,6 +543,14 @@ void ScreenMixer::displayMixerValue(int timbre) {
         return;
     }
 
+    // The threshold only means something with a compressor character selected.
+    if (mixerValueType == MIXER_VALUE_THRESHOLD && synthState_->mixerState_.instrumentState_[timbre].compressorType == 0) {
+        tft_->setCharColor(mixerTheme.timbreMuted);
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - 3 * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->print("N/A");
+        return;
+    }
+
     switch (buttonStateParam->displayType) {
     case DISPLAY_TYPE_SCALA_SCALE: {
         // displayMixerValueInteger(timbre, (*((uint8_t*)valueP)));
@@ -581,6 +599,26 @@ void ScreenMixer::displayMixerValue(int timbre) {
         float toDisplay = *((float*)valueP);
         tft_->setCursorInPixel(MIXER_VALUE_RIGHT - floatChars(toDisplay) * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print(toDisplay);
+        break;
+    }
+    case DISPLAY_TYPE_PERCENT: {
+        int percent = (int)(*((float*)valueP) * 100.0f + 0.5f);
+        char buf[8];
+        int n = 0;
+        if (percent >= 100) {
+            buf[n++] = '1';
+            buf[n++] = '0';
+            buf[n++] = '0';
+        } else if (percent >= 10) {
+            buf[n++] = (char)('0' + percent / 10);
+            buf[n++] = (char)('0' + percent % 10);
+        } else {
+            buf[n++] = (char)('0' + percent);
+        }
+        buf[n++] = '%';
+        buf[n] = 0;
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - n * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->print(buf);
         break;
     }
     default:
@@ -991,15 +1029,17 @@ void ScreenMixer::encoderTurned(int encoder, int ticks) {
 
         break;
     }
+    case DISPLAY_TYPE_PERCENT:
     case DISPLAY_TYPE_FLOAT: {
         float oldValue = *((float*)valueP);
         float inc = (buttonStateParam->maxValue - buttonStateParam->minValue) / (buttonStateParam->numberOfValues - 1);
         float newValue = oldValue + ticks * inc;
 
-        // Round to next hundredth
-        int newValueInt = newValue * 1000 + 3;
-        newValueInt /= 10;
-        newValue = (float)newValueInt / 100.0f;
+        // Snap to the step grid measured from minValue. Rounding each step on its
+        // own drifted: the old hundredth rounding truncated toward zero, so every
+        // negative step lost 0.01 and the .5 dB steps were lost after -30 dB.
+        float steps = floorf((newValue - buttonStateParam->minValue) / inc + 0.5f);
+        newValue = buttonStateParam->minValue + steps * inc;
 
         if (unlikely(newValue > buttonStateParam->maxValue)) {
             newValue = buttonStateParam->maxValue;

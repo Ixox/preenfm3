@@ -145,8 +145,9 @@ namespace chunkware_simple
         // transfer function
         gr_ = envdB_ * ( ratio_ - 1.0f );   // gain reduction (dB, <= 0)
         latchUiRedraw();
-        float totalGaindB = gr_ + (makeupQuarterdB_ * 0.25f);
-        return dB2lin( totalGaindB );       // convert combined gain reduction + make-up -> linear
+        // Pure gain reduction: the compressor can only ever attenuate, so it
+        // can never be the cause of an output clip.
+        return dB2lin( gr_ );               // convert gain reduction -> linear
     }
 
     //-------------------------------------------------------------

@@ -149,7 +149,10 @@ updates only the affected operator/global state.
 - **FX1**: per voice, in `Voice::fxAfterBlock()`. Shared by both engines; the
   engine passes the matrix-derived filter values (PFM3) or zero (DX7).
 - **GateFX / FX2**: per timbre, in `Timbre::gateFx()` / `Timbre::applyTimbreFx()`.
-- **Mix, pan, compressor**: global, in `Synth`.
+- **Mix, pan, compressor**: global, in `Synth`. The compressor profile (shape)
+  and its threshold are independent per-timbre settings; the chain is
+  voices → compressor → output trim. A bus limiter on each DAC output catches
+  the summed mix just before the DAC clamp.
 
 ## Persistence
 

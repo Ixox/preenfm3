@@ -56,12 +56,8 @@ public:
         return ratio_;
     }
     virtual void setKnee(float kneeWidthdB);
-    virtual void setMakeup(float makeupdB);
     virtual float getKnee(void) const {
         return kneeQuarterdB_ * 0.25f;
-    }
-    virtual float getMakeup(void) const {
-        return makeupQuarterdB_ * 0.25f;
     }
 
     // runtime
@@ -69,7 +65,7 @@ public:
     float compressBlock(float* inStereo);
 
     float getCurrentVolume() {
-        return (threshdB_ <= 100.0f) ? (keydBMax_ + getMakeup()) : keydBMax_;
+        return keydBMax_;
     }
 
     float getCurrentGainReduction() {
@@ -102,7 +98,6 @@ private:
     float keydBMax_, keydBMaxTmp_, gr_;
     uint8_t keydBMaxCpt_;
     uint8_t kneeQuarterdB_;
-    uint8_t makeupQuarterdB_;
 
     // Meter snapshot for the UI (written from the audio path).
     volatile bool needsUiRedraw_;

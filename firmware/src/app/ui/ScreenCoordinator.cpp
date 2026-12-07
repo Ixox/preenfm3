@@ -376,10 +376,12 @@ void ScreenCoordinator::showClipping(int timbre) {
     tft_->fillArea(62, 24, 116, 32, COLOR_BLACK); // inner
     tft_->setCharBackgroundColor(COLOR_BLACK);
 
-    // "CLIPPING": 8 large chars, centred in the 116 px inner width.
+    // "TOO LOUD": 8 large chars, centred in the 116 px inner width. The bus
+    // limiter keeps the output in range, so this warns about a hot instrument
+    // instead of a clipped DAC.
     tft_->setCharColor(COLOR_RED);
     tft_->setCursorInPixel(80, 26);
-    tft_->print("CLIPPING");
+    tft_->print("TOO LOUD");
 
     // "Instrument n" in the small font, centred below.
     char buf[16];

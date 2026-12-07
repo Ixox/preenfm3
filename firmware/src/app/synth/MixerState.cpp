@@ -19,6 +19,8 @@
 #include "FxBus.h"
 #include "SynthEngineFactory.h"
 
+#include <math.h>
+
 MixerState::MixerState() {
 }
 
@@ -70,6 +72,8 @@ void MixerState::getFullState(char* buffer, uint32_t* size) {
         buffer[index++] = (char)(instrumentState_[t].send * 100.0f);
         // Synth engine
         buffer[index++] = instrumentState_[t].engine;
+        // Compressor threshold
+        buffer[index++] = instrumentState_[t].thresholdDb;
     }
 
     // levelMetter: default mixer only
@@ -144,7 +148,7 @@ void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNu
         for (int s = 0; s < 12; s++) {
             buffer[index++] = 0;
         }
-        float defaultVolume = 1.0f;
+        float defaultVolume = 0.0f;
         uint8_t* volumeUint8 = (uint8_t*)&defaultVolume;
         buffer[index++] = volumeUint8[0];
         buffer[index++] = volumeUint8[1];
@@ -158,6 +162,8 @@ void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNu
         buffer[index++] = 0;
         // Synth engine
         buffer[index++] = SYNTH_ENGINE_PFM3;
+        // Compressor threshold
+        buffer[index++] = DEFAULT_COMPRESSOR_THRESHOLD;
     }
     // levelMetter: default mixer only
     buffer[index++] = 1;
@@ -215,6 +221,16 @@ void MixerState::restoreFullState(char* buffer) {
     case MIXER_BANK_VERSION7:
         restoreFullStateVersion7(buffer);
         break;
+    case MIXER_BANK_VERSION8:
+        restoreFullStateVersion8(buffer);
+        break;
+    case MIXER_BANK_VERSION9:
+        restoreFullStateVersion9(buffer);
+        break;
+    }
+    // Older mixers stored a linear gain: bring it to dB.
+    if (version < MIXER_BANK_VERSION9) {
+        migrateVolumeToDb();
     }
 }
 
@@ -223,6 +239,8 @@ void MixerState::setDefaultValues() {
         instrumentState_[t].pan = 0;
         instrumentState_[t].send = 0;
         instrumentState_[t].compressorType = 0;
+        instrumentState_[t].thresholdDb = DEFAULT_COMPRESSOR_THRESHOLD;
+        instrumentState_[t].volume = 0.0f;
         instrumentState_[t].engine = SYNTH_ENGINE_PFM3;
     }
     // Let's set instrument 1 to Medium comp by default
@@ -592,6 +610,183 @@ void MixerState::restoreFullStateVersion7(char* buffer) {
         instrumentState_[t].send = 0.01f * buffer[index++];
         uint8_t engine = buffer[index++];
         instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].thresholdDb = DEFAULT_COMPRESSOR_THRESHOLD;
+    }
+
+    levelMeterWhere_ = buffer[index++];
+
+    // User CC
+    for (int u = 0; u < 4; u++) {
+        userCC_[u] = buffer[index++];
+    }
+
+    reverbPreset_ = buffer[index++];
+    reverbOutput_ = buffer[index++];
+    reverbLevel_ = .01f * buffer[index++];
+
+    // No loop in case we add/remove params later
+    fxBus_.masterfxConfig_[GLOBALFX_PREDELAYTIME] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_DECAY] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_PREDELAYMIX] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_SIZE] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_DIFFUSION] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_DAMPING] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_LFODEPTH] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_LFOSPEED] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_INPUTBASE] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_INPUTWIDTH] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_LOOPHP] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_NOTCHBASE] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_NOTCHSPREAD] = .01f * buffer[index++];
+
+    fxBus_.paramChanged();
+}
+
+/*
+ * Volume used to be a linear 0..4 multiplier. Convert it to dB so an old mix
+ * keeps the same loudness.
+ */
+void MixerState::migrateVolumeToDb() {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        float linear = instrumentState_[t].volume;
+        if (linear < 0.001f) {
+            instrumentState_[t].volume = MIXER_VOLUME_MIN_DB;
+            continue;
+        }
+        float db = 20.0f * log10f(linear);
+        if (db < MIXER_VOLUME_MIN_DB) {
+            db = MIXER_VOLUME_MIN_DB;
+        } else if (db > MIXER_VOLUME_MAX_DB) {
+            db = MIXER_VOLUME_MAX_DB;
+        }
+        // Half dB steps, like the knob.
+        instrumentState_[t].volume = floorf(db * 2.0f + 0.5f) * 0.5f;
+    }
+}
+
+/*
+ * Per timbre compressor threshold.
+ */
+void MixerState::restoreFullStateVersion8(char* buffer) {
+    int index = 0;
+    index++; // version
+
+    for (int i = 0; i < 12; i++) {
+        mixName_[i] = buffer[index++];
+    }
+    MPE_inst1_ = buffer[index++];
+    currentChannel_ = buffer[index++];
+    globalChannel_ = buffer[index++];
+    midiThru_ = buffer[index++];
+
+    uint8_t* tuningUint8 = (uint8_t*)&tuning_;
+    tuningUint8[0] = buffer[index++];
+    tuningUint8[1] = buffer[index++];
+    tuningUint8[2] = buffer[index++];
+    tuningUint8[3] = buffer[index++];
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        instrumentState_[t].out = buffer[index++];
+        instrumentState_[t].midiChannel = buffer[index++];
+        instrumentState_[t].firstNote = buffer[index++];
+        instrumentState_[t].lastNote = buffer[index++];
+        instrumentState_[t].shiftNote = buffer[index++];
+        instrumentState_[t].numberOfVoices = buffer[index++];
+        instrumentState_[t].scalaEnable = buffer[index++];
+        instrumentState_[t].scalaMapping = buffer[index++];
+        instrumentState_[t].scaleScaleNumber = buffer[index++] << 8;
+        instrumentState_[t].scaleScaleNumber += buffer[index++];
+        for (int s = 0; s < 12; s++) {
+            instrumentState_[t].scalaScaleFileName[s] = buffer[index++];
+        }
+        uint8_t* volumeUint8 = (uint8_t*)&instrumentState_[t].volume;
+        volumeUint8[0] = buffer[index++];
+        volumeUint8[1] = buffer[index++];
+        volumeUint8[2] = buffer[index++];
+        volumeUint8[3] = buffer[index++];
+        instrumentState_[t].pan = buffer[index++];
+        instrumentState_[t].compressorType = buffer[index++];
+        instrumentState_[t].send = 0.01f * buffer[index++];
+        uint8_t engine = buffer[index++];
+        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].thresholdDb = buffer[index++];
+    }
+
+    levelMeterWhere_ = buffer[index++];
+
+    // User CC
+    for (int u = 0; u < 4; u++) {
+        userCC_[u] = buffer[index++];
+    }
+
+    reverbPreset_ = buffer[index++];
+    reverbOutput_ = buffer[index++];
+    reverbLevel_ = .01f * buffer[index++];
+
+    // No loop in case we add/remove params later
+    fxBus_.masterfxConfig_[GLOBALFX_PREDELAYTIME] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_DECAY] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_PREDELAYMIX] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_SIZE] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_DIFFUSION] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_DAMPING] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_LFODEPTH] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_LFOSPEED] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_INPUTBASE] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_INPUTWIDTH] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_LOOPHP] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_NOTCHBASE] = .01f * buffer[index++];
+    fxBus_.masterfxConfig_[GLOBALFX_NOTCHSPREAD] = .01f * buffer[index++];
+
+    fxBus_.paramChanged();
+}
+
+/*
+ * Per timbre volume in dB.
+ */
+void MixerState::restoreFullStateVersion9(char* buffer) {
+    int index = 0;
+    index++; // version
+
+    for (int i = 0; i < 12; i++) {
+        mixName_[i] = buffer[index++];
+    }
+    MPE_inst1_ = buffer[index++];
+    currentChannel_ = buffer[index++];
+    globalChannel_ = buffer[index++];
+    midiThru_ = buffer[index++];
+
+    uint8_t* tuningUint8 = (uint8_t*)&tuning_;
+    tuningUint8[0] = buffer[index++];
+    tuningUint8[1] = buffer[index++];
+    tuningUint8[2] = buffer[index++];
+    tuningUint8[3] = buffer[index++];
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        instrumentState_[t].out = buffer[index++];
+        instrumentState_[t].midiChannel = buffer[index++];
+        instrumentState_[t].firstNote = buffer[index++];
+        instrumentState_[t].lastNote = buffer[index++];
+        instrumentState_[t].shiftNote = buffer[index++];
+        instrumentState_[t].numberOfVoices = buffer[index++];
+        instrumentState_[t].scalaEnable = buffer[index++];
+        instrumentState_[t].scalaMapping = buffer[index++];
+        instrumentState_[t].scaleScaleNumber = buffer[index++] << 8;
+        instrumentState_[t].scaleScaleNumber += buffer[index++];
+        for (int s = 0; s < 12; s++) {
+            instrumentState_[t].scalaScaleFileName[s] = buffer[index++];
+        }
+        uint8_t* volumeUint8 = (uint8_t*)&instrumentState_[t].volume;
+        volumeUint8[0] = buffer[index++];
+        volumeUint8[1] = buffer[index++];
+        volumeUint8[2] = buffer[index++];
+        volumeUint8[3] = buffer[index++];
+        instrumentState_[t].pan = buffer[index++];
+        instrumentState_[t].compressorType = buffer[index++];
+        instrumentState_[t].send = 0.01f * buffer[index++];
+        uint8_t engine = buffer[index++];
+        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].thresholdDb = buffer[index++];
     }
 
     levelMeterWhere_ = buffer[index++];

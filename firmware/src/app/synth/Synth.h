@@ -31,6 +31,24 @@
 #define UINT_MAX               4294967295
 #define NUMBER_OF_STORED_NOTES 6
 
+// Bus limiter: ceiling a hair below full scale (-0.5 dBFS) and the one block
+// release coefficient (~60 ms at the 1497 Hz block rate). The ceiling is a
+// 24-bit full scale fraction: the DAC buffers hold 24-bit samples shifted left
+// by 8, and busLimit() compares against them in the 24-bit domain.
+#define BUS_LIMITER_CEILING (0.94406088f * 8388607.0f)
+#define BUS_LIMITER_RELEASE 0.98893f
+
+// Mixer volume is stored in dB. Clamped both ways: the state is read before the
+// first mixer load, so the value must not be trusted yet.
+static inline float dBToLinear(float db) {
+    if (!(db > MIXER_VOLUME_MIN_DB)) {
+        db = MIXER_VOLUME_MIN_DB;
+    } else if (db > MIXER_VOLUME_MAX_DB) {
+        db = MIXER_VOLUME_MAX_DB;
+    }
+    return powf(10.0f, db * 0.05f);
+}
+
 class Sequencer;
 
 class Synth : public SynthParamListener, public SynthStateAware {
@@ -65,6 +83,9 @@ public:
     void allSoundOff(int timbre);
     bool isPlaying();
     uint8_t buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* buffer3);
+    // Bus limiter, called after the USB playback is summed in (see preenfm3.cpp)
+    // so the DAC never sees anything over the ceiling.
+    void limitOutputs(int32_t* buffer1, int32_t* buffer2, int32_t* buffer3);
 
     // Overide SynthParamListener
     void playNote(int timbreNumber, char note, char velocity) {
@@ -85,6 +106,7 @@ public:
         newEngineParamValue(timbre, paramId, context, oldValue, newValue);
     }
     void newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldValue, float newValue);
+    void setCompressorThreshold(int timbre, int thresholdDb);
     void newMixerEdit(int oldButton, int newButton) {
     }
 
@@ -180,9 +202,17 @@ private:
 
     float smoothPan_[NUMBER_OF_TIMBRES];
     float smoothVolume_[NUMBER_OF_TIMBRES];
+    // Mixer volume is stored in dB; this is the linear gain it maps to, so the
+    // audio loop never has to call pow().
+    float volumeLinear_[NUMBER_OF_TIMBRES];
     float* fxSample_;
 
     chunkware_simple::SimpleComp instrumentCompressor_[NUMBER_OF_TIMBRES];
+
+    // Bus limiter: one gain per DAC output buffer, the last thing before the
+    // DAC clamp so the summed mix never truncates.
+    float busLimiterGain_[3];
+    void busLimit(int32_t* buffer, int count, int index);
 };
 
 #endif

@@ -669,8 +669,8 @@ bool Preenfm3Engine::midiPatchParam(int timbre, int index, struct MidiParamMessa
     }
     index -= stepCount;
 
-    // Timbre & master FX: [4,0..3].
-    if (index < 4) {
+    // Timbre & master FX: [4,0..4].
+    if (index < 5) {
         const MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[timbre];
         int valueToSend = 0;
         switch (index) {
@@ -685,6 +685,9 @@ bool Preenfm3Engine::midiPatchParam(int timbre, int index, struct MidiParamMessa
             break;
         case 3:
             valueToSend = (int)synthState_->mixerState_.reverbPreset_;
+            break;
+        case 4:
+            valueToSend = (int)inst.thresholdDb;
             break;
         }
         out.nrpn = (4 << 7) | index;

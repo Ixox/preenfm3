@@ -288,10 +288,11 @@ Per instrument, for `N = 1..6`:
 | `mix.inst<N>.scalaMapping` | int |
 | `mix.inst<N>.scaleScaleNumber` | int |
 | `mix.inst<N>.scalaScaleFileName` | string |
-| `mix.inst<N>.volume` | float |
+| `mix.inst<N>.volumeDb` | float (dB, -30..+12) |
 | `mix.inst<N>.pan` | int |
 | `mix.inst<N>.send` | float |
 | `mix.inst<N>.engine` | int (engine enum) |
+| `mix.inst<N>.thresholdDb` | int (dBFS) |
 
 ### `dump 12`: global values
 

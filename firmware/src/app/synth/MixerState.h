@@ -34,14 +34,29 @@ enum MIXER_BANK_VERSION {
     // REVERB
     MIXER_BANK_VERSION6,
     // Synth engine per timbre
-    MIXER_BANK_VERSION7
+    MIXER_BANK_VERSION7,
+    // Per timbre compressor threshold
+    MIXER_BANK_VERSION8,
+    // Per timbre volume in dB
+    MIXER_BANK_VERSION9
 };
 
-#define MIXER_BANK_CURRENT_VERSION MIXER_BANK_VERSION7
+#define MIXER_BANK_CURRENT_VERSION MIXER_BANK_VERSION9
+
+// Compressor threshold default, the value the old fixed profiles used.
+#define DEFAULT_COMPRESSOR_THRESHOLD (-12)
+#define COMPRESSOR_THRESHOLD_MIN (-30)
+#define COMPRESSOR_THRESHOLD_MAX (0)
+
+// Per timbre volume, in dB. The audio path converts it to a linear gain.
+#define MIXER_VOLUME_MIN_DB (-30.0f)
+#define MIXER_VOLUME_MAX_DB (12.0f)
 
 struct MixerInstrumentState {
     uint8_t out;
     uint8_t compressorType;
+    // Compressor threshold in dBFS (-30..0), shared by all the profiles.
+    int8_t thresholdDb;
     uint8_t midiChannel;
     uint8_t firstNote, lastNote;
     int8_t shiftNote;
@@ -90,6 +105,10 @@ private:
     void restoreFullStateVersion5(char* buffer);
     void restoreFullStateVersion6(char* buffer);
     void restoreFullStateVersion7(char* buffer);
+    void restoreFullStateVersion8(char* buffer);
+    void restoreFullStateVersion9(char* buffer);
+    // Old mixers stored a linear 0..4 gain: convert it to dB in place.
+    void migrateVolumeToDb();
     void setDefaultValues();
 };
 

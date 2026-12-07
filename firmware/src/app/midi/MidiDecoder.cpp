@@ -524,7 +524,10 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
         // Global mixer/MPE/sequencer CCs.
         switch (midiEvent.value[0]) {
         case CC_MIXER_VOLUME:
-            this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_VOLUME, (float)midiEvent.value[1] * INV127);
+            // CC 7 is linear in dB over the whole mixer volume range.
+            this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_VOLUME,
+                                                   MIXER_VOLUME_MIN_DB + (float)midiEvent.value[1] *
+                                                                             (MIXER_VOLUME_MAX_DB - MIXER_VOLUME_MIN_DB) / 127.0f);
             break;
         case CC_MIXER_PAN:
             this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_PAN, (float)midiEvent.value[1] - 63);
@@ -537,6 +540,12 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
             break;
         case CC_TIMBRE_DYNAMICS:
             this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_COMPRESSOR, ccToDynamicsIndex(midiEvent.value[1]));
+            break;
+        case CC_COMP_THRESHOLD:
+            // 0..127 -> -30..0 dBFS
+            this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_THRESHOLD,
+                                                   COMPRESSOR_THRESHOLD_MIN +
+                                                       (float)midiEvent.value[1] * (COMPRESSOR_THRESHOLD_MAX - COMPRESSOR_THRESHOLD_MIN) / 127.0f);
             break;
         case CC_MFX_RETURN:
             this->synth_->setNewMixerValueFromMidi(1, MIXER_VALUE_GLOBAL_SETTINGS_3, ccToPercentFloat(midiEvent.value[1]));
@@ -664,6 +673,9 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
                 case 3:
                     this->synth_->setNewMixerValueFromMidi(0, MIXER_VALUE_GLOBAL_SETTINGS_3, (float)value);
                     break;
+                case 4:
+                    this->synth_->setNewMixerValueFromMidi(timbre, MIXER_VALUE_THRESHOLD, (float)value);
+                    break;
                 default:
                     break;
                 }
@@ -733,6 +745,12 @@ void MidiDecoder::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValu
         nrpnVal = (int)(newValue + 0.1f);
         cc = CC_TIMBRE_DYNAMICS;
         ccVal = nrpnVal;
+    } else if (valueType == MIXER_VALUE_THRESHOLD) {
+        nrpnLsb = 4;
+        nrpnVal = (int)(newValue + 0.1f);
+        // 7-bit CC: -30..0 dBFS -> 0..127
+        cc = CC_COMP_THRESHOLD;
+        ccVal = (int)((newValue - COMPRESSOR_THRESHOLD_MIN) * 127.0f / (COMPRESSOR_THRESHOLD_MAX - COMPRESSOR_THRESHOLD_MIN) + 0.5f);
     } else if (valueType == MIXER_VALUE_GLOBAL_SETTINGS_3) {
         if (timbre == 1) {
             nrpnLsb = 2;

@@ -362,11 +362,11 @@ Commands 0/1 are implemented by the §7 dump iterator; command 2
 
 `[100, field]` and `[101, field]` with `LSB = field`, no timbre index.
 
-Mixer fields `0..12` (`MixerInstrumentState`, `MixerState.h:42-59`):
+Mixer fields `0..13` (`MixerInstrumentState`, `MixerState.h:42-61`):
 
 `out, compressorType, midiChannel, firstNote, lastNote, shiftNote,
 numberOfVoices, scalaEnable, scalaMapping, scaleScaleNumber, volume, pan,
-send`.
+send, thresholdDb`.
 
 Global fields `0..12` (`MixerState`, `MixerState.h:71-83`):
 
@@ -379,6 +379,7 @@ Implementing the value domains (also used by the §7 dump):
 |---|---|---|
 | out | raw | 0..8 |
 | compressorType | raw | 0..6 |
+| thresholdDb | raw | -30..0 (dBFS) |
 | midiChannel, currentChannel, globalChannel | raw | 0..16 |
 | firstNote, lastNote | raw | 0..127 |
 | shiftNote | float | -63..64, step 1 |

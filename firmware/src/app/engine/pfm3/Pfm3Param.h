@@ -112,7 +112,9 @@ enum ParameterDisplayType {
     DISPLAY_TYPE_STRINGS,
     DISPLAY_TYPE_STEP_SEQ_BPM,
     DISPLAY_TYPE_LFO_KSYN,
-    DISPLAY_TYPE_SCALA_SCALE
+    DISPLAY_TYPE_SCALA_SCALE,
+    // Float 0..1 shown as a percentage ("  50%").
+    DISPLAY_TYPE_PERCENT
 };
 
 enum class ParamAccess : uint8_t { Float, U8, U16, Bitfield, Char, Custom };

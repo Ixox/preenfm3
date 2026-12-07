@@ -374,7 +374,7 @@ Example: `A` (65) at index 0 → `[99, 0] = 65`.
 
 ### 10.1 Mixer — MSB 100
 
-`LSB = field` (0..12). The timbre is the MIDI channel; there is no timbre index
+`LSB = field` (0..13). The timbre is the MIDI channel; there is no timbre index
 in the address.
 
 | Field | Parameter |
@@ -389,9 +389,10 @@ in the address.
 | 7 | scalaEnable |
 | 8 | scalaMapping |
 | 9 | scaleScaleNumber |
-| 10 | volume |
+| 10 | volume (dB, -30..+12) |
 | 11 | pan |
 | 12 | send |
+| 13 | thresholdDb (-30..0) |
 
 ### 10.2 Global — MSB 101
 

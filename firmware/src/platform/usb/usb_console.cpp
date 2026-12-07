@@ -2074,8 +2074,8 @@ void formatMixerField(Writer& line, const MixerInstrumentState& inst, int field)
         writeTrimmed(line, inst.scalaScaleFileName, 13);
         break;
     case 11:
-        line.str("volume ");
-        line.f2(inst.volume);
+        line.str("volumeDb ");
+        line.i1(inst.volume);
         break;
     case 12:
         line.str("pan ");
@@ -2088,6 +2088,10 @@ void formatMixerField(Writer& line, const MixerInstrumentState& inst, int field)
     case 14:
         line.str("engine ");
         line.u32(inst.engine);
+        break;
+    case 15:
+        line.str("thresholdDb ");
+        line.i32(inst.thresholdDb);
         break;
     }
 }
@@ -2179,7 +2183,7 @@ void formatTextLine(Writer& line, uint8_t target, uint16_t index) {
             return;
         }
         rel -= GLOBALFX_PARAMS_SIZE;
-        const uint16_t fieldsPerInst = 15;
+        const uint16_t fieldsPerInst = 16;
         uint16_t instIndex = rel / fieldsPerInst;
         uint16_t field = rel % fieldsPerInst;
         if (instIndex >= NUMBER_OF_TIMBRES) {
