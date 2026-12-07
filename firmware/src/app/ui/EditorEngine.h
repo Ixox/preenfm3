@@ -32,7 +32,13 @@ class ScreenEditor;
 struct EditorTheme {
     TFT_COLOR pageLabelColor = COLOR_CYAN_LIGHT;
     TFT_COLOR pageLabelBackground = COLOR_NONE;
-    int16_t pageLabelPosY = LINE_ROW_NAME * Font_Large.stepY - 8;
+    // Editor layout (pixels), tuned for the 10x16 font.
+    int16_t paramX = 8;                    // header + param left edge
+    int16_t paramY = 32;                   // header title top
+    int16_t paramHeaderBottomPadding = 12; // header -> row 1
+    int16_t paramCellSpaceX = 84;          // between params in a row
+    int16_t paramCellSpaceY = 44;          // row1 name -> row2 name
+    int16_t paramNameValueDy = 20;         // name -> value within a param
     TFT_COLOR buttonBackground = COLOR_BLUE_DARK;
     TFT_COLOR buttonBackgroundInactive = COLOR_BLUE_DARK;
     TFT_COLOR buttonText = COLOR_WHITE;
@@ -43,8 +49,8 @@ struct EditorTheme {
     TFT_COLOR titleBackgroundColor = COLOR_BLUE_VERY_DARK;
 
     bool buttonSelectorFilled = true;
-    TFT_COLOR paramNameColor = COLOR_GRAY_MEDIUM;
-    TFT_COLOR paramValueColor = COLOR_WHITE;
+    TFT_COLOR paramNameColor = COLOR_WHITE;
+    TFT_COLOR paramValueColor = COLOR_GRAY_MEDIUM;
     TFT_COLOR paramValueChangedColor = COLOR_YELLOW;
     TFT_COLOR headerBackground = COLOR_BLUE_DARK;
     TFT_COLOR headerInstrumentColor = COLOR_YELLOW;
@@ -126,11 +132,6 @@ public:
     virtual const EditorTheme& getTheme() const {
         return theme_;
     }
-    // Whether ScreenEditor draws the transient "value changed" flash. Editors
-    // that implement their own flash (PFM3/Arp-Fx, DX7) override this to false.
-    virtual bool usesGenericValueFlash() const {
-        return true;
-    }
     // Credits for the generic "Info" popup. Editors with no info keep the
     // default (title == nullptr) and get no Info button.
     virtual EditorInfo getInfo() const {
@@ -200,8 +201,14 @@ public:
     // Extra work after the page header (operator highlight, hidden params, ...).
     virtual void preparePage() {
     }
-    // Print the value of encoder `encoder`.
-    virtual void displayParamValue(int encoder, TFT_COLOR color) = 0;
+    // Print the value of encoder `encoder` (normal colour).
+    void displayParamValue(int encoder) {
+        displayParamValueImpl(encoder, false);
+    }
+    // Print the value of encoder `encoder` with the transient "changed" colour.
+    void displayParamValueChanged(int encoder) {
+        displayParamValueImpl(encoder, true);
+    }
     // An engine-specific parameter changed (engine-defined paramId); update UI feedback.
     virtual void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
         (void)refreshStatus;
@@ -309,12 +316,24 @@ public:
     EditorEngine* nextEditor_ = nullptr;
 
 protected:
-    uint8_t getEncoderX(int encoder) const {
-        uint8_t x = encoder * 8;
-        if (x >= 24) {
-            x -= 24;
-        }
-        return x;
+    // Place the cursor for a parameter name/value. `encoder` is 0..5 (0..2 on
+    // the first row, 3..5 on the second). `isValue` selects the value line
+    // (below the name line). Layout comes from EditorTheme.
+    void setRowCursor(int encoder, bool isValue) {
+        const int col = encoder % 3;
+        const int row = encoder / 3;
+        const int x = theme_.paramX + col * theme_.paramCellSpaceX;
+        const int rowNameY = theme_.paramY + Font_Large.height + theme_.paramHeaderBottomPadding;
+        const int y = rowNameY + row * theme_.paramCellSpaceY + (isValue ? theme_.paramNameValueDy : 0);
+        tft_->setCursorInPixel(x, y);
+    }
+
+    // Draw the value of `encoder`; `changed` selects the transient flash colour.
+    virtual void displayParamValueImpl(int encoder, bool changed) = 0;
+
+    // Value colour for the current flash state, from the engine theme.
+    virtual TFT_COLOR themeValueColor(bool changed) const {
+        return changed ? theme_.paramValueChangedColor : theme_.paramValueColor;
     }
 
     // Helpers for the current page; defined in EditorEngine.cpp.

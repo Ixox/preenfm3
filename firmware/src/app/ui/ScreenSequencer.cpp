@@ -82,6 +82,8 @@ void ScreenSequencer::setSequencer(Sequencer* sequencer) {
 }
 
 void ScreenSequencer::newTimbre(int instrument, int& refreshStatus, int& endRefreshStatus) {
+    // Exclusive recording follows the selected instrument.
+    sequencer_->followRecording((uint8_t)instrument);
     if (seqPage_ == SEQ_PAGE_STEPS) {
         refreshStatus = 16;
         endRefreshStatus = 7;
@@ -1849,15 +1851,6 @@ void ScreenSequencer::sequencerStepTic() {
         return;
     }
     refreshPlayhead();
-}
-
-void ScreenSequencer::followRecording(int instrument) {
-    sequencer_->followRecording((uint8_t)instrument);
-    if (seqPage_ == SEQ_PAGE_TRACK) {
-        // Redraw all rows (the previous instrument's R flag clears too) and
-        // the record button (5).
-        refresh(14, 1);
-    }
 }
 
 void ScreenSequencer::newNoteEntered(int instrumentNO) {

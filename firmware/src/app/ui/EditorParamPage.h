@@ -41,13 +41,9 @@ public:
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
                             const struct EditorPageButton* page) override;
-    void displayParamValue(int encoder, TFT_COLOR color) override;
+    void displayParamValueImpl(int encoder, bool changed) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void slowTick() override;
-    // PFM3 and the shared Arp/Fx page draw their own value-changed flash.
-    bool usesGenericValueFlash() const override {
-        return false;
-    }
     void encoderTurned(int encoder, int ticks) override;
     void buttonPressed(int button) override;
     void buttonLongPressed(int instrument, int button) override;
@@ -63,7 +59,7 @@ public:
 
 protected:
     void encoderTurnedForCustom(int encoder, const EditorSlot& slot, int ticks);
-    void displayCustomValue(int encoder, const EditorSlot& slot, TFT_COLOR color);
+    void displayCustomValue(int encoder, const EditorSlot& slot);
     void getArpStepDisplay(int index, bool factory, uint16_t& mask, uint16_t& accent, int& length, int modes[16]) const;
     bool isInArpPatternPage() const;
     bool copyArpUserPattern();
@@ -79,7 +75,6 @@ protected:
     void resetHideParams();
 
     bool hideParam_[NUMBER_OF_ENCODERS];
-    uint8_t valueChangedCounter_[NUMBER_OF_ENCODERS];
     float lfoFreqPreviousValue_[5];
     char patternSelect_;
     arp_pattern_t arpPatternBuffer_;

@@ -23,7 +23,7 @@
 #include "fonts.h"
 #include "stm32h7xx_hal.h"
 
-#define TFTACTION_BUFFER_SIZE    300
+#define TFTACTION_BUFFER_SIZE    400
 #define TFT_MAX_ACTIONS_PER_LOOP 8
 
 enum {

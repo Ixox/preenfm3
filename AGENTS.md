@@ -19,12 +19,11 @@ engine, opt-in per timbre.
 
 ```sh
 cmake --build build -j"$(nproc)"
-st-flash --reset write build/firmware/p3_1_04.bin 0x08020000
 ```
 
 - `./rebuild.sh` does a clean rebuild and prints the size of both ELFs.
-- If flashing fails with `Failed to enter SWD mode`, simply retry.
-- "build and flash" means run both commands without asking for confirmation.
+- After a build, tells the user the firmware is ready he can flash and test.
+- flash only if the user tells you to
 
 ## Verifying changes
 
@@ -34,7 +33,9 @@ st-flash --reset write build/firmware/p3_1_04.bin 0x08020000
   redefinition, incomplete types. Ignore them.
 - After a successful build, check the memory report; DTCMRAM and RAM_D1 are
   tight (both > 85% used).
-- Flashing is the normal way to verify hardware-facing changes.
+- Don't flash except if the user tells you too. In this case use : 
+  st-flash --reset write build/firmware/p3_1_04.bin 0x08020000
+
 
 ## Device state without a screenshot
 

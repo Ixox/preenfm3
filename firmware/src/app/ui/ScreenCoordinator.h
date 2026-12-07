@@ -52,6 +52,7 @@ public:
         return refreshStatus_ != 0;
     }
 
+
     void refreshAllScreenByStep();
     void refreshMeter();
     void displayInstrumentNumber();

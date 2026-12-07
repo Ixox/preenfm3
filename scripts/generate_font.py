@@ -3,9 +3,14 @@
 
 Targets (one is required):
   -l      large font (FontLarge)
+  -m      medium font (FontLarge, 10x16)
   -s      small font (FontSmall)
   -d      segment digits (segmentFont)
   -all    large, small and digit
+
+Content (optional, default = all characters):
+  -n      regenerate only 0-9 . + - * / (other glyphs kept)
+  -a      regenerate every glyph except 0-9 . + - * /
 
 --font PATH is required.  Per-font parameters live in a `// font-params: ...`
 line at the top of each target file.  The generator reads it, rasterises the
@@ -16,6 +21,8 @@ Examples:
   scripts/generate_font.py -s --font scripts/fonts/RobotoMono-Light.ttf
   scripts/generate_font.py -all --font scripts/fonts/DroidSansMono-Regular.ttf
   scripts/generate_font.py -d --font scripts/fonts/RobotoMono-Regular.ttf --threshold 80
+  scripts/generate_font.py -m -n --font scripts/fonts/RobotoMono-Light.ttf
+  scripts/generate_font.py -m -a --font scripts/fonts/RobotoMono-Light.ttf
 
 Requires Pillow (python3 -m pip install Pillow).
 """
@@ -59,6 +66,26 @@ SPECS = {
         "kind": "row16",
         "title": "Big font ASCII glyphs",
         "custom_note": "Custom glyphs 127..147 are original preenFM3 glyphs.",
+    },
+    "medium": {
+        "file": os.path.join("third_party", "fonts", "font_large.c"),
+        "array": "FontLarge",
+        "def": "FontDef Font_Large",
+        "decl": "static const uint16_t FontLarge[] = {",
+        "data": "FontLarge",
+        "width": 10,
+        "height": 16,
+        "count": 101,
+        "stepX": 10,
+        "stepY": 16,
+        "size": 16,
+        "xoff": 0,
+        "baseline": 13,
+        "shift": 6,
+        "ascii_count": 95,
+        "kind": "row16",
+        "title": "Big font ASCII glyphs",
+        "custom_note": "Custom glyphs 127..132 are original preenFM3 glyphs.",
     },
     "small": {
         "file": os.path.join("third_party", "fonts", "font_small.c"),
@@ -209,8 +236,14 @@ def format_glyph(glyph, comment, cfg):
     return line
 
 
-def rasterize(font, cfg, lut):
-    glyphs = []
+# Characters treated as "numbers" by the -n / -a subset modes.
+NUMERIC_CHARS = "0123456789.+-*/"
+NUMERIC_CODES = frozenset(ord(c) for c in NUMERIC_CHARS)
+
+
+def rasterize(font, cfg, lut, codes):
+    """Rasterise the given ASCII codes. Returns a dict {code: rows}."""
+    glyphs = {}
     width = cfg["width"]
     height = cfg["height"]
 
@@ -232,10 +265,10 @@ def rasterize(font, cfg, lut):
                     if data[y * width + x]:
                         row |= 1 << (7 - x)
                 rows.append(row)
-            glyphs.append(rows)
+            glyphs[digit] = rows
         return glyphs
 
-    for code in range(ASCII_START, ASCII_END + 1):
+    for code in codes:
         img = Image.new("L", (width, height), 0)
         ImageDraw.Draw(img).text(
             (cfg["xoff"], cfg["baseline"]),
@@ -252,7 +285,7 @@ def rasterize(font, cfg, lut):
                 if data[y * width + x]:
                     row |= 1 << (width - 1 - x)
             rows.append(row << cfg["shift"])
-        glyphs.append(rows)
+        glyphs[code] = rows
     return glyphs
 
 
@@ -281,43 +314,83 @@ def replace_def(text, cfg):
     return text
 
 
-def process_target(target, font_path, threshold):
+def blank_glyph(cfg):
+    return [0] * cfg["height"]
+
+
+def selected_codes(mode):
+    """ASCII codes to regenerate for the given subset mode."""
+    all_codes = list(range(ASCII_START, ASCII_END + 1))
+    if mode == "numbers":
+        return [c for c in all_codes if c in NUMERIC_CODES]
+    if mode == "others":
+        return [c for c in all_codes if c not in NUMERIC_CODES]
+    return all_codes
+
+
+def process_target(target, font_path, threshold, rebuild=False, mode="both"):
     cfg = dict(SPECS[target])
     path = os.path.join(ROOT, cfg["file"])
     if not os.path.isfile(path):
         sys.exit("Output not found: %s" % path)
 
     text = open(path, "r", newline="").read()
-    cfg.update(read_params(text))
+    if not rebuild:
+        cfg.update(read_params(text))
     custom_count = cfg["count"] - cfg["ascii_count"]
     if custom_count < 0:
         sys.exit("%s: count must be >= ascii_count" % target)
 
     match = find_array(text, cfg["decl"])
     body = match.group(1)
-    old_block = match.group(0)
-    old_glyphs, old_comments = parse_glyphs(body, cfg["height"])
-    if len(old_glyphs) < custom_count:
-        sys.exit("%s: not enough glyphs to preserve" % target)
+
+    if rebuild:
+        old_glyphs, old_comments = [], []
+    else:
+        old_glyphs, old_comments = parse_glyphs(body, cfg["height"])
+        if len(old_glyphs) < custom_count:
+            sys.exit("%s: not enough glyphs to preserve" % target)
+
+    # Which codes to rasterise. The digit font has no letter/number split.
+    if cfg["kind"] == "digit":
+        codes = list(range(10))
+    else:
+        codes = selected_codes(mode)
 
     lut = [255 if value >= threshold else 0 for value in range(256)]
     font = ImageFont.truetype(font_path, cfg["size"])
-    generated = rasterize(font, cfg, lut)
-    if len(generated) != cfg["ascii_count"]:
-        sys.exit(
-            "%s: generated %d glyphs, expected %d"
-            % (target, len(generated), cfg["ascii_count"])
-        )
+    generated = rasterize(font, cfg, lut, codes)
 
-    generated_comments = [
-        old_comments[i] if i < len(old_comments) else ""
-        for i in range(cfg["ascii_count"])
-    ]
-    custom_glyphs = old_glyphs[-custom_count:] if custom_count else []
-    custom_comments = old_comments[-custom_count:] if custom_count else []
+    # Build the full glyph block in order, regenerating only `codes` and
+    # preserving every other glyph from the existing array. The digit font is
+    # keyed by index (0..9); row16 fonts by ASCII code.
+    if cfg["kind"] == "digit":
+        keys = list(range(cfg["ascii_count"]))
+    else:
+        keys = list(range(ASCII_START, ASCII_START + cfg["ascii_count"]))
+    ascii_glyphs = []
+    ascii_comments = []
+    for idx, key in enumerate(keys):
+        comment = old_comments[idx] if idx < len(old_comments) else ""
+        if key in generated:
+            ascii_glyphs.append(generated[key])
+            ascii_comments.append(comment)
+        elif not rebuild and idx < len(old_glyphs):
+            ascii_glyphs.append(old_glyphs[idx])
+            ascii_comments.append(comment)
+        else:
+            ascii_glyphs.append(blank_glyph(cfg))
+            ascii_comments.append(comment)
 
-    new_glyphs = generated + custom_glyphs
-    new_comments = generated_comments + custom_comments
+    if rebuild:
+        custom_glyphs = [blank_glyph(cfg) for _ in range(custom_count)]
+        custom_comments = ["*"] * custom_count
+    else:
+        custom_glyphs = old_glyphs[-custom_count:] if custom_count else []
+        custom_comments = old_comments[-custom_count:] if custom_count else []
+
+    new_glyphs = ascii_glyphs + custom_glyphs
+    new_comments = ascii_comments + custom_comments
     if len(new_glyphs) != cfg["count"]:
         sys.exit("%s: final glyph count mismatch" % target)
 
@@ -334,11 +407,18 @@ def process_target(target, font_path, threshold):
         header.append("// " + cfg["custom_note"])
     header.append(format_params(cfg))
 
-    text = text.replace(old_block, new_block)
+    text = text.replace(match.group(0), new_block)
     text = "\n".join(replace_header(text.splitlines(), header)) + "\n"
     text = replace_def(text, cfg)
+
     open(path, "w", newline="").write(text)
-    print("Updated %s (%d glyphs)" % (cfg["file"], cfg["count"]))
+
+    what = {
+        "both": "all chars",
+        "numbers": "numbers only",
+        "others": "all but numbers",
+    }[mode]
+    print("Updated %s (%d glyphs, %s)" % (cfg["file"], cfg["count"], what))
 
 
 def build_parser():
@@ -357,11 +437,37 @@ def build_parser():
     group.add_argument(
         "-l", "--large", action="store_true", help="large font (FontLarge)"
     )
+    group.add_argument(
+        "-m", "--medium", action="store_true", help="medium font (FontLarge 10x16)"
+    )
     group.add_argument("-s", "--small", action="store_true", help="small font")
     group.add_argument("-d", "--digit", action="store_true", help="segment digits")
     group.add_argument(
         "-all", "--all", dest="all", action="store_true", help="all three fonts"
     )
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="do not parse/preserve the old array; custom glyphs become blank",
+    )
+    content = parser.add_mutually_exclusive_group()
+    content.add_argument(
+        "-n",
+        "--numbers",
+        dest="mode",
+        action="store_const",
+        const="numbers",
+        help="regenerate only 0-9 . + - * / (other glyphs kept)",
+    )
+    content.add_argument(
+        "-a",
+        "--all-but-numbers",
+        dest="mode",
+        action="store_const",
+        const="others",
+        help="regenerate every glyph except 0-9 . + - * /",
+    )
+    parser.set_defaults(mode="both")
     parser.add_argument(
         "--font",
         metavar="PATH",
@@ -380,7 +486,10 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    if not (args.large or args.small or args.digit or args.all) or not args.font:
+    if (
+        not (args.large or args.medium or args.small or args.digit or args.all)
+        or not args.font
+    ):
         parser.print_help()
         return 1
     if not 1 <= args.threshold <= 255:
@@ -388,6 +497,8 @@ def main():
 
     if args.all:
         targets = ["large", "small", "digit"]
+    elif args.medium:
+        targets = ["medium"]
     elif args.small:
         targets = ["small"]
     elif args.digit:
@@ -402,7 +513,7 @@ def main():
         sys.exit("Font not found: %s" % font_path)
 
     for target in targets:
-        process_target(target, font_path, args.threshold)
+        process_target(target, font_path, args.threshold, args.rebuild, args.mode)
 
 
 if __name__ == "__main__":

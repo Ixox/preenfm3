@@ -167,13 +167,9 @@ void ScreenCoordinator::newTimbre(int timbre) {
     editor_->newTimbre(timbre);
 
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
-        tft_->clearActions();
-        tft_->pauseRefresh();
-        tft_->clear();
-        this->refreshOscilloBG();
-        editor_->drawAlgorithm();
-        editor_->displayPreset();
-        refreshStatus_ = 20;
+        // The refresh state machine does the whole redraw (header, algorithm,
+        // buttons, params); just point it at the full-page step.
+        refreshStatus_ = (this->synthState_->fullState_.mainPage == -1) ? 20 : 21;
         endRefreshStatus_ = 0;
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
         refreshStatus_ = 19;

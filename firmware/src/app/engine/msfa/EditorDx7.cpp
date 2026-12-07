@@ -30,18 +30,9 @@
 #include "SynthState.h"
 #include "Timbre.h"
 
-
 static const char* const dx7InfoLines[] = {
-    "Yamaha DX7 engine",
-    "", "",
-    "MSFA (Apache-2.0)",
-    "by Google 2012",
-    "", 
-    "Dexed (GPL-3.0)",
-    "by P. Gauthier",
-    nullptr,
+    "Yamaha DX7 engine", "", "", "MSFA (Apache-2.0)", "by Google 2012", "", "Dexed (GPL-3.0)", "by P. Gauthier", nullptr,
 };
-
 
 /*
  * DX7 156-byte program layout (see Dx7Note::init):
@@ -260,9 +251,6 @@ EditorDx7::EditorDx7() {
     feedbackChangedCounter_ = 0;
     feedbackSource_ = 0;
     feedbackDest_ = 0;
-    for (int i = 0; i < 6; i++) {
-        valueChangedCounter_[i] = 0;
-    }
 
     theme_.headerBackground = COLOR_GRAY_DARK;
     theme_.headerInstrumentColor = COLOR_WHITE;
@@ -370,20 +358,15 @@ void EditorDx7::displayValue(uint8_t paramId, uint8_t value) {
     }
 }
 
-void EditorDx7::displayParamValue(int encoder, TFT_COLOR color) {
-    if (color == COLOR_WHITE) {
-        color = getTheme().paramValueColor;
-    } else if (color == COLOR_YELLOW) {
-        color = getTheme().paramValueChangedColor;
-    }
+void EditorDx7::displayParamValueImpl(int encoder, bool changed) {
+    const TFT_COLOR color = themeValueColor(changed);
     const struct EditorPageButton* page = currentPage();
     if (page == nullptr) {
         return;
     }
     const EditorSlot slot = page->states[getButtonState(page)]->slots[encoder];
 
-    uint8_t x = getEncoderX(encoder);
-    tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+    setRowCursor(encoder, true);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(color);
 
@@ -426,10 +409,9 @@ void EditorDx7::printParameterName(int button, const EditorSlot& slot, const str
                                    const struct EditorPageButton* page) {
     (void)editMenu;
     (void)page;
-    uint8_t x = getEncoderX(button);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(getTheme().paramNameColor);
-    tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
+    setRowCursor(button, false);
     if (slot.id != DX7_NONE) {
         tft_->print(dx7Params[slot.id].name);
     } else {
@@ -521,10 +503,7 @@ void EditorDx7::newEngineParamValue(int& refreshStatus, int timbre, int paramId,
     }
 
     if (slotPosition >= 0) {
-        valueChangedCounter_[slotPosition] = 4;
-        tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(COLOR_YELLOW);
-        displayParamValue(slotPosition, COLOR_YELLOW);
+        displayParamValue(slotPosition);
     }
 }
 
@@ -629,15 +608,6 @@ void EditorDx7::refreshOscillatorOperatorEnvelope() {
 }
 
 void EditorDx7::slowTick() {
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        if (valueChangedCounter_[e] > 0) {
-            valueChangedCounter_[e]--;
-            if (valueChangedCounter_[e] == 0 && synthState_->fullState_.mainPage >= 0) {
-                tft_->setCharBackgroundColor(getTheme().backgroundColor);
-                displayParamValue(e, COLOR_WHITE);
-            }
-        }
-    }
     if (feedbackChangedCounter_ > 0) {
         feedbackChangedCounter_--;
         if (feedbackChangedCounter_ == 0) {

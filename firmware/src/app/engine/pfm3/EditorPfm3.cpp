@@ -641,15 +641,15 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
     (void)oldValue;
 
     if (context == 0 && pfm3ParamBlockOf((Pfm3Param)paramId) == (uint8_t)Pfm3Block::StepSeq) {
-        displayParamValue(3, COLOR_WHITE);
-        displayParamValue(4, COLOR_WHITE);
+        displayParamValue(3);
+        displayParamValue(4);
         if (synthState_->fullState_.mainPage == 3 && editPage_ == 2) {
             queueStepSeqBg(false);
         }
         return;
     }
     if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::ArpPattern) {
-        displayParamValue(3, COLOR_WHITE);
+        displayParamValue(3);
         return;
     }
     int encoder = -1;
@@ -665,9 +665,8 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
     if (encoder != -1) {
         uint16_t flatIndex = (context == 0) ? pfm3FlatIndex((Pfm3Param)paramId) : commonFlatIndex((CommonParamId)paramId);
         int encoderInRow = flatIndex % PFM3_PARAMS_PER_ROW;
-        uint8_t x = getEncoderX(encoder);
 
-        tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+        setRowCursor(encoder, true);
 
         EditorParamInfo info = paramInfoFor(encoder);
 
@@ -745,21 +744,23 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
         }
 
         tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        if (!multipleEdition_) {
-            tft_->setCharColor(COLOR_YELLOW);
-        } else {
-            tft_->setCharColor(COLOR_GREEN);
-        }
-        valueChangedCounter_[encoder] = 4;
+        tft_->setCharColor(getTheme().paramValueColor);
         updateEncoderValueWithoutCursor(encoderInRow, (context == 0) ? (int)pfm3ParamElementOf((Pfm3Param)paramId) : 0, info, oldValue,
                                         newValue);
     }
 }
 
-void EditorPfm3::displayParamValue(int encoder, TFT_COLOR color) {
+TFT_COLOR EditorPfm3::themeValueColor(bool changed) const {
+    if (changed && multipleEdition_) {
+        return COLOR_GREEN;
+    }
+    return EditorParamPage::themeValueColor(changed);
+}
+
+void EditorPfm3::displayParamValueImpl(int encoder, bool changed) {
+    const TFT_COLOR color = themeValueColor(changed);
     EditorSlot slot = slotForEncoder(encoder);
-    uint8_t x = getEncoderX(encoder);
-    tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+    setRowCursor(encoder, true);
     if (slot.kind == EditorSlotKind::Action) {
         tft_->setCharBackgroundColor(getTheme().backgroundColor);
         tft_->setCharColor(color);
@@ -785,7 +786,7 @@ void EditorPfm3::displayParamValue(int encoder, TFT_COLOR color) {
             return;
         }
         // Arp pattern / advanced slots use the shared custom-value renderer.
-        EditorParamPage::displayParamValue(encoder, color);
+        EditorParamPage::displayParamValueImpl(encoder, changed);
         return;
     }
     if (slot.kind != EditorSlotKind::Param || hideParam_[encoder]) {
@@ -849,7 +850,7 @@ void EditorPfm3::encoderTurned(int encoder, int ticks) {
                                                               newValue);
                 }
             }
-            displayParamValue(encoder, COLOR_YELLOW);
+            displayParamValueChanged(encoder);
             return;
         }
         encoderTurnedForCustom(encoder, slot, ticks);
@@ -937,10 +938,9 @@ void EditorPfm3::printParameterName(int button, const EditorSlot& slot, const st
                                     const struct EditorPageButton* page) {
     (void)editMenu;
     (void)page;
-    uint8_t x = getEncoderX(button);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(COLOR_GRAY_MEDIUM);
-    tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
+    setRowCursor(button, false);
 
     if (slot.kind == EditorSlotKind::Action) {
         tft_->print("Sync");

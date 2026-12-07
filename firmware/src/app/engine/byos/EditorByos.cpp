@@ -185,10 +185,9 @@ void EditorByos::printParameterName(int button, const EditorSlot& slot, const st
     (void)editMenu;
     (void)page;
 
-    uint8_t x = getEncoderX(button);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(getTheme().paramNameColor);
-    tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
+    setRowCursor(button, false);
     if (slot.kind == EditorSlotKind::Param) {
         tft_->print(byosParamNames[slot.id]);
     } else {
@@ -196,16 +195,11 @@ void EditorByos::printParameterName(int button, const EditorSlot& slot, const st
     }
 }
 
-void EditorByos::displayParamValue(int encoder, TFT_COLOR color) {
-    if (color == COLOR_WHITE) {
-        color = getTheme().paramValueColor;
-    } else if (color == COLOR_YELLOW) {
-        color = getTheme().paramValueChangedColor;
-    }
+void EditorByos::displayParamValueImpl(int encoder, bool changed) {
+    const TFT_COLOR color = themeValueColor(changed);
     const EditorSlot slot = slotForEncoder(encoder);
 
-    uint8_t x = getEncoderX(encoder);
-    tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+    setRowCursor(encoder, true);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(color);
 
@@ -293,7 +287,7 @@ void EditorByos::newEngineParamValue(int& refreshStatus, int timbre, int paramId
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         const EditorSlot slot = page->states[getButtonState(page)]->slots[e];
         if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId) {
-            displayParamValue(e, COLOR_WHITE);
+            displayParamValue(e);
         }
     }
 }

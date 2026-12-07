@@ -56,7 +56,6 @@ struct Pfm3Preset* EditorParamPage::pfm3Preset() const {
 EditorParamPage::EditorParamPage() {
     for (int i = 0; i < NUMBER_OF_ENCODERS; i++) {
         hideParam_[i] = false;
-        valueChangedCounter_[i] = 0;
     }
     for (int l = 0; l < 5; l++) {
         lfoFreqPreviousValue_[l] = -1.0f;
@@ -155,7 +154,7 @@ bool EditorParamPage::pasteArpUserPattern() {
     notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, (uint8_t)(4 + userIndex)), oldLength);
 
     for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
-        displayParamValue(e, COLOR_WHITE);
+        displayParamValue(e);
     }
     queueArpStepsBg();
     parent_->displayPopup(COLOR_GREEN, "Paste Usr", 9);
@@ -250,8 +249,7 @@ void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask,
     }
 }
 
-void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot, TFT_COLOR color) {
-    (void)color;
+void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot) {
     Pfm3Preset* preset = pfm3Preset();
 
     const int index = (int)preset->engineArp2.pattern;
@@ -344,7 +342,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         float oldValue = commonGetParam(timbre->sharedParams(), cid);
         timbre->setArpAdvanced(adv);
         notifyCommonChanged(cid, oldValue);
-        displayParamValue(encoder, COLOR_YELLOW);
+        displayParamValueChanged(encoder);
         return;
     }
 
@@ -361,9 +359,9 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         }
         patternSelect_ = (char)pos;
         update.cursorMask = (uint16_t)((1u << oldStep) | (1u << (int)patternSelect_));
-        displayParamValue(2, COLOR_WHITE);
-        displayParamValue(3, COLOR_WHITE);
-        displayParamValue(4, COLOR_WHITE);
+        displayParamValue(2);
+        displayParamValue(3);
+        displayParamValue(4);
         break;
     }
     case 1: {
@@ -400,8 +398,8 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         timbre->setArpUserPattern(user, word);
         notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)user, (uint8_t)(sel * 2)), (float)oldState);
         update.stepMask = (uint16_t)(1u << (int)patternSelect_);
-        displayParamValue(2, COLOR_WHITE);
-        displayParamValue(3, COLOR_YELLOW);
+        displayParamValue(2);
+        displayParamValueChanged(3);
         break;
     }
     case 2: {
@@ -421,9 +419,9 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         timbre->setArpAdvanced(adv);
         notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)user, (uint8_t)((int)patternSelect_ * 2 + 1)), (float)oldMode);
         update.modeMask = (uint16_t)(1u << (int)patternSelect_);
-        displayParamValue(2, COLOR_WHITE);
-        displayParamValue(3, COLOR_WHITE);
-        displayParamValue(4, COLOR_YELLOW);
+        displayParamValue(2);
+        displayParamValue(3);
+        displayParamValueChanged(4);
         break;
     }
     case 3: {
@@ -440,9 +438,9 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             timbre->setArpAdvanced(adv);
             notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, 8), (float)oldSeed);
             update.full = true;
-            displayParamValue(2, COLOR_WHITE);
-            displayParamValue(3, COLOR_WHITE);
-            displayParamValue(4, COLOR_WHITE);
+            displayParamValue(2);
+            displayParamValue(3);
+            displayParamValue(4);
         } else {
             const int user = index - ARPEGGIATOR_PRESET_PATTERN_COUNT;
             const int oldLength = arpAdvancedGetUserLength(adv, user);
@@ -456,9 +454,9 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             timbre->setArpAdvanced(adv);
             notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, (uint8_t)(4 + user)), (float)oldLength);
             update.lengthMask = (uint16_t)((1u << (oldLength - 1)) | (1u << (length - 1)));
-            displayParamValue(2, COLOR_WHITE);
+            displayParamValue(2);
         }
-        displayParamValue(5, COLOR_YELLOW);
+        displayParamValueChanged(5);
         break;
     }
     default:
@@ -476,10 +474,9 @@ void EditorParamPage::printParameterName(int button, const EditorSlot& slot, con
                                          const struct EditorPageButton* page) {
     (void)editMenu;
     (void)page;
-    uint8_t x = getEncoderX(button);
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
     tft_->setCharColor(getTheme().paramNameColor);
-    tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
+    setRowCursor(button, false);
     if (slot.kind == EditorSlotKind::Custom) {
         if (slot.context == (uint8_t)EditorCustomContext::ArpAdvanced) {
             static const char* names[3] = {"Swing", "Grve", "Humn"};
@@ -534,19 +531,14 @@ void EditorParamPage::printParameterName(int button, const EditorSlot& slot, con
     tft_->print(paramInfoFor(button).name);
 }
 
-void EditorParamPage::displayParamValue(int encoder, TFT_COLOR color) {
-    if (color == COLOR_WHITE) {
-        color = getTheme().paramValueColor;
-    } else if (color == COLOR_YELLOW) {
-        color = getTheme().paramValueChangedColor;
-    }
+void EditorParamPage::displayParamValueImpl(int encoder, bool changed) {
+    const TFT_COLOR color = themeValueColor(changed);
     EditorSlot slot = slotForEncoder(encoder);
-    uint8_t x = getEncoderX(encoder);
-    tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+    setRowCursor(encoder, true);
     if (slot.kind == EditorSlotKind::Custom) {
         tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
         tft_->setCharColor(color);
-        displayCustomValue(encoder, slot, color);
+        displayCustomValue(encoder, slot);
         return;
     }
     if (slot.kind != EditorSlotKind::Param || hideParam_[encoder]) {
@@ -574,14 +566,14 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
     (void)oldValue;
 
     if (context == 0 && pfm3ParamBlockOf((Pfm3Param)paramId) == (uint8_t)Pfm3Block::StepSeq) {
-        displayParamValue(3, COLOR_WHITE);
+        displayParamValue(3);
         return;
     }
     if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::ArpPattern) {
         const EditorSlot gridSlot = slotForEncoder(2);
         if (gridSlot.kind == EditorSlotKind::Custom && gridSlot.context == (uint8_t)EditorCustomContext::ArpPattern) {
             for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
-                displayParamValue(e, COLOR_WHITE);
+                displayParamValue(e);
             }
             queueArpStepsBg();
         }
@@ -607,8 +599,7 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
                     matches = (field >= 4 && field <= 8);
                 }
                 if (matches) {
-                    displayParamValue(enc, COLOR_YELLOW);
-                    valueChangedCounter_[enc] = 4;
+                    displayParamValue(enc);
                 }
             }
             return;
@@ -639,7 +630,7 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
         const EditorSlot gridSlot = slotForEncoder(2);
         if (gridSlot.kind == EditorSlotKind::Custom && gridSlot.context == (uint8_t)EditorCustomContext::ArpPattern) {
             for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
-                displayParamValue(e, COLOR_WHITE);
+                displayParamValue(e);
             }
             queueArpStepsBg();
         }
@@ -654,29 +645,15 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
     }
     int encoderInRow = flatIndex % PFM3_PARAMS_PER_ROW;
 
-    uint8_t x = getEncoderX(encoder);
-
-    tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+    setRowCursor(encoder, true);
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-    tft_->setCharColor(COLOR_YELLOW);
-    valueChangedCounter_[encoder] = 4;
+    tft_->setCharColor(getTheme().paramValueColor);
     EditorParamInfo info = paramInfoFor(encoder);
     updateEncoderValueWithoutCursor(encoderInRow, (context == 0) ? (int)pfm3ParamElementOf((Pfm3Param)paramId) : 0, info, oldValue,
                                     newValue);
 }
 
 void EditorParamPage::slowTick() {
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        if (valueChangedCounter_[e] > 0) {
-            valueChangedCounter_[e]--;
-            if (valueChangedCounter_[e] == 0) {
-                if (synthState_->fullState_.mainPage != -1) {
-                    tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-                    displayParamValue(e, COLOR_WHITE);
-                }
-            }
-        }
-    }
 }
 
 void EditorParamPage::encoderTurned(int encoder, int ticks) {
@@ -995,13 +972,13 @@ void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, 
 
             if (oldValue * 10.0f <= ((float)LFO_FREQ_MAX_TIMES_10) + .5f) {
                 // Update Sync : Second button in the page
-                displayParamValue(1, COLOR_WHITE);
+                displayParamValue(1);
             }
         } else {
             tft_->printFloatWithSpace(newFloatValue);
             if (oldValue * 10.0f > LFO_FREQ_MAX_TIMES_10) {
                 // Update Sync : Second button in the page
-                displayParamValue(1, COLOR_WHITE);
+                displayParamValue(1);
             }
         }
         break;
@@ -1010,13 +987,13 @@ void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, 
             tft_->print(lfoSeqMidiClock[newValue - 241]);
             if (oldValue < 240.5f) {
                 // Update Sync : Second button in the page
-                displayParamValue(0, COLOR_WHITE);
+                displayParamValue(0);
             }
         } else {
             tft_->printValueWithSpace(newValue);
             if (oldValue > 240.5f) {
                 // Update Sync : Second button in the page
-                displayParamValue(0, COLOR_WHITE);
+                displayParamValue(0);
             }
         }
         break;

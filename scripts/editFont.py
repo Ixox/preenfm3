@@ -5,6 +5,7 @@ Usage:
   scripts/editfont [-l|-s|-d]
 
   -l, --large   FontLarge (default)
+  -m, --medium  FontLarge medium 10x16
   -s, --small   FontSmall
   -d, --digit   segmentFont
 
@@ -47,6 +48,27 @@ HEX_TOKEN_RE = re.compile(r"0x([0-9A-Fa-f]{4})")
 BIN_TOKEN_RE = re.compile(r"0[bB]([01]{8})")
 
 FONT_SPECS = {
+    "medium": {
+        "path": os.path.join(FONT_DIR, "font_large.c"),
+        "decl": "static const uint16_t FontLarge",
+        "array_name": "FontLarge",
+        "cell_w": 10,
+        "cell_h": 16,
+        "glyphs": 101,
+        "lines_per_glyph": 1,
+        "shift": 6,
+        "token_re": HEX_TOKEN_RE,
+        "base": 16,
+        "format": "hex",
+        "snippet_decl": "static const uint16_t FontLarge [] = {",
+        "title": "FontLarge (medium 10x16)",
+        "save_name": "FontLarge.c",
+        "sel_cols": 16,
+        "sel_cell_w": 26,
+        "sel_cell_h": 42,
+        "sel_zoom": 2,
+        "default_selected": 45,
+    },
     "large": {
         "path": os.path.join(FONT_DIR, "font_large.c"),
         "decl": "static const uint16_t FontLarge",
@@ -653,6 +675,14 @@ def build_parser():
         action="store_const",
         const="large",
         help="FontLarge (default)",
+    )
+    group.add_argument(
+        "-m",
+        "--medium",
+        dest="font",
+        action="store_const",
+        const="medium",
+        help="FontLarge medium 10x16",
     )
     group.add_argument(
         "-s",

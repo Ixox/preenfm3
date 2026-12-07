@@ -48,7 +48,6 @@ public:
     void drawAlgorithm();
 
     void refreshEditorByStep(int& refreshStatus, int& endRefreshStatus);
-    void displayParamValue(int encoder, TFT_COLOR color);
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue);
     void slowTick();
     void mainLoopTask();
@@ -89,9 +88,7 @@ private:
     bool presetModifed_[NUMBER_OF_TIMBRES];
     int currentTimbre_;
 
-    // Generic transient "value changed" flash, used by editors whose
-    // usesGenericValueFlash() is true (TB303, 909, BYOS). PFM3/Arp-Fx and DX7
-    // keep their own flash and are excluded.
+    // Generic transient "value changed" flash, shared by all editors.
     uint8_t valueChangedCounter_[NUMBER_OF_ENCODERS];
     uint16_t changedParamId_[NUMBER_OF_ENCODERS];
     uint8_t changedContext_[NUMBER_OF_ENCODERS];

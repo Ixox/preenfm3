@@ -365,8 +365,6 @@ void SynthState::setCurrentInstrument(int value) {
         return;
     }
     propagateNewTimbre(currentTimbre_);
-    // Exclusive recording follows the selected instrument.
-    displaySequencer_->followRecording(currentTimbre_);
 }
 
 void SynthState::buttonLongPressed(int button) {

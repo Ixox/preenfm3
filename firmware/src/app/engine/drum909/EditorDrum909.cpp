@@ -302,10 +302,9 @@ void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const
     (void)editMenu;
     (void)page;
 
-    uint8_t x = getEncoderX(button);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(getTheme().paramNameColor);
-    tft_->setCursor(x, button > 2 ? LINE_PARAM_NAME2 : LINE_PARAM_NAME1);
+    setRowCursor(button, false);
 
     // The third column starts at pixel 176; only 5 big chars fit before 240.
     const int width = (button % 3 == 2) ? 5 : 7;
@@ -319,16 +318,11 @@ void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const
     }
 }
 
-void EditorDrum909::displayParamValue(int encoder, TFT_COLOR color) {
-    if (color == COLOR_WHITE) {
-        color = getTheme().paramValueColor;
-    } else if (color == COLOR_YELLOW) {
-        color = getTheme().paramValueChangedColor;
-    }
+void EditorDrum909::displayParamValueImpl(int encoder, bool changed) {
+    const TFT_COLOR color = themeValueColor(changed);
     const EditorSlot slot = slotForEncoder(encoder);
 
-    uint8_t x = getEncoderX(encoder);
-    tft_->setCursor(x, encoder > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
+    setRowCursor(encoder, true);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(color);
 
@@ -379,7 +373,7 @@ void EditorDrum909::newEngineParamValue(int& refreshStatus, int timbre, int para
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         const EditorSlot slot = slotForEncoder(e);
         if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId && (int)slot.context == context) {
-            displayParamValue(e, COLOR_WHITE);
+            displayParamValue(e);
         }
     }
 }

@@ -24,6 +24,7 @@
 #include "ScreenEditor.h"
 #include "SynthState.h"
 
+
 void EditorEngine::displayEditorTitle() {
     const char* title = getTitleText();
     const int length = (int)strlen(title);

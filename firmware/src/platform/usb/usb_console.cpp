@@ -633,6 +633,7 @@ void cmdStats() {
     sendWriter();
 }
 
+
 // Resolve `arg` against the console cwd into `out` ("0:/..." form). Handles
 // absolute paths ("0:/x", "/x") and "." / ".." components. Returns false on
 // overflow.

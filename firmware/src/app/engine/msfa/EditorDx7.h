@@ -47,7 +47,7 @@ public:
     EditorSelectorKind selectorKind(int button) const override;
     void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
                             const struct EditorPageButton* page) override;
-    void displayParamValue(int encoder, TFT_COLOR color) override;
+    void displayParamValueImpl(int encoder, bool changed) override;
     void encoderTurned(int encoder, int ticks) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void encoderTurnedWhileButtonPressed(int encoder, int ticks, int button) override;
@@ -56,10 +56,6 @@ public:
     void refreshOscilloBG() override;
     EditorInfo getInfo() const override;
     void slowTick() override;
-    // DX7 draws its own value-changed flash (plus the feedback highlight).
-    bool usesGenericValueFlash() const override {
-        return false;
-    }
 
 private:
     void refreshOscillatorOperatorEnvelope();
@@ -69,7 +65,6 @@ private:
     void displayValue(uint8_t paramId, uint8_t value);
     void applyProgramChange();
 
-    uint8_t valueChangedCounter_[6];
     uint8_t feedbackChangedCounter_;
     uint8_t feedbackSource_;
     uint8_t feedbackDest_;

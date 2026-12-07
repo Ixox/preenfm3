@@ -27,11 +27,12 @@
 
 // Foreground is A4 (4-bit alpha, two pixels per byte).
 // Big font glyphs are padded to 12 px per row (6 bytes) so each row is
-// byte-aligned; 11 px are visible, the 12th is transparent padding.
+// byte-aligned; 10 px are visible, the rest is transparent padding.
 #define TFT_FG_BIG_STRIDE          (12)
 #define TFT_FG_BIG_BYTES           (TFT_FG_BIG_STRIDE / 2)
 #define TFT_FG_SMALL_BYTES         (8 / 2)
-#define TFT_FOREGROUND_BIG_CHARS   (101 * 18 * TFT_FG_BIG_BYTES)
+#define TFT_BIG_HEIGHT             (16)
+#define TFT_FOREGROUND_BIG_CHARS   (101 * TFT_BIG_HEIGHT * TFT_FG_BIG_BYTES)
 #define TFT_FOREGROUND_SMALL_CHARS (96 * 12 * TFT_FG_SMALL_BYTES)
 #define TFT_FOREGROUND_OSCILLO     ((OSCILLO_MAX_WIDTH / 2) * (OSCILLO_MAX_HEIGHT + 2))
 #define TFT_FOREGROUND_ALGO        ((80 / 2) * 100)
@@ -483,12 +484,13 @@ void TftDisplay::processActionStep() {
             // Glyph rows are padded to a 12-pixel (6-byte) stride; read all 12
             // so no line offset is needed (the 12th column is transparent).
             MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
-            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (18 | (TFT_FG_BIG_STRIDE << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgBigChars_ + currentAction_.param3 * 18 * TFT_FG_BIG_BYTES));
+            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
+                       (TFT_BIG_HEIGHT | (TFT_FG_BIG_STRIDE << DMA2D_POSITION_NLR_PL)));
+            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgBigChars_ + currentAction_.param3 * TFT_BIG_HEIGHT * TFT_FG_BIG_BYTES));
             WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)bgCharAlpha_);
             WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
 
-            setDirtyArea(currentAction_.param2, 18);
+            setDirtyArea(currentAction_.param2, TFT_BIG_HEIGHT);
 
             currentAction_.actionType = 0;
 
@@ -1659,30 +1661,28 @@ void TftDisplay::printStringWithSpace(const char* str) {
 }
 
 void TftDisplay::printFloatWithSpace(float value) {
-    if (value < 0.0) {
+    // Two decimals below 10, one above: the field is always 5 characters.
+    const float magnitude = value < 0.0f ? -value : value;
+    const bool twoDecimals = magnitude < 10.0f;
+    const int scale = twoDecimals ? 100 : 10;
+
+    const int integer = (int)(magnitude + 0.0005f);
+    const int fraction = (int)((magnitude - integer) * scale + 0.0005f);
+
+    // Sign comes from the rounded value, so a tiny negative prints "0.00"
+    // and not "-0.00".
+    const bool minus = (value < 0.0f && (integer != 0 || fraction != 0));
+    if (minus) {
         print('-');
-        value = -value;
-    } else {
-        print(' ');
     }
-    if (value < 10.0f) {
-        int integer = (int)(value + .0005f);
-        print(integer);
-        print('.');
-        value -= integer;
-        int valueTimes100 = (int)(value * 100.0f + .0005f);
-        if (valueTimes100 < 10) {
-            print("0");
-            print(valueTimes100);
-        } else {
-            print(valueTimes100);
-        }
-    } else {
-        int integer = (int)(value + .0005f);
-        print(integer);
-        print('.');
-        value -= integer;
-        print((int)(value * 10 + .0005f));
+    print(integer);
+    print('.');
+    if (twoDecimals && fraction < 10) {
+        print('0');
+    }
+    print(fraction);
+    if (!minus) {
+        print(' ');
     }
 }
 

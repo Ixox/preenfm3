@@ -32,19 +32,6 @@ extern const uint16_t lut_res_arpeggiator_ties[ARPEGGIATOR_PRESET_PATTERN_COUNT]
 
 extern int getLength(const char* str);
 
-enum {
-    LINE_PRESET_NAME = 0,
-    LINE_ROW_NAME = 2,
-    LINE_PARAM_NAME1 = 3,
-    LINE_PARAM_VALUE1 = 4,
-    LINE_PARAM_NAME2 = 5,
-    LINE_PARAM_VALUE2 = 6,
-    LINE_MAIN_BUTTON1 = 6,
-    LINE_BUTTON1 = 8,
-    LINE_BUTTON2 = 9,
-    LINE_MAIN_BUTTON2 = 9,
-};
-
 enum class EditorSlotKind : uint8_t { Param, Action, Custom, Region, Empty };
 
 struct EditorParamRef {

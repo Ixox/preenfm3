@@ -169,13 +169,6 @@ void ScreenEditor::newTimbre(int timbre) {
     }
 }
 
-void ScreenEditor::displayParamValue(int encoder, TFT_COLOR color) {
-    EditorEngine* editor = activeEditor();
-    if (editor != nullptr) {
-        editor->displayParamValue(encoder, color);
-    }
-}
-
 void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus) {
     EditorEngine* engineEditor = editorForEngine();
     if (engineEditor == nullptr) {
@@ -211,6 +204,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
         case 20:
             tft_->pauseRefresh();
             tft_->clear(engineEditor->getTheme().backgroundColor);
+            refreshOscilloBG();
             displayPreset();
             tft_->oscilloForceNextDisplay();
             break;
@@ -255,6 +249,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
         case 21:
             tft_->pauseRefresh();
             tft_->clear(engineEditor->getTheme().backgroundColor);
+            refreshOscilloBG();
             displayPreset();
             tft_->oscilloForceNextDisplay();
             engineEditor->drawAlgorithm();
@@ -265,13 +260,13 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             const EditorTheme& engineTheme = engineEditor->getTheme();
             const TFT_COLOR background = engineTheme.backgroundColor;
             const TFT_COLOR labelBackground = engineTheme.pageLabelBackground;
-            const int pageLabelY = engineTheme.pageLabelPosY;
+            const int pageLabelY = engineTheme.paramY;
             const TFT_COLOR labelColor = labelBackground != COLOR_NONE ? labelBackground : background;
             tft_->pauseRefresh();
             tft_->fillArea(0, 40, 240, 100, background);
             tft_->fillArea(0, 270, 240, 30, background);
-            tft_->fillArea(0, pageLabelY - 1, 240, Font_Large.stepY, labelColor);
-            tft_->setCursorInPixel(0, pageLabelY);
+            tft_->fillArea(0, pageLabelY - 1, 240, Font_Large.height + 1, labelColor);
+            tft_->setCursorInPixel(engineTheme.paramX, pageLabelY);
             tft_->setCharBackgroundColor(labelColor);
             tft_->setCharColor(theme.pageLabelColor);
             editor->printPageHeader();
@@ -306,7 +301,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
         case 3:
         case 2:
         case 1:
-            editor->displayParamValue(6 - refreshStatus, COLOR_WHITE);
+            editor->displayParamValue(6 - refreshStatus);
             break;
         }
     }
@@ -332,8 +327,8 @@ void ScreenEditor::slowTick() {
         engineEditor->slowTick();
     }
 
-    // Revert the generic value-changed flash (TB303, 909, BYOS).
-    if (editor != nullptr && editor->usesGenericValueFlash()) {
+    // Revert the generic value-changed flash.
+    if (editor != nullptr) {
         for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
             if (valueChangedCounter_[e] == 0) {
                 continue;
@@ -349,7 +344,7 @@ void ScreenEditor::slowTick() {
             // against a page change between the change and the revert).
             const EditorSlot slot = editor->slotForEncoder(e);
             if (slot.kind == EditorSlotKind::Param && slot.id == changedParamId_[e] && slot.context == changedContext_[e]) {
-                editor->displayParamValue(e, COLOR_WHITE);
+                editor->displayParamValue(e);
             }
         }
     }
@@ -466,9 +461,8 @@ void ScreenEditor::newEngineParamValue(int& refreshStatus, int timbre, int param
     }
     editor->newEngineParamValue(refreshStatus, timbre, paramId, context, oldValue, newValue);
 
-    // Generic transient "value changed" flash for editors that do not draw
-    // their own (TB303, 909, BYOS). PFM3/Arp-Fx and DX7 return false here.
-    if (!editor->usesGenericValueFlash() || synthState_->fullState_.mainPage == -1) {
+    // Generic transient "value changed" flash.
+    if (synthState_->fullState_.mainPage == -1) {
         return;
     }
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
@@ -477,7 +471,7 @@ void ScreenEditor::newEngineParamValue(int& refreshStatus, int timbre, int param
             valueChangedCounter_[e] = 4;
             changedParamId_[e] = (uint16_t)paramId;
             changedContext_[e] = (uint8_t)context;
-            editor->displayParamValue(e, COLOR_YELLOW);
+            editor->displayParamValueChanged(e);
         }
     }
 }

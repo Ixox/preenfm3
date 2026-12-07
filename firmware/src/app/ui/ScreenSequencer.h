@@ -116,7 +116,6 @@ public:
     void twoButtonsPressed(int button1, int button2);
     void sequencerStepTic();
     void refreshPlayhead();
-    void followRecording(int instrument);
 
     SeqPage getSeqPage() {
         return seqPage_;
