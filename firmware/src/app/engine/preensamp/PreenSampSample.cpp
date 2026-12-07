@@ -382,6 +382,7 @@ static bool sampLoadWavInner(const char* path) {
     }
 
     // Waveform overview is built lazily by the editor (sampOverviewTask).
+    s.overviewPeak = 0;
     sampOverviewReset(0, s.frames);
 
     s.loaded = true;
@@ -1080,28 +1081,30 @@ void sampOverviewReset(uint32_t startFrame, uint32_t frames) {
     s.overviewFrames = frames;
     s.overviewNextCol = 0;
     s.overviewValid = false;
-    s.overviewPeak = 0;
+    // overviewPeak is deliberately kept: while the new window is being built
+    // the plot is scaled with the previous window's peak instead of dropping to
+    // the raw 1/128 scale, which made the trace flat for the whole rebuild.
 }
 
 bool sampOverviewValid() {
     return sampInstance.overviewValid;
 }
 
-int8_t sampOverviewMin(int col) {
+int16_t sampOverviewMin(int col) {
     if (col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
         return 0;
     }
     return sampInstance.overviewMin[col];
 }
 
-int8_t sampOverviewMax(int col) {
+int16_t sampOverviewMax(int col) {
     if (col < 0 || col >= PREENSAMP_OVERVIEW_COLS) {
         return 0;
     }
     return sampInstance.overviewMax[col];
 }
 
-int8_t sampOverviewPeak() {
+int16_t sampOverviewPeak() {
     return sampInstance.overviewPeak;
 }
 
@@ -1179,9 +1182,8 @@ static void buildOverviewColumn(PreenSampSample& s, int col, uint32_t start, uin
         s.overviewMax[col] = 0;
         return;
     }
-    // Scale int16 -> int8.
-    s.overviewMin[col] = (int8_t)(mn >> 8);
-    s.overviewMax[col] = (int8_t)(mx >> 8);
+    s.overviewMin[col] = mn;
+    s.overviewMax[col] = mx;
 }
 
 bool sampOverviewTask() {
@@ -1230,6 +1232,21 @@ bool sampOverviewTask() {
                 count = window;
             }
             buildOverviewColumn(s, col, start, count);
+            // Let the incremental drawing use a usable scale straight away: the
+            // peak only grows during the build and is recomputed exactly at the
+            // end.
+            int lo = s.overviewMin[col];
+            int hi = s.overviewMax[col];
+            if (lo < 0) {
+                lo = -lo;
+            }
+            if (hi < 0) {
+                hi = -hi;
+            }
+            const int m = lo > hi ? lo : hi;
+            if (m > s.overviewPeak) {
+                s.overviewPeak = (int16_t)(m > 32767 ? 32767 : m);
+            }
         }
         s.overviewNextCol++;
     }
@@ -1252,7 +1269,7 @@ bool sampOverviewTask() {
                 peak = m;
             }
         }
-        s.overviewPeak = (int8_t)(peak > 127 ? 127 : peak);
+        s.overviewPeak = (int16_t)(peak > 32767 ? 32767 : peak);
         // Done: release the overview file handle (streaming keeps its own).
         if (sampOverviewFileOpen) {
             f_close(&sampOverviewFile);

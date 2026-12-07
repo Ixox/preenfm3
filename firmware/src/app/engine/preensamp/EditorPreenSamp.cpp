@@ -227,12 +227,13 @@ void EditorPreenSamp::drawWaveColumn(int x) {
     const int half = theme_.oscilloH / 2;
     // Once the overview is complete, normalize so quiet samples fill the view.
     // Incremental columns (still building) are drawn with the raw full scale.
+    // Scale with the window's peak as soon as it is known, including while the
+    // window is still being built (overviewPeak keeps the previous value and
+    // grows during the build), so the trace never collapses to the raw scale.
     int scale = 128;
-    if (sampOverviewValid()) {
-        int peak = sampOverviewPeak();
-        if (peak > 0) {
-            scale = peak;
-        }
+    const int peak = sampOverviewPeak();
+    if (peak > 0) {
+        scale = peak;
     }
     int yTop = mid - (mx * half / scale);
     int yBot = mid - (mn * half / scale);
@@ -305,7 +306,7 @@ uint32_t EditorPreenSamp::posFromParam(uint16_t v) const {
     if (n == 0) {
         return 0;
     }
-    uint32_t p = (uint32_t)(((uint64_t)v * n) / (PREENSAMP_POS_MAX + 1));
+    uint32_t p = sampFrameFromParam(v, n);
     if (p >= n) {
         p = n - 1;
     }
@@ -321,7 +322,7 @@ int EditorPreenSamp::xForFrame(uint32_t frame) const {
 
 void EditorPreenSamp::scheduleOverview() {
     overviewPending_ = true;
-    overviewDueMs_ = HAL_GetTick() + 150;
+    overviewDueMs_ = HAL_GetTick() + 80;
 }
 
 void EditorPreenSamp::afterViewChange() {

@@ -69,7 +69,7 @@ void PreenSampEngine::afterNewParamsLoad() {
     activeStart_ = params_.start;
     PreenSampSample& sample = sampData();
     if (sample.loaded && sample.frames > 0) {
-        uint32_t startFrame = (uint32_t)params_.start * sample.frames / (PREENSAMP_POS_MAX + 1);
+        uint32_t startFrame = sampFrameFromParam(params_.start, sample.frames);
         sampMarkPreloadDirty(startFrame, HAL_GetTick());
     }
 }
@@ -207,7 +207,7 @@ void PreenSampEngine::noteOn(char note, char velocity) {
 
     PreenSampSample& sample = sampData();
     if (sample.loaded && sample.frames > 0) {
-        uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / (PREENSAMP_POS_MAX + 1);
+        uint32_t startFrame = sampFrameFromParam(activeStart_, sample.frames);
         rv.phase = (float)startFrame;
         sampVoiceReset(rv.stream, startFrame);
     }
@@ -291,8 +291,8 @@ uint8_t PreenSampEngine::voicesNextBlock() {
 
         // Read increment in source frames per output frame.
         float increment = ((float)sample.sampleRate / PREENFM_FREQUENCY) * pitch;
-        float playStart = (float)((uint32_t)activeStart_ * sample.frames / (PREENSAMP_POS_MAX + 1));
-        float playEnd = (float)((uint32_t)params_.end * sample.frames / (PREENSAMP_POS_MAX + 1));
+        float playStart = (float)(sampFrameFromParam(activeStart_, sample.frames));
+        float playEnd = (float)(sampFrameFromParam(params_.end, sample.frames));
         if (playEnd <= playStart) {
             playEnd = playStart + 1.0f;
         }
@@ -459,7 +459,7 @@ void PreenSampEngine::mainLoopTask() {
     // cannot latch the wrong value here).
     PreenSampSample& sample = sampData();
     if (sample.loaded && sample.frames > 0) {
-        uint32_t want = (uint32_t)params_.start * sample.frames / (PREENSAMP_POS_MAX + 1);
+        uint32_t want = sampFrameFromParam(params_.start, sample.frames);
         if (want >= sample.frames) {
             want = sample.frames - 1;
         }
@@ -493,7 +493,7 @@ void PreenSampEngine::notifyFileChanged(FileChangeType type, const char* path) {
                 // start (debounced) so notes still begin from RAM.
                 PreenSampSample& sample = sampData();
                 if (sample.loaded && sample.frames > 0) {
-                    uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / (PREENSAMP_POS_MAX + 1);
+                    uint32_t startFrame = sampFrameFromParam(activeStart_, sample.frames);
                     sampMarkPreloadDirty(startFrame, HAL_GetTick());
                 }
             }
@@ -543,7 +543,7 @@ void PreenSampEngine::engineParamChanged(int paramId, int context, float oldValu
         }
         PreenSampSample& sample = sampData();
         if (sample.loaded && sample.frames > 0) {
-            uint32_t startFrame = (uint32_t)params_.start * sample.frames / (PREENSAMP_POS_MAX + 1);
+            uint32_t startFrame = sampFrameFromParam(params_.start, sample.frames);
             // If the new start is already inside the resident preload window,
             // adopt it immediately (no SD access, no audible gap). Otherwise the
             // window is reloaded after the debounce and activeStart_ latches then.

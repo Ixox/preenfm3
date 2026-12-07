@@ -93,11 +93,14 @@ struct PreenSampSample {
     volatile uint8_t loadMaxPercent;
 
     // --- Waveform overview (built lazily, in columns) ---
-    int8_t overviewMin[PREENSAMP_OVERVIEW_COLS];
-    int8_t overviewMax[PREENSAMP_OVERVIEW_COLS];
+    // Full 16-bit resolution: 8-bit was fine at 1.0x (the file peak uses the
+    // whole range) but a zoomed-in window is normalised by its own, much
+    // smaller peak, which turned the trace into a handful of steps.
+    int16_t overviewMin[PREENSAMP_OVERVIEW_COLS];
+    int16_t overviewMax[PREENSAMP_OVERVIEW_COLS];
     uint32_t overviewStart;  // first frame covered by the overview
     uint32_t overviewFrames; // frames covered by the overview (view window)
-    int8_t overviewPeak;     // largest |min|/|max| over all columns (for normalization)
+    int16_t overviewPeak;    // largest |min|/|max| over all columns (for normalization)
     int16_t overviewNextCol; // next column to build; == COLS when done
     bool overviewValid;      // fully built for the current sample
 };
@@ -227,9 +230,9 @@ bool sampOverviewTask();
 bool sampOverviewValid();
 
 // Column value (-128..127) for min/max; only valid after sampOverviewValid().
-int8_t sampOverviewMin(int col);
-int8_t sampOverviewMax(int col);
+int16_t sampOverviewMin(int col);
+int16_t sampOverviewMax(int col);
 // Peak magnitude over all columns (1..128); use to normalize the display.
-int8_t sampOverviewPeak();
+int16_t sampOverviewPeak();
 
 #endif

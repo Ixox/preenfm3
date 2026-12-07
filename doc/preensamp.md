@@ -500,12 +500,20 @@ the cursor that was moved last; start at boot).
   window per crossing, and the cursor sweeps across the plot.
 - A new sample resets the view to 1.0x on the full file.
 
-The overview (`int8_t overviewMin/Max[160]` plus `overviewStart`/`overviewFrames`
+The overview (`int16_t overviewMin/Max[160]` plus `overviewStart`/`overviewFrames`
 in `PreenSampSample`) covers the **visible window**, not the whole file, so the
 plot keeps one column per pixel at any zoom. It is built **lazily by
 `mainLoopTask()`** (thread mode), a few columns per call: for each column it seeks
 to an evenly-spaced frame and reads a small 128-frame window (no full-file pass),
-then paints the columns incrementally so the UI never stalls. It is reset on each
+then paints the columns incrementally so the UI never stalls.
+
+The envelope is stored at full 16-bit resolution. It was 8-bit (`min >> 8`) at
+first, which looked fine at 1.0x — the whole-file peak uses the full 8-bit range —
+but a zoomed-in window is normalised by its own, much smaller peak, so the same
+trace was drawn with only a handful of levels and looked pixelated. Keeping the
+previous `overviewPeak` across a window rebuild and letting it grow while the
+columns are built also stops the trace collapsing to the raw scale during the
+rebuild that every zoom step triggers. It is reset on each
 sample load and rebuilt in ~2–3 s.
 
 When the view changes (zoom or scroll) the markers are redrawn immediately, the

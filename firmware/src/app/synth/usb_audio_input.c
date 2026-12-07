@@ -2,19 +2,18 @@
 
 #include "stm32h7xx_hal.h"
 
-/* 8192 stereo frames = 32 KiB = 170 ms at 48 kHz. The ring is a stall buffer:
+/* 4096 stereo frames = 16 KiB = 85 ms at 48 kHz. The ring is a stall buffer:
    it only has to cover the longest main-loop stall while the recorder cannot
    drain it, not the audio latency. The recorder is blocked for the whole
    f_write() (4096 B), and the SD wait hook deliberately does not touch this
    ring, so the depth must exceed that stall.
 
    Sized from measurement: 1928 writes (~8 MB, 123 s of audio) gave a worst
-   f_write() of 39 ms (sdprof, slow=0). 170 ms leaves a 4x margin for a card
-   garbage-collection stall. An earlier 115 ms figure could not be reproduced
-   and came from a build with different interrupt priorities.
+   f_write() of 39 ms (sdprof, slow=0). 85 ms leaves a 2.2x margin; tap_dropped
+   is the counter that says whether that is still enough on a given card.
 
    Must stay a power of two: indices use masks, not modulo. */
-#define USB_INPUT_RING_FRAMES 8192
+#define USB_INPUT_RING_FRAMES 4096
 
 #define USB_INPUT_RING_INTS (USB_INPUT_RING_FRAMES * 2u)
 #define USB_INPUT_RING_MASK (USB_INPUT_RING_INTS - 1u)

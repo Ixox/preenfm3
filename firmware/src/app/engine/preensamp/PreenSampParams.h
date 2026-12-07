@@ -23,6 +23,13 @@ enum PreenSampLoopMode : uint8_t {
 // marker with ~1 pixel accuracy up to 100x (0 = first frame, MAX = last).
 #define PREENSAMP_POS_MAX 16383
 
+// Parameter (0..PREENSAMP_POS_MAX) -> absolute frame. The product needs 64 bits:
+// param * frames overflows 32 bits for any sample longer than 262144 frames
+// (8 s at 32 kHz), which silently truncated the start and end pointers.
+static inline uint32_t sampFrameFromParam(uint16_t param, uint32_t frames) {
+    return (uint32_t)(((uint64_t)param * frames) / (PREENSAMP_POS_MAX + 1));
+}
+
 struct PreenSampParams {
     uint8_t rootNote;  // MIDI note the sample plays back at its native rate
     uint8_t level;     // 0..200, 100 = unity (a full-scale sample plays at full scale)
