@@ -83,6 +83,9 @@ enum class CommonBlock : uint8_t { Arp1 = 0, Arp2, ArpPattern, Effect1, Effect2,
 // editors use small values (0..N) for their own grouping, so 0xFF is free.
 constexpr uint8_t CONTEXT_COMMON = 0xFF;
 
+/* Protocol ordinals: engine params use 0..count-1, common params start here. */
+constexpr uint16_t PFM3_COMMON_BASE = 1000;
+
 enum class CommonParamId : uint16_t {};
 
 constexpr CommonParamId COMMON_PARAM_NONE = (CommonParamId)PFM3_PARAM_NONE;
@@ -214,6 +217,13 @@ uint16_t commonNrpn(CommonParamId id);
 
 float commonGetParam(const TimbreSharedParams& shared, CommonParamId id);
 void commonSetParam(TimbreSharedParams& shared, CommonParamId id, float value);
+
+/* Protocol ordinal mapping over common blocks (contiguous from PFM3_COMMON_BASE). */
+uint16_t commonParamCount();
+uint16_t commonParamIndex(CommonParamId id);
+CommonParamId commonParamByIndex(uint16_t index);
+uint16_t commonParamOrdinal(CommonParamId id);
+CommonParamId commonParamFromOrdinal(uint16_t ordinal);
 
 /* Tables and validation */
 const ParamRef& pfm3NrpnToParam(uint16_t nrpn);

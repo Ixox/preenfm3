@@ -127,10 +127,11 @@ only consumer. When the host is connected and
 [paramsDirty](../firmware/src/platform/usb/usb_console.cpp#L138) is set,
 [buildEventBatch()](../firmware/src/platform/usb/usb_console.cpp#L1031):
 
-- scans up to 245 engine ordinals for every PFM3 timbre;
-- reads `paramSeq`, `paramValue` with a seqlock (`seq1`, value, `seq2`);
+- scans every engine and common ordinal slot for every PFM3 timbre via the
+  dirty bitmap;
+- atomically drains each `paramMap` word (no per-value cache or seqlock);
+- reads the live value from the engine/shared store when formatting the event;
 - formats one compact event per changed `(timbre, ordinal)`;
-- marks `paramSentSeq[t][i]` as sent;
 - appends to the 512-byte `Writer`;
 - calls [sendWriter()](../firmware/src/platform/usb/usb_console.cpp#L229).
 
@@ -157,8 +158,8 @@ On the 0 -> 1 edge:
 
 - any partial output is aborted;
 - the line buffer is cleared;
-- `paramSentSeq[t][i] = paramSeq[t][i]` for every timbre and engine ordinal, so
-  changes made while nobody was reading are not replayed;
+- the event dirty bitmap is cleared, so changes made while nobody was reading
+  are not replayed;
 - [paramsDirty](../firmware/src/platform/usb/usb_console.cpp#L138) is cleared.
 
 On the 1 -> 0 edge:
@@ -244,16 +245,16 @@ File-scope state in
 
 | Symbol | Purpose |
 |---|---|
-| `paramValue[t][i]` | latest value, indexed by timbre and engine ordinal |
-| `paramSeq[t][i]` | producer generation counter |
-| `paramSentSeq[t][i]` | consumer-side last sent generation |
+| `paramMap[word]` | dirty bitmap (one bit per timbre/ordinal slot) |
 | `paramsDirty` | producer-to-consumer wake-up flag |
 | `dumpActive`, `dumpOrdinal`, `dumpTimbre` | dump iterator |
 
-[kMaxEngineParams](../firmware/src/platform/usb/usb_console.cpp#L30) is 256;
-the current engine table has 245 entries. The three per-timbre arrays are
-`NUMBER_OF_TIMBRES x 256` and live in `.ram_d1` (about 12 KB), which the
-startup code zeroes.
+`paramMap` is a single `uint32_t` bitmap sized
+`(NUMBER_OF_TIMBRES * kMaxParamSlots + 31) / 32`, about 316 bytes in
+`.ram_d1`. The listener sets a bit with an atomic OR (it may run from the audio
+ISR and the UI); `buildEventBatch()` drains each word with an atomic exchange
+and reads the live value at send time, so no per-value cache or seqlock is
+needed. `kMaxParamSlots = kMaxEngineParams + kMaxCommonParams` (256 + 164).
 
 ### Ordinal helpers ([Pfm3ParamTable.cpp](../firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp))
 
@@ -298,6 +299,32 @@ The six IM parameters used by the web page are the `Mod` block, field 0:
 IM1 = 8, IM2 = 10, IM3 = 12, IM4 = 14, IM5 = 16, IM6 = 18
 ```
 
+### Common/shared parameter ordinals
+
+The arp, effects and preset-name parameters live in `TimbreSharedParams`, not
+in the engine blocks. They get their own contiguous ordinal range starting at
+`PFM3_COMMON_BASE = 1000` ([Pfm3Param.h](../firmware/src/app/engine/pfm3/Pfm3Param.h)).
+The mapping helpers are
+[commonParamFromOrdinal()](../firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp),
+`commonParamOrdinal()`, `commonParamIndex()` and `commonParamByIndex()`.
+
+| Block | Ordinals | Fields |
+|---|---|---|
+| Arp1 | 1000..1003 | Clock, BPM, Direction, Octave |
+| Arp2 | 1004..1015 | Pattern, Division, Duration, Latch, Usr1..4, Seed, Swing, Groove, Humanize |
+| ArpPattern | 1016..1143 | 4 patterns x 16 steps x {state, action} |
+| Effect1 (FX1) | 1144..1147 | Type, P1, P2, Gain |
+| Effect2 (FX2) | 1148..1151 | Type, P1, P2, Gain |
+| PresetName | 1152..1163 | 12 chars |
+
+The common ordinals are contiguous from 1000; `ord - 1000` is the compact
+common index. Ordinals `245..999` are reserved for future engine parameters.
+`param set`/`param get` and `dump <timbre>` cover engine and common ordinals;
+`E` events are emitted for both.
+
+`StepSeq` (`213..244`) is the LFO step sequencer, not the arpeggiator; the
+arpeggiator is entirely in the common range.
+
 ### External setter ([Preenfm3EngineMidi.cpp](../firmware/src/app/engine/pfm3/Preenfm3EngineMidi.cpp))
 
 [setPfm3ValueFromExternal(paramId, value)](../firmware/src/app/engine/pfm3/Preenfm3EngineMidi.cpp#L86)
@@ -316,7 +343,9 @@ The `param set`/`s` path has the same limitation.
 
 ### Ordinals vs parameter ids
 
-- The **ordinal** is the compact protocol address: 0..244.
+- The **ordinal** is the compact protocol address: engine params `0..244`,
+  common params `1000..1163` (see [Common/shared parameter ordinals](#commonshared-parameter-ordinals)).
+- `245..999` are reserved for future engine parameters.
 - The [Pfm3Param](../firmware/src/app/engine/pfm3/Pfm3Param.h#L45) id is the
   internal block/element/field encoding and is not used on the wire by the
   compact commands.
@@ -375,8 +404,8 @@ command responses; a host must dispatch them separately.
 | `push <target> <bytes>` | - | push a user oscillator/envelope table |
 | `write <target>` | - | write one user oscillator/envelope table to SD |
 | `dump <target>` | - | dump engine params, text blocks or user tables |
-| `param set [timbre] <ord> <step>` | `s` | set one engine parameter |
-| `param get [timbre] <ord>` | `g` | get one engine parameter |
+| `param set [timbre] <ord> <step>` | `s` | set one engine or common parameter |
+| `param get [timbre] <ord>` | `g` | get one engine or common parameter |
 
 `dump` always requires an explicit target. The targets are described in
 [Binary dump](#binary-dump). `param set`/`param get` keep the optional 1-based
@@ -404,7 +433,8 @@ E 1 8 420
 
 `<timbre>` is 1-based. Events are broadcast for every PFM3 timbre, so an editor
 can watch a timbre that is not the device's current one; it should ignore
-events whose timbre it is not displaying.
+events whose timbre it is not displaying. `<ord>` is an engine ordinal
+(`0..244`) or a common ordinal (`1000..1163`).
 
 Events are coalesced per `(timbre, ordinal)`: if a parameter changes several
 times before the consumer runs, only the latest value is sent.
@@ -420,7 +450,7 @@ dump <target>\n
 
 | Target | Header | Body |
 |---|---|---|
-| `1..6` | `D <timbre> <count> preset` | `count` 3-byte engine records, then an arp section |
+| `1..6` | `D <timbre> <count> preset` | `count` 4-byte records (engine + common) |
 | `7..9` | - | `ERR reserved` |
 | `10` | `D 10 6 text` | six `T <timbre> <engine> <preset>` lines |
 | `11` | `D 11 117 text` | `M` mixer/instrument lines |
@@ -433,19 +463,19 @@ Preset dump (`d 1..6`):
 
 ```text
 D <timbre> <count> preset\n
-<ordinal:u8><step:u16 little-endian>   x count
-A 4\n
-<16-byte arp record>                   x 4
+<ordinal:u16 little-endian><step:u16 little-endian>   x count
 OK\n
 ```
 
 - `<count>` is
-  [pfm3EngineParamCount()](../firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp#L565)
-  (currently 245), so the parameter block is 735 bytes.
-- The `A` line and the four 16-byte records are the per-timbre user arp
-  patterns. The record layout is in
-  [preenfm3_usb_console_plus.md](preenfm3_usb_console_plus.md#arp-record-layout-preset-dump).
-- A full preset dump is about 821 bytes on the wire.
+  [pfm3EngineParamCount()](../firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp)
+  plus `commonParamCount()` (currently 245 + 164 = 409), so the body is 1636
+  bytes.
+- Records cover both engine ordinals (`0..244`) and common ordinals
+  (`1000..1163`); the ordinal field is carried explicitly so hosts key by id.
+- There is no separate arp section: the arp scalars and the 4 user patterns are
+  ordinary common ordinals (`1000..1143`).
+- A full preset dump is about 1660 bytes on the wire.
 - Only PFM3 timbres can be dumped; a non-PFM3 timbre returns
   `ERR not pfm3` (`ERR timbre` for out-of-range).
 
@@ -487,7 +517,8 @@ OK\n
 ```
 
 `<timbre>` is 1-based, including when it was omitted and resolved to the
-current timbre. `g` reads all engine ordinals, including StepSeq.
+current timbre. `g` reads all engine ordinals (including StepSeq) and all
+common ordinals (`1000..1163`).
 
 Errors: `ERR usage: g [timbre] <ord>`, `ERR timbre`, `ERR param`,
 `ERR not pfm3`.
@@ -500,7 +531,8 @@ s [timbre] <ord> <step>\n
 
 The response is `OK\n`. If the value actually changed, the normal broadcast
 `E <timbre> <ord> <step>` follows. If the value is unchanged, no event is
-emitted.
+emitted. Common ordinals (`1000..1163`) are settable: arp/FX via
+`applyCommonParam()`, preset-name chars via `applyPresetNameChar()`.
 
 Errors:
 
@@ -595,7 +627,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 5
+preenfm3 console 6
 - help
 - status
 - stats
@@ -648,10 +680,8 @@ Dump timbre 1:
 
 ```text
 > d 1
-< D 1 245 preset
-< 735 binary bytes
-< A 4
-< 64 arp bytes
+< D 1 409 preset
+< 1636 binary bytes
 < OK
 ```
 
@@ -659,10 +689,8 @@ Dump timbre 2:
 
 ```text
 > d 2
-< D 2 245 preset
-< 735 binary bytes
-< A 4
-< 64 arp bytes
+< D 2 409 preset
+< 1636 binary bytes
 < OK
 ```
 
@@ -673,13 +701,13 @@ Current coverage of the compact protocol:
 | Scope | `dump` target | `E` events | `param set` | `param get` |
 |---|---|---|---|---|
 | PFM3 engine params, any PFM3 timbre | `1..6` (245/245) | yes | 213/245 | 245/245 |
-| Per-timbre arp user patterns | `A` section of `1..6` | no | no | no |
+| Common: Arp + ArpPattern + FX1 + FX2 | `1..6` (ordinals 1000..1151) | yes | yes | yes |
+| Common: preset name | `1..6` (ordinals 1152..1163) | no | yes | yes |
 | Timbre names and engines | `10` | - | - | - |
 | Mixer and instrument records | `11` | no | no | no |
 | MIDI/global settings | `12` | no | no | no |
 | User oscillators | `21..26` | - | `p`/`w` | - |
 | User envelopes | `31..34` | - | `p`/`w` | - |
-| Common/shared params (Effect, preset name) | no | no | no | no |
 | Non-PFM3 timbres (DX7, 909, BYOS) | no | no | no | no |
 
 Notes:

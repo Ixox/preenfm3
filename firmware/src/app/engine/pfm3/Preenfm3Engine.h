@@ -122,6 +122,8 @@ public:
     bool reusesSameNoteVoice() const override {
         return true;
     }
+    bool applyCommonParam(CommonParamId id, float value);
+    bool applyPresetNameChar(uint8_t index, float value);
     bool midiData(int timbre, const struct MidiData& data) override;
     bool midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const override;
     bool midiPatchParam(int timbre, int index, struct MidiParamMessage& out) const override;
@@ -170,8 +172,6 @@ private:
     void setPfm3ValueFromMidi(int index, float newValue);
     void setStepValueFromMidi(int whichStepSeq, int step, int newValue);
     bool applyEngineParam(Pfm3Param id, float value);
-    bool applyCommonParam(CommonParamId id, float value);
-    bool applyPresetNameChar(uint8_t index, float value);
     bool midiCcData(uint8_t cc, uint8_t value);
     bool midiNrpnData(uint16_t param, uint16_t value);
     void resetMatrix(Voice* voice);

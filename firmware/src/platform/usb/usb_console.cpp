@@ -33,6 +33,9 @@ constexpr uint32_t kStallMs = 1000;
 constexpr uint32_t kPendingMs = 500;
 
 constexpr uint16_t kMaxEngineParams = 256;
+constexpr uint16_t kMaxCommonParams = 164;
+constexpr uint16_t kMaxParamSlots = kMaxEngineParams + kMaxCommonParams;
+constexpr uint16_t kMapWords = (NUMBER_OF_TIMBRES * kMaxParamSlots + 31) / 32;
 
 const char kShotHeader[] = "SHOT 240 320 rgb565be 153600\n";
 const char kShotRleHeader[] = "SHOT 240 320 rgb565rle\n";
@@ -180,9 +183,7 @@ uint16_t rleCount;
 bool rleHaveRun;
 bool rleDone;
 
-__attribute__((section(".ram_d1"))) volatile float paramValue[NUMBER_OF_TIMBRES][kMaxEngineParams];
-__attribute__((section(".ram_d1"))) volatile uint16_t paramSeq[NUMBER_OF_TIMBRES][kMaxEngineParams];
-__attribute__((section(".ram_d1"))) uint16_t paramSentSeq[NUMBER_OF_TIMBRES][kMaxEngineParams];
+__attribute__((section(".ram_d1"))) volatile uint32_t paramMap[kMapWords];
 volatile bool paramsDirty;
 bool dumpActive;
 uint16_t dumpOrdinal;
@@ -190,7 +191,6 @@ int8_t dumpTimbre;
 DumpKind dumpKind;
 uint16_t dumpCount;
 DumpStage dumpStage;
-uint8_t dumpArpIndex;
 uint8_t dumpTarget;
 uint8_t pushName[4];
 uint8_t pushFloatBytes[4];
@@ -256,23 +256,33 @@ public:
     }
 
 private:
-    // May run from the audio ISR: only publish a snapshot, never transmit.
+    // May run from the audio ISR: only set a dirty bit, never transmit.
     static void onEngineParamChange(int timbre, int paramId, int context, float newValue) {
-        if (context != 0) {
-            return;
-        }
+        (void)newValue;
         if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
             return;
         }
         if (!isPfm3Timbre(timbre)) {
             return;
         }
-        uint16_t ordinal = pfm3ParamOrdinal((Pfm3Param)paramId);
-        if (ordinal >= kMaxEngineParams) {
+        uint16_t slot;
+        if (context == 0) {
+            uint16_t ordinal = pfm3ParamOrdinal((Pfm3Param)paramId);
+            if (ordinal >= pfm3EngineParamCount()) {
+                return;
+            }
+            slot = ordinal;
+        } else if (context == CONTEXT_COMMON) {
+            uint16_t index = commonParamIndex((CommonParamId)paramId);
+            if (index == 0xFFFF || index >= kMaxCommonParams) {
+                return;
+            }
+            slot = (uint16_t)(pfm3EngineParamCount() + index);
+        } else {
             return;
         }
-        paramValue[timbre][ordinal] = newValue;
-        ++paramSeq[timbre][ordinal];
+        uint32_t bit = (uint32_t)timbre * kMaxParamSlots + slot;
+        __atomic_fetch_or(&paramMap[bit >> 5], (uint32_t)(1u << (bit & 31)), __ATOMIC_RELAXED);
         paramsDirty = true;
     }
 };
@@ -466,7 +476,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 void cmdHelp() {
     writer.reset();
-    writer.str("preenfm3 console 5\n");
+    writer.str("preenfm3 console 6\n");
     writer.str("- help\n");
     writer.str("- status\n");
     writer.str("- stats\n");
@@ -554,17 +564,13 @@ void startPresetDump(int timbre) {
         sendStr("ERR not pfm3\n");
         return;
     }
-    uint16_t count = pfm3EngineParamCount();
-    if (count > kMaxEngineParams) {
-        count = kMaxEngineParams;
-    }
+    uint16_t count = (uint16_t)(pfm3EngineParamCount() + commonParamCount());
     dumpActive = true;
     dumpKind = DUMP_PARAM;
     dumpTimbre = (int8_t)timbre;
     dumpOrdinal = 0;
     dumpCount = count;
     dumpStage = DUMP_STAGE_PARAMS;
-    dumpArpIndex = 0;
     writer.reset();
     writer.str("D ");
     writer.u32((uint32_t)(timbre + 1));
@@ -592,7 +598,6 @@ void startTextDump(uint8_t target) {
     dumpCount = count;
     dumpOrdinal = 0;
     dumpStage = DUMP_STAGE_TEXT;
-    dumpArpIndex = 0;
     writer.reset();
     writer.str("D ");
     writer.u32((uint32_t)target);
@@ -619,7 +624,6 @@ void startUserDump(uint8_t target) {
     dumpCount = count;
     dumpOrdinal = 0;
     dumpStage = DUMP_STAGE_USER_NAME;
-    dumpArpIndex = 0;
     writer.reset();
     writer.str("D ");
     writer.u32((uint32_t)target);
@@ -767,6 +771,33 @@ void cmdShortSet(const char* arg) {
     if (!resolvePfm3Timbre(timbreValue, hasTimbre, &timbre)) {
         return;
     }
+    if (ord >= PFM3_COMMON_BASE) {
+        CommonParamId cid = commonParamFromOrdinal((uint16_t)ord);
+        if (cid == COMMON_PARAM_NONE) {
+            sendStr("ERR param\n");
+            return;
+        }
+        Preenfm3Engine* engine = SynthEngineFactory::getPfm3(timbre);
+        if (engine == nullptr) {
+            sendStr("ERR not pfm3\n");
+            return;
+        }
+        const ParamDesc& d = commonDesc(cid);
+        float value = decodeStep(d, (uint16_t)step);
+        if (value < d.min) {
+            value = d.min;
+        }
+        if (value > d.max) {
+            value = d.max;
+        }
+        if (commonBlockOf(cid) == (uint8_t)CommonBlock::PresetName) {
+            engine->applyPresetNameChar(commonFieldOf(cid), value);
+        } else {
+            engine->applyCommonParam(cid, value);
+        }
+        sendStr("OK\n");
+        return;
+    }
     if (ord >= pfm3EngineParamCount()) {
         sendStr("ERR param\n");
         return;
@@ -820,6 +851,26 @@ void cmdShortGet(const char* arg) {
     }
     int timbre;
     if (!resolvePfm3Timbre(timbreValue, hasTimbre, &timbre)) {
+        return;
+    }
+    if (ord >= PFM3_COMMON_BASE) {
+        CommonParamId cid = commonParamFromOrdinal((uint16_t)ord);
+        if (cid == COMMON_PARAM_NONE) {
+            sendStr("ERR param\n");
+            return;
+        }
+        const TimbreSharedParams& shared = synthState.getTimbre(timbre)->sharedParams();
+        float value = commonGetParam(shared, cid);
+        uint16_t step = encodeStep(commonDesc(cid), value);
+        writer.reset();
+        writer.str("V ");
+        writer.u32((uint32_t)(timbre + 1));
+        writer.ch(' ');
+        writer.u32(ord);
+        writer.ch(' ');
+        writer.u32((uint32_t)step);
+        writer.str("\nOK\n");
+        sendWriter();
         return;
     }
     if (ord >= pfm3EngineParamCount()) {
@@ -1412,26 +1463,6 @@ void buildUserDumpBatch() {
     }
 }
 
-void writeArpRecord(Writer& w, int timbre, int index) {
-    const TimbreSharedParams& shared = synthState.getTimbre(timbre)->sharedParams();
-    arp_pattern_t word = shared.engineArpUserPatterns.patterns[index];
-    w.u16le(ARP_PATTERN_GETMASK(word));
-    w.u16le(ARP_PATTERN_GETACCENT(word));
-    uint64_t modes = 0;
-    for (int step = 0; step < 16; ++step) {
-        modes |= ((uint64_t)arpAdvancedGetStepMode(shared.arpAdvanced, index, step) & 0x7u) << (step * 3);
-    }
-    for (int byte = 0; byte < 6; ++byte) {
-        w.ch((char)((modes >> (byte * 8)) & 0xFF));
-    }
-    w.ch((char)arpAdvancedGetUserLength(shared.arpAdvanced, index));
-    w.ch((char)arpAdvancedGetEuclideanSeed(shared.arpAdvanced));
-    w.ch((char)arpAdvancedGetSwing(shared.arpAdvanced));
-    w.ch((char)arpAdvancedGetGroove(shared.arpAdvanced));
-    w.ch((char)arpAdvancedGetHumanize(shared.arpAdvanced));
-    w.ch(0);
-}
-
 void buildDumpBatch() {
     if (!dumpActive) {
         return;
@@ -1458,36 +1489,36 @@ void buildDumpBatch() {
     writer.reset();
     bool queued = false;
     if (dumpStage == DUMP_STAGE_PARAMS) {
+        uint16_t engineCount = pfm3EngineParamCount();
         while (dumpOrdinal < dumpCount && writer.remaining() > 8) {
-            Pfm3Param id = pfm3ParamFromOrdinal(dumpOrdinal);
-            if ((uint16_t)id == PFM3_PARAM_NONE) {
-                ++dumpOrdinal;
-                continue;
+            uint16_t ordinal;
+            uint16_t step;
+            if (dumpOrdinal < engineCount) {
+                Pfm3Param id = pfm3ParamFromOrdinal(dumpOrdinal);
+                if ((uint16_t)id == PFM3_PARAM_NONE) {
+                    ++dumpOrdinal;
+                    continue;
+                }
+                float value = pfm3GetParam(engine->pfm3Params(), id);
+                step = encodeStep(pfm3Desc(id), value);
+                ordinal = dumpOrdinal;
+            } else {
+                CommonParamId cid = commonParamByIndex((uint16_t)(dumpOrdinal - engineCount));
+                if (cid == COMMON_PARAM_NONE) {
+                    ++dumpOrdinal;
+                    continue;
+                }
+                const TimbreSharedParams& shared = synthState.getTimbre(dumpTimbre)->sharedParams();
+                float value = commonGetParam(shared, cid);
+                step = encodeStep(commonDesc(cid), value);
+                ordinal = commonParamOrdinal(cid);
             }
-            float value = pfm3GetParam(engine->pfm3Params(), id);
-            uint16_t step = encodeStep(pfm3Desc(id), value);
-            writer.ch((char)(dumpOrdinal & 0xFF));
+            writer.u16le(ordinal);
             writer.u16le(step);
             ++dumpOrdinal;
             queued = true;
         }
         if (dumpOrdinal >= dumpCount) {
-            dumpStage = DUMP_STAGE_ARP_HEADER;
-        }
-    }
-    if (dumpStage == DUMP_STAGE_ARP_HEADER && writer.remaining() >= 16) {
-        writer.str("A 4\n");
-        dumpStage = DUMP_STAGE_ARP_BODY;
-        dumpArpIndex = 0;
-        queued = true;
-    }
-    if (dumpStage == DUMP_STAGE_ARP_BODY) {
-        while (dumpArpIndex < 4 && writer.remaining() >= 16) {
-            writeArpRecord(writer, dumpTimbre, dumpArpIndex);
-            ++dumpArpIndex;
-            queued = true;
-        }
-        if (dumpArpIndex >= 4) {
             dumpStage = DUMP_STAGE_DONE;
         }
     }
@@ -1506,64 +1537,65 @@ void buildEventBatch() {
         paramsDirty = false;
         return;
     }
-    uint16_t count = pfm3EngineParamCount();
-    if (count > kMaxEngineParams) {
-        count = kMaxEngineParams;
-    }
     paramsDirty = false;
     writer.reset();
     bool queued = false;
     bool pending = false;
-    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        if (!isPfm3Timbre(t)) {
+    uint16_t engineCount = pfm3EngineParamCount();
+    for (uint16_t w = 0; w < kMapWords; ++w) {
+        uint32_t bits = __atomic_exchange_n(&paramMap[w], 0, __ATOMIC_RELAXED);
+        if (bits == 0) {
             continue;
         }
-        for (uint16_t i = 0; i < count; ++i) {
-            uint16_t seq1 = paramSeq[t][i];
-            if (seq1 == paramSentSeq[t][i]) {
-                continue;
-            }
-            float value = paramValue[t][i];
-            uint16_t seq2 = paramSeq[t][i];
-            if (seq1 != seq2) {
-                pending = true;
-                continue;
-            }
+        while (bits != 0) {
             if (writer.remaining() < 16) {
+                __atomic_fetch_or(&paramMap[w], bits, __ATOMIC_RELAXED);
                 pending = true;
                 break;
             }
-            Pfm3Param id = pfm3ParamFromOrdinal(i);
-            if ((uint16_t)id == PFM3_PARAM_NONE) {
-                paramSentSeq[t][i] = seq2;
+            uint32_t bitIndex = (uint32_t)__builtin_ctz(bits);
+            bits &= bits - 1;
+            uint32_t flat = (uint32_t)w * 32 + bitIndex;
+            uint16_t t = (uint16_t)(flat / kMaxParamSlots);
+            uint16_t slot = (uint16_t)(flat % kMaxParamSlots);
+            if (t >= NUMBER_OF_TIMBRES || !isPfm3Timbre((int)t)) {
                 continue;
             }
-            uint16_t step = encodeStep(pfm3Desc(id), value);
+            uint16_t ordinal;
+            uint16_t step;
+            if (slot < engineCount) {
+                Pfm3Param id = pfm3ParamFromOrdinal(slot);
+                if ((uint16_t)id == PFM3_PARAM_NONE) {
+                    continue;
+                }
+                Preenfm3Engine* engine = SynthEngineFactory::getPfm3((int)t);
+                if (engine == nullptr) {
+                    continue;
+                }
+                float value = pfm3GetParam(engine->pfm3Params(), id);
+                step = encodeStep(pfm3Desc(id), value);
+                ordinal = slot;
+            } else {
+                CommonParamId cid = commonParamByIndex((uint16_t)(slot - engineCount));
+                if (cid == COMMON_PARAM_NONE) {
+                    continue;
+                }
+                const TimbreSharedParams& shared = synthState.getTimbre((int)t)->sharedParams();
+                float value = commonGetParam(shared, cid);
+                step = encodeStep(commonDesc(cid), value);
+                ordinal = commonParamOrdinal(cid);
+            }
             writer.str("E ");
             writer.u32((uint32_t)(t + 1));
             writer.ch(' ');
-            writer.u32(i);
+            writer.u32((uint32_t)ordinal);
             writer.ch(' ');
             writer.u32((uint32_t)step);
             writer.ch('\n');
-            paramSentSeq[t][i] = seq2;
             queued = true;
         }
-        if (writer.remaining() < 16) {
+        if (pending) {
             break;
-        }
-    }
-    if (!pending) {
-        for (int t = 0; t < NUMBER_OF_TIMBRES && !pending; ++t) {
-            if (!isPfm3Timbre(t)) {
-                continue;
-            }
-            for (uint16_t i = 0; i < count; ++i) {
-                if (paramSeq[t][i] != paramSentSeq[t][i]) {
-                    pending = true;
-                    break;
-                }
-            }
         }
     }
     paramsDirty = pending;
@@ -1666,14 +1698,8 @@ extern "C" void usbConsoleTask(void) {
         abortOutput();
         lineLen = 0;
         lineOverflow = false;
-        uint16_t count = pfm3EngineParamCount();
-        if (count > kMaxEngineParams) {
-            count = kMaxEngineParams;
-        }
-        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-            for (uint16_t i = 0; i < count; ++i) {
-                paramSentSeq[t][i] = paramSeq[t][i];
-            }
+        for (uint16_t w = 0; w < kMapWords; ++w) {
+            __atomic_store_n(&paramMap[w], 0, __ATOMIC_RELAXED);
         }
         paramsDirty = false;
     }

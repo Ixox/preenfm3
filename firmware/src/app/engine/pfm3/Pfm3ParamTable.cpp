@@ -529,6 +529,9 @@ static ParamRef nrpnToParam[256];
 static uint16_t blockOrdinalBase[(int)Pfm3Block::Count];
 static uint16_t engineParamCount = 0;
 
+static uint16_t commonOrdinalBase[(int)CommonBlock::Count];
+static uint16_t commonParamTotal = 0;
+
 static bool tablesReady = false;
 
 /* Readable at runtime (gdb) to confirm Phase 1 table validation. */
@@ -895,6 +898,59 @@ CommonParamId commonFlatToParam(uint16_t flat) {
     return (CommonParamId)flatToCommonParam[flat];
 }
 
+uint16_t commonParamCount() {
+    pfm3InitTables();
+    return commonParamTotal;
+}
+
+uint16_t commonParamIndex(CommonParamId id) {
+    pfm3InitTables();
+    uint8_t block = commonBlockOf(id);
+    if (block >= (uint8_t)CommonBlock::Count) {
+        return 0xFFFF;
+    }
+    const ParamBlock& b = commonBlocks[block];
+    uint8_t element = commonElementOf(id);
+    uint8_t field = commonFieldOf(id);
+    if (element >= b.count || field >= b.fieldCount) {
+        return 0xFFFF;
+    }
+    return (uint16_t)(commonOrdinalBase[block] + element * b.fieldCount + field);
+}
+
+CommonParamId commonParamByIndex(uint16_t index) {
+    pfm3InitTables();
+    if (index >= commonParamTotal) {
+        return COMMON_PARAM_NONE;
+    }
+    for (int b = 0; b < (int)CommonBlock::Count; b++) {
+        const ParamBlock& block = commonBlocks[b];
+        uint16_t count = (uint16_t)(block.count * block.fieldCount);
+        if (index < count) {
+            uint8_t element = (uint8_t)(index / block.fieldCount);
+            uint8_t field = (uint8_t)(index % block.fieldCount);
+            return commonParam((CommonBlock)b, element, field);
+        }
+        index = (uint16_t)(index - count);
+    }
+    return COMMON_PARAM_NONE;
+}
+
+uint16_t commonParamOrdinal(CommonParamId id) {
+    uint16_t index = commonParamIndex(id);
+    if (index == 0xFFFF) {
+        return 0xFFFF;
+    }
+    return (uint16_t)(PFM3_COMMON_BASE + index);
+}
+
+CommonParamId commonParamFromOrdinal(uint16_t ordinal) {
+    if (ordinal < PFM3_COMMON_BASE) {
+        return COMMON_PARAM_NONE;
+    }
+    return commonParamByIndex((uint16_t)(ordinal - PFM3_COMMON_BASE));
+}
+
 const CcEntry* pfm3CcEntry(uint8_t cc) {
     if (cc >= 128 || ccToEntry[cc] == 0xFF) {
         return nullptr;
@@ -952,6 +1008,13 @@ void pfm3InitTables() {
         ordinal = (uint16_t)(ordinal + engineBlocks[b].count * engineBlocks[b].fieldCount);
     }
     engineParamCount = ordinal;
+
+    uint16_t commonOrdinal = 0;
+    for (int b = 0; b < (int)CommonBlock::Count; b++) {
+        commonOrdinalBase[b] = commonOrdinal;
+        commonOrdinal = (uint16_t)(commonOrdinal + commonBlocks[b].count * commonBlocks[b].fieldCount);
+    }
+    commonParamTotal = commonOrdinal;
 
     for (int i = 0; i < 260; i++) {
         flatToEngineParam[i] = PFM3_PARAM_NONE;

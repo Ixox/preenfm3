@@ -6,10 +6,43 @@ user tables, and persisting them to SD.
 Status: design proposal. The current protocol is documented in
 [preenfm3_usb_console.md](preenfm3_usb_console.md).
 
+## Console v6 in one page (for host/editor developers)
+
+Bump `help` to `preenfm3 console 6`. The changes a host must handle:
+
+1. **Common params are now addressable.** The arp, arp patterns, FX1, FX2 and
+   preset name live in a new ordinal range from `1000`. Engine ordinals stay
+   `0..244`; `245..999` are reserved.
+   - `1000..1003` Arp1, `1004..1015` Arp2, `1016..1143` ArpPattern
+     (4 patterns x 16 steps x {state, action}), `1144..1147` FX1,
+     `1148..1151` FX2, `1152..1163` preset name (12 chars).
+2. **`s` / `g` accept common ordinals** exactly like engine ordinals
+   (`s [timbre] <ord> <step>`, `g [timbre] <ord>` → `V <timbre> <ord> <step>`).
+3. **Preset dump format changed.** `dump <timbre>` (1..6) is now one flat list:
+   ```text
+   D <timbre> <count> preset
+   <ordinal:u16 LE><step:u16 LE>   x count
+   OK
+   ```
+   - Records are **4 bytes** (was 3: `<ordinal:u8><step:u16>`).
+   - The separate `A 4` arp section and its 16-byte records are **removed**.
+   - `count` is now `245 + 164 = 409` (was 245).
+   - Records cover engine ordinals then common ordinals; the ordinal is carried
+     explicitly, so key by ordinal, not by position.
+4. **`E` events now include common params** too:
+   `E <timbre> <ord> <step>`, where `<ord>` may be an engine or a common
+   ordinal.
+5. Nothing else on the wire changed: `d`/`dump` targets `10/11/12` (text) and
+   `21..34` (wave/env), `push`, `write`, `ps`/`shot`/`pc` keep their formats.
+
+If the host only reads engine params, it can ignore ordinals `>= 1000`; but it
+must still consume the 4-byte records and must not expect the old `A` section.
+
 ## Goals
 
 - Keep the engine-parameter records and the `param set`/`param get` addressing
-  (shortcuts `s`/`g`); extend the `dump 1..6` dump with the arp section.
+  (shortcuts `s`/`g`); extend `dump 1..6` to a full preset snapshot including
+  the common params (arp, arp patterns, FX, preset name).
 - Let `dump` dump more than engine parameters:
   timbre names, mixer, global settings, user oscillators and user envelopes.
 - Add a push command (`push`) for the user oscillators and envelopes
@@ -28,8 +61,8 @@ Status: design proposal. The current protocol is documented in
 | `status` | - | firmware, mode, timbre, preset, USB audio |
 | `stats` | - | audio CPU, voices, TFT errors |
 | `dump <target>` | - | dump, target required |
-| `param set [timbre] <ord> <step>` | `s` | set one engine parameter |
-| `param get [timbre] <ord>` | `g` | get one engine parameter |
+| `param set [timbre] <ord> <step>` | `s` | set one engine or common parameter |
+| `param get [timbre] <ord>` | `g` | get one engine or common parameter |
 | `push <target> <bytes>` | - | push a user table (21..34) |
 | `write <target>` | - | write one user oscillator/envelope table to SD |
 | `ps` / `shot` | - | pull raw screenshot |
@@ -40,14 +73,15 @@ Status: design proposal. The current protocol is documented in
 answers `ERR param dump removed, use dump`.
 
 The arp user patterns are no longer addressed by their own target numbers.
-They are part of the per-timbre preset dump (`dump <timbre>`) only; they cannot
-be pushed or written from the console.
+They are common ordinals (`1016..1143`) inside the per-timbre preset snapshot
+(`dump <timbre>`) and are also settable with `param set`; they cannot be pushed
+or written from the console.
 
 ## Target map
 
 | Target | Content | Timbre scope | Access |
 |---|---|---|---|
-| `1..6` | PFM3 engine parameters + 4 arp user patterns | that timbre | `dump`, `param set`, `param get` |
+| `1..6` | PFM3 preset snapshot: engine params + all common params (arp, arp patterns, FX1, FX2, preset name) | that timbre | `dump`, `param set`, `param get` |
 | `7..9` | reserved | - | `ERR reserved` |
 | `10` | 6 timbres: preset name + engine name | all 6 | `dump` |
 | `11` | mixer values | global mixer | `dump` |
@@ -58,11 +92,12 @@ be pushed or written from the console.
 `dump` requires a target. A missing target or an unknown target is rejected with
 `ERR dump target`; there is no implicit "current timbre" target.
 
-The arp user patterns live in the per-timbre shared parameters, not in a
-global table ([TimbreSharedParams](../firmware/src/app/synth/TimbreParams.h#L29),
-[Pfm3Params.h](../firmware/src/app/engine/pfm3/Pfm3Params.h#L73)). They are
-included in the `dump <timbre>` preset dump for that timbre. The user oscillators
-and envelopes are global arrays
+The arp scalars, the arp user patterns and the FX/preset-name values live in
+the per-timbre shared parameters, not in a global table
+([TimbreSharedParams](../firmware/src/app/synth/TimbreParams.h#L29),
+[Pfm3Params.h](../firmware/src/app/engine/pfm3/Pfm3Params.h#L73)). They are part
+of the `dump <timbre>` preset snapshot and are addressed by common ordinals
+(`1000..1163`). The user oscillators and envelopes are global arrays
 ([UserWaveform.cpp](../firmware/src/app/storage/UserWaveform.cpp#L24),
 [UserEnvCurve.cpp](../firmware/src/app/storage/UserEnvCurve.cpp#L23)).
 
@@ -73,9 +108,9 @@ and envelopes are global arrays
 
 ### Header convention
 
-- Engine/preset parameters (`1..6`) use the extended header:
-  `D <timbre> <paramCount> preset\n`, then `paramCount` 3-byte records, then
-  the arp section, then `OK\n`.
+- Preset snapshots (`1..6`) use the extended header:
+  `D <timbre> <paramCount> preset\n`, then `paramCount` 4-byte records, then
+  `OK\n`.
 - New targets use a kind token:
   `D <target> <count> <kind>\n`, then the body, then `OK\n`.
 
@@ -83,7 +118,7 @@ Kinds:
 
 | Kind | Targets | `count` | Body |
 |---|---|---|---|
-| `preset` | 1..6 | engine param count (245) | param records + arp section |
+| `preset` | 1..6 | engine + common param count (409) | `<ordinal:u16><step:u16>` records |
 | `text` | 10, 11, 12 | number of text lines | `count` lines |
 | `wave` | 21..26 | sample count (32..1024) | 4 name bytes + `count * f32le` |
 | `env` | 31..34 | 64 | 4 name bytes + `64 * f32le` |
@@ -91,26 +126,42 @@ Kinds:
 All multi-byte values are little-endian. `f32le` is an IEEE-754 single stored
 little-endian, matching the STM32.
 
-The `preset` kind is a small compatibility break: clients that expect the old
-`D <timbre> <count>` header must accept the extra `preset` token. The firmware
-console version is bumped to 4 so hosts can detect the new format.
+The `preset` kind is a compatibility break: clients that expect the old
+`D <timbre> <count>` header and 3-byte records must accept the extra `preset`
+token and the 4-byte `<ordinal:u16><step:u16>` records. The firmware console
+version is bumped to 6 so hosts can detect the new format.
 
-#### Arp section in the preset dump
+#### Preset snapshot records
 
-After the `paramCount * 3` engine records, the preset dump appends:
+The preset snapshot is one flat list of parameters, with no separate sections:
 
 ```text
-A <arpCount>\n
-<arp record x arpCount>
+D <timbre> <count> preset\n
+<ordinal:u16 little-endian><step:u16 little-endian>   x count
+OK\n
 ```
 
-- `arpCount = 4`.
-- Each arp record is the 16-byte record described in
-  [Arp record layout](#arp-record-layout-preset-dump).
-- The shared seed/swing/groove/humanize values are repeated in all four
-  records.
-- The arp section belongs to the `dump <timbre>` timbre and requires that timbre
-  to be PFM3.
+- Engine records use ordinals `0..244`; common records use `1000..1163`.
+- `count = pfm3EngineParamCount() + commonParamCount()` (currently 409).
+- The arp scalars and the 4 user patterns are ordinary common ordinals; there is
+  no bespoke `A` section.
+- The snapshot requires that timbre to be PFM3.
+
+#### Common ordinals
+
+| Block | Ordinals |
+|---|---|
+| Arp1 | 1000..1003 |
+| Arp2 | 1004..1015 |
+| ArpPattern (4 x 16 x {state, action}) | 1016..1143 |
+| Effect1 (FX1) | 1144..1147 |
+| Effect2 (FX2) | 1148..1151 |
+| PresetName | 1152..1163 |
+
+Common ordinals are contiguous from `PFM3_COMMON_BASE = 1000`; `ord - 1000` is
+the compact common index. Ordinals `245..999` are reserved for future engine
+parameters. `param set`/`param get` and `E` events cover both engine and common
+ordinals. `StepSeq` (`213..244`) is the LFO step sequencer, not the arpeggiator.
 
 ### `dump 10`: timbre names
 
@@ -221,33 +272,21 @@ OK\n
 - Values are in `[0, 1]`.
 - `name` is the 4 bytes of `userEnvCurveNames_[i]`.
 
-### Arp record layout (preset dump)
+### Arp patterns in the snapshot
 
-The preset dump appends one record per user arp pattern, `i = 0..3`.
+Arp patterns are ordinary common ordinals (`1016..1143`), one record per step
+field: `ordinal = 1016 + pattern * 32 + step * 2 + kind`, where `kind` is `0`
+for the step state (0..2: off/normal/accent) and `1` for the step action/mode
+(0..7). There is no bespoke arp record any more; each field is a normal
+`<ordinal:u16><step:u16>` record.
 
-Record layout:
-
-| Offset | Size | Field |
-|---|---|---|
-| 0 | 2 | `mask` u16 LE |
-| 2 | 2 | `accent` u16 LE |
-| 4 | 6 | `stepModes` (16 steps x 3 bits, LSB-first) |
-| 10 | 1 | `length` (1..16) |
-| 11 | 1 | `seed` (0..15) |
-| 12 | 1 | `swing` (0..50) |
-| 13 | 1 | `groove` (0..9) |
-| 14 | 1 | `humanize` (0..100) |
-| 15 | 1 | reserved (0) |
-
-- `mask`/`accent` come from
-  `sharedParams().engineArpUserPatterns.patterns[i]`
-  ([Pfm3Params.h](../firmware/src/app/engine/pfm3/Pfm3Params.h#L53)).
-- `stepModes` uses the same 3-bit packing as
-  [arpAdvancedGetStepMode()](../firmware/src/app/engine/pfm3/Pfm3Params.h#L104),
-  for the selected pattern only (6 bytes).
-- `length`, `seed`, `swing`, `groove`, `humanize` come from
-  `sharedParams().arpAdvanced` ([Pfm3Params.h](../firmware/src/app/engine/pfm3/Pfm3Params.h#L80)).
-  They are shared by all 4 patterns; every record carries the same values.
+- State reads/writes `sharedParams().engineArpUserPatterns.patterns[i]`
+  ([Pfm3Params.h](../firmware/src/app/engine/pfm3/Pfm3Params.h#L53)) via
+  [commonGetParam()](../firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp)/`commonSetParam()`.
+- Action reads/writes the 3-bit step mode via
+  [arpAdvancedGetStepMode()](../firmware/src/app/engine/pfm3/Pfm3Params.h#L104).
+- The shared seed/swing/groove/humanize and per-pattern lengths are the Arp2
+  ordinals `1008..1015`.
 - The arp advanced fields are already persisted in the preset
   ([Pfm3Preset.h](../firmware/src/app/engine/pfm3/Pfm3Preset.h#L41),
   [Pfm3PresetIO.cpp](../firmware/src/app/engine/pfm3/Pfm3PresetIO.cpp#L75)).
@@ -450,14 +489,14 @@ Current entry points:
 - Extend the dump state with `dumpTarget`, `dumpKind`, `dumpIndex`,
   `dumpCount`, `dumpCursor`.
 - `cmdDump(const char* arg)` parses the target:
-  - `1..6`: start the preset dump (engine params + arp section).
+  - `1..6`: start the preset snapshot (engine + common records).
   - `10`, `11`, `12`: start a text dump.
   - `21..26`, `31..34`: start a binary user-table dump.
   - `7..9`: `ERR reserved`.
   - empty or any other value: `ERR dump target`.
 - `buildDumpBatch()` dispatches on `dumpKind`:
-  - `DUMP_PARAM`: existing engine records, then the arp section
-    (`A <count>` + 4 records), then `OK`.
+  - `DUMP_PARAM`: `count` 4-byte `<ordinal:u16><step:u16>` records over the
+    engine then common ordinals, then `OK`.
   - `DUMP_TEXT`: format up to 512 bytes of `T`/`M`/`G` lines per call, send
     with `sendWriter()`, then `OK`.
   - `DUMP_WAVE` / `DUMP_ENV`: send the header, then the 4 name bytes, then
@@ -481,7 +520,7 @@ Current entry points:
   - `write` -> `cmdWrite(arg)`.
   - `dump` -> `cmdDump(arg)`.
   - `param dump` -> `ERR param dump removed, use dump`.
-- Help: bump to `preenfm3 console 4` and list the new commands.
+- Help: bump to `preenfm3 console 6` and list the new commands.
 - The 64-character line limit is enough for `push 21 4100`.
 
 ### `UserWaveform`
@@ -545,8 +584,8 @@ Update [scripts/preenfm3-console.html](../scripts/preenfm3-console.html):
   and `write` pass through unchanged unless a UI is added
   ([sendRaw()](../scripts/preenfm3-console.html#L979)).
 - `dispatchLine()` must handle `D <target> <count> <kind>`:
-  - target `1..6` / `preset`: read `count * 3` param bytes, then the `A 4` arp
-    section (4 x 16 bytes);
+  - target `1..6` / `preset`: read `count * 4` bytes of
+    `<ordinal:u16><step:u16>` records;
   - `text`: read `count` lines;
   - `wave` / `env`: read the binary body.
   The page currently only dumps target 1..6, so this can be incremental.
@@ -572,7 +611,7 @@ phase ends with a build and a focused console check.
 | Phase | Scope | Checkpoint |
 |---|---|---|
 | 0 | constants, `f32le`, target parser, error strings | build |
-| 1 | dump state machine + preset dump + arp section | `dump 1` |
+| 1 | dump state machine + preset snapshot (engine + common) | `dump 1` |
 | 2 | text dumps 10/11/12 | `dump 10`..`dump 12` |
 | 3 | user dumps 21..34 | `dump 21`, `dump 31` |
 | 4 | push 21..34 | `push 21`, `push 31` |
@@ -600,27 +639,24 @@ In `usb_console.cpp` (anonymous namespace):
 
 Checkpoint: build passes.
 
-### Phase 1 - Preset dump (`dump 1..6`)
+### Phase 1 - Preset snapshot (`dump 1..6`)
 
 Replace `cmdDumpStart()` with `cmdDump(const char* arg)`:
 
 - Parse the target first. Empty or invalid -> `ERR dump target`.
 - `1..6`: `dumpKind = DUMP_PARAM`, `dumpIndex = timbre - 1`,
-  `dumpCount = pfm3EngineParamCount()`, `dumpCursor = 0`,
-  `dumpStage = PARAMS`, `dumpArpIndex = 0`, `dumpActive = true`.
+  `dumpCount = pfm3EngineParamCount() + commonParamCount()`, `dumpCursor = 0`,
+  `dumpStage = PARAMS`, `dumpActive = true`.
 - Send `D <timbre> <count> preset\n`.
 
-Extend `buildDumpBatch()` with stages:
+Extend `buildDumpBatch()`:
 
-- `PARAMS`: existing 3-byte record loop, using `dumpCursor`.
-- `ARP_HEADER`: emit `A 4\n`.
-- `ARP_BODY`: emit one 16-byte arp record per call, `dumpArpIndex = 0..3`.
+- `PARAMS`: write one `<ordinal:u16><step:u16>` record per call, walking engine
+  ordinals (`0..count-1`) then common ordinals (via `commonParamByIndex()` /
+  `commonParamOrdinal()`).
 - `DONE`: emit `OK\n`, clear `dumpActive`.
 
-Add `writeArpRecord(Writer&, int timbre, int index)`. It packs mask/accent,
-the 48-bit step-mode field, length and the shared seed/swing/groove/humanize.
-
-Checkpoint: `dump 1` returns the header, 245 records, `A 4`, 4 records, `OK`.
+Checkpoint: `dump 1` returns the header, 409 records, `OK`.
 `dump` alone and `dump 99` return `ERR dump target`.
 
 ### Phase 2 - Text dumps (`dump 10`, `dump 11`, `dump 12`)
@@ -720,14 +756,14 @@ Checkpoint: `write 21` and `write 31` return `OK`; reboot and verify persistence
   - `write` -> `cmdWrite`.
   - `dump` -> `cmdDump`.
   - `param dump` -> `ERR param dump removed, use dump`.
-- Help: `preenfm3 console 4`.
+- Help: `preenfm3 console 6`.
 - Web page:
   - `ps` / `pc`; keep `shot` as the raw alias.
   - The timbre selector must always send a concrete `dump <timbre>` because `dump`
     no longer defaults to the current timbre. Remove the `current` option or
     resolve it from the `t` status before sending.
-  - Parse `D <target> <count> preset`: read `count * 3` bytes, then the
-    `A 4` line, then 4 * 16 bytes, then `OK`.
+  - Parse `D <target> <count> preset`: read `count * 4` bytes of
+    `<ordinal:u16><step:u16>` records, then `OK`.
   - Parse `text`, `wave`, `env` kinds.
 - Update `doc/preenfm3_usb_console.md`.
 
@@ -758,10 +794,9 @@ Checkpoint: page connect, dump target 1, screenshot.
 
 ### Risks and rollback
 
-- The `dump 1..6` header change (`D <timbre> <count> preset`) is the main
-  compatibility break. The web page must be updated in the same change. If a
-  legacy host must keep working, add a `dump <timbre> legacy` variant that omits
-  the arp section.
+- The `dump 1..6` change to `D <timbre> <count> preset` with 4-byte
+  `<ordinal:u16><step:u16>` records is the main compatibility break. The web
+  page must be updated in the same change.
 - Push is the riskiest parser: implement target/size validation, the timeout,
   the per-float assembly, and the NaN/Inf sanitization before adding any UI.
   A partial table on timeout is accepted; a partial float or an out-of-bounds
@@ -775,7 +810,7 @@ Checkpoint: page connect, dump target 1, screenshot.
 2. Dumps:
    - `dump 10`, `dump 11`, `dump 12` parse and show the expected values.
    - `dump 21..26`, `dump 31..34` headers and byte counts.
-   - `dump <timbre>` includes the `A 4` arp section with 4 records.
+   - `dump <timbre>` returns 409 records covering engine and common ordinals.
    - Compare `dump 21` with `0:/pfm3/waveform/usr1.bin`.
 3. Push:
    - `push 21 <bytes>` a known ramp, then `dump 21` and listen to the oscillator.
@@ -796,19 +831,26 @@ Checkpoint: page connect, dump target 1, screenshot.
 
 ## Resolved decisions
 
-- Arp patterns are part of the `dump <timbre>` preset dump; no 41..44 targets.
+- The preset snapshot is one flat list of `<ordinal:u16><step:u16>` records; no
+  separate `A`/`C` sections.
+- Common params (arp, arp patterns, FX1, FX2, preset name) are addressable by
+  contiguous ordinals from `PFM3_COMMON_BASE = 1000`; `245..999` stay reserved
+  for future engine params.
+- Arp patterns are ordinary common ordinals in the snapshot; no 41..44 targets.
 - Arp patterns cannot be pushed or written by the console; they persist only
   through the normal preset save/load. No arp snapshot file.
 - `write` requires a target and writes exactly one file; there is no save-all form.
 - Push clamps only (no implicit normalize).
 - Push writes directly into the live arrays; audio artifacts are accepted, no
   extra 4 KB buffer.
+- `E` events use a single atomic dirty bitmap instead of per-value cache/seqlock
+  arrays; the live value is read at send time.
 - No `r`/load command.
 - `shot` stays as the raw screenshot alias.
 
 ## Remaining question
 
-The arp patterns are read through the preset dump but cannot be written through
-`push` in this version. If arp editing from the console is needed, add a full
-preset push (`push <timbre>`) that carries the engine records and the `A 4` arp
-section. That is out of scope for this plan.
+The arp patterns are read through the preset snapshot but cannot be written
+through `push` in this version. If arp editing from the console is needed, add a
+full preset push (`push <timbre>`) that carries the snapshot records. That is
+out of scope for this plan.
