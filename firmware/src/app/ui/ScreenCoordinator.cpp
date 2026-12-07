@@ -227,6 +227,11 @@ void ScreenCoordinator::newSynthMode(FullState* fullState) {
     forceAllMetterRedraw();
     endRefreshStatus_ = 0;
 
+    // Reset the sequencer screen on any mode change: leaving it must drop the
+    // half-entered step chord and put the page back on TRACK, otherwise the
+    // next visit reuses a stale page.
+    sequencer_->cleanCurrentState();
+
     switch (fullState->synthMode) {
     case SYNTH_MODE_MIXER:
         refreshStatus_ = 21;
@@ -241,7 +246,6 @@ void ScreenCoordinator::newSynthMode(FullState* fullState) {
         break;
     case SYNTH_MODE_SEQUENCER:
         refreshStatus_ = 21;
-        sequencer_->cleanCurrentState();
         break;
     default:
         break;

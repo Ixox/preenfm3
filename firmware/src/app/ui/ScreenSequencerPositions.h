@@ -107,18 +107,15 @@
 #define SEQ_READOUT_F3_VX    172                              // readout field3 value x
 
 // --- Edit pages (Groove / Seq / Patt) ---
-#define SEQ_EDIT_TITLE_Y      74  // centered page title y
-#define SEQ_EDIT_COL1_X       20  // field column 1 x
-#define SEQ_EDIT_COL2_X       100 // field column 2 x
-#define SEQ_EDIT_COL3_X       185 // field column 3 x
-#define SEQ_EDIT_ROW1_LABEL_Y 104 // row1 labels y
-#define SEQ_EDIT_ROW1_VALUE_Y 122 // row1 values y
-#define SEQ_EDIT_ROW2_LABEL_Y 146 // row2 labels y (Patt: 150)
-#define SEQ_EDIT_ROW2_VALUE_Y 164 // row2 values y (Patt: 168)
-#define SEQ_PATTERN_MAP_X     20  // instrument->seq map origin x
-#define SEQ_PATTERN_MAP_Y     200 // instrument->seq map header y
-#define SEQ_PATTERN_MAP_COL_W 70  // map column pitch (3 per line)
-#define SEQ_PATTERN_MAP_ROW_H 18  // map line pitch
+// No page title: the top block header is the first line. A block is a header
+// plus two rows of cells; a cell is a label and its value.
+#define SEQ_EDIT_TOP_HEADER_Y        74  // top block header y
+#define SEQ_EDIT_BOT_HEADER_Y        168 // bottom block header y
+#define SEQ_EDIT_ROW_HEADER_ROW1_DY 25  // header -> row1, row1 -> row2
+#define SEQ_EDIT_ROW_ROW1_ROW2_DY    32  // header -> row1, row1 -> row2
+#define SEQ_EDIT_ROW_PARAM_VALUE_DY  14  // param label -> its value
+#define SEQ_EDIT_ROW_X               20  // left x of the cells
+#define SEQ_EDIT_COLUMN_DX           78  // x pitch between two cells
 
 // --- Help page ---
 #define SEQ_HELP_TITLE_X   90  // title x

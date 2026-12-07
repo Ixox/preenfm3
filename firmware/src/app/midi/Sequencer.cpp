@@ -23,6 +23,7 @@ __attribute__((section(".ram_d3"))) SeqMidiAction actions[SEQ_ACTION_SIZE];
 __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
 
 Sequencer::Sequencer() {
+    synth_ = nullptr;
     uint32_t stateSize;
     uint8_t* actionBuffer = (uint8_t*)actions;
     // Use actions as a temporary buffer
@@ -40,17 +41,21 @@ Sequencer::Sequencer() {
     }
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         transpose_[i] = 0;
-        // 0 is the "empty step" id; notes must start at 1 so a freshly created
-        // note never shares its unique with unwritten empty steps.
-        stepUniqueValue_[i] = 1;
     }
     swing_ = 0;
     precountBars_ = 1;
+    metronome_.on = false;
+    metronome_.setVolume(100);
+    metronome_.setInstrument(5);
+    metronome_.setNoteBar(36);
+    metronome_.setNoteBeat(42);
+    metronome_.gateOffAt = 0;
+    metronome_.gateInstrument = 5;
+    metronome_.gateNote = 0;
     copyValid_ = false;
     copyCount_ = 0;
     patternClipboardValid_ = false;
     resetPatternsToDefault();
-    stepMode_ = false;
     reset(false);
 }
 
@@ -79,7 +84,7 @@ void Sequencer::reset(bool synthNoteOff) {
 
         nextActionIndex_[i] = i * 2 + 1;
         previousActionIndex_[i] = i * 2;
-        seqActivated_[i] = false;
+        liveActivated_[i] = false;
         solo_[i] = false;
         lastInstrument16bitTimer_[i] = -1;
         lastActions16bitTimer_[i] = -1;
@@ -101,6 +106,11 @@ void Sequencer::reset(bool synthNoteOff) {
 
     lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
     midiTickCounterLastSent_ = 0;
+
+    for (int n = 0; n < MIDI_NOTE_COUNT; n++) {
+        noteOwner_[n] = SEQ_NOTE_NO_OWNER;
+    }
+    metronome_.gateOffAt = 0;
 }
 
 static uint8_t shiftForResolution(uint8_t resolution) {
@@ -152,10 +162,10 @@ void Sequencer::recomputeInstrumentTimers() {
     }
 }
 
-bool Sequencer::setSeqActivated(uint8_t instrument) {
+bool Sequencer::updateLiveActivated(uint8_t instrument) {
     bool newActivated = (actions[instrument * 2].nextIndex != instrument * 2 + 1);
-    if (unlikely(newActivated != seqActivated_[instrument])) {
-        seqActivated_[instrument] = newActivated;
+    if (unlikely(newActivated != liveActivated_[instrument])) {
+        liveActivated_[instrument] = newActivated;
         return true;
     }
     return false;
@@ -167,6 +177,7 @@ void Sequencer::setExternalClock(bool enable) {
 
 void Sequencer::stop() {
     running_ = false;
+    metronomeNoteOff();
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         synth_->stopArpegiator(i);
         synth_->allNoteOff(i);
@@ -238,9 +249,7 @@ void Sequencer::setPosition(uint16_t tick) {
 
         uint16_t stepTimer = tick & instrumentTimerMask_[i];
         uint8_t step = stepTimer >> instrumentShift_[i];
-        int seqNumber = instrumentStepSeq_[i];
         instrumentStepIndex_[i] = step;
-        instrumentStepLastUnique_[i] = stepNotes[seqNumber][step].unique;
 
         lastInstrument16bitTimer_[i] = stepTimer;
         lastActions16bitTimer_[i] = tick & actionsTimerMask_[i];
@@ -258,6 +267,8 @@ void Sequencer::goToBar(uint8_t bar) {
         return;
     }
     setPosition((uint16_t)((bar - 1) * 1024));
+    // Land on a bar start: make sure the beat (and the metronome) fires.
+    lastBeat_ = 0xffff;
 }
 
 void Sequencer::movePosition(int instrument, int deltaTicks) {
@@ -292,7 +303,7 @@ void Sequencer::onMidiContinue(int songPosition) {
     if (externalClock_) {
         if (!extMidiRunning_) {
             extMidiRunning_ = true;
-            displaySequencer_->refresh(17, 17);
+            displaySequencer_->refreshClock();
         }
     }
 }
@@ -302,7 +313,7 @@ void Sequencer::onMidiStart() {
         if (!extMidiRunning_) {
             rewind();
             extMidiRunning_ = true;
-            displaySequencer_->refresh(17, 17);
+            displaySequencer_->refreshClock();
         }
     }
 }
@@ -315,7 +326,7 @@ void Sequencer::onMidiStop() {
                 synth_->stopArpegiator(i);
                 synth_->allNoteOff(i);
             }
-            displaySequencer_->refresh(17, 17);
+            displaySequencer_->refreshClock();
         }
     }
 }
@@ -333,7 +344,7 @@ void Sequencer::onMidiClock() {
 
 void Sequencer::ticMillis() {
     // if external clock we don't do anything here
-    if (externalClock_) {
+    if (externalClock_ || !running_) {
         return;
     }
 
@@ -343,29 +354,27 @@ void Sequencer::ticMillis() {
     mainSequencerTic(counter);
 
     // Change counters and send tic information to synch
-    if (likely(running_)) {
-        millisTimer_++;
+    millisTimer_++;
 
-        // Midi tick and song position
-        midiTickCounter_ += midiTickCounterInc_;
+    // Midi tick and song position
+    midiTickCounter_ += midiTickCounterInc_;
 
-        // We reach the end of the 4 bars sequence
-        if (unlikely(millisTimer_ >= sequenceDuration_)) {
-            millisTimer_ = 0;
-            songPosition_ = 0;
-            midiTickCounter_ = 0.0f;
-        }
+    // We reach the end of the 4 bars sequence
+    if (unlikely(millisTimer_ >= sequenceDuration_)) {
+        millisTimer_ = 0;
+        songPosition_ = 0;
+        midiTickCounter_ = 0.0f;
+    }
 
-        // New midi information to send ?
-        int midiTickCounterInt = midiTickCounter_;
-        if (unlikely(midiTickCounterInt != midiTickCounterLastSent_)) {
-            midiTickCounterLastSent_ = midiTickCounterInt;
-            synth_->midiTick(false);
+    // New midi information to send ?
+    int midiTickCounterInt = midiTickCounter_;
+    if (unlikely(midiTickCounterInt != midiTickCounterLastSent_)) {
+        midiTickCounterLastSent_ = midiTickCounterInt;
+        synth_->midiTick(false);
 
-            if (unlikely((midiTickCounterInt % 6) == 0)) {
-                songPosition_++;
-                synth_->midiClockSongPositionStep(songPosition_);
-            }
+        if (unlikely((midiTickCounterInt % 6) == 0)) {
+            songPosition_++;
+            synth_->midiClockSongPositionStep(songPosition_);
         }
     }
 }
@@ -377,11 +386,43 @@ void Sequencer::midiClockSetSongPosition(int songPosition) {
     midiClockTimer_ = midiClockTimerInt;
 }
 
-void Sequencer::mainSequencerTic(uint16_t counter) {
+void Sequencer::metronomeGateCheck() {
+    if (metronome_.gateOffAt != 0 && (int32_t)(HAL_GetTick() - metronome_.gateOffAt) >= 0) {
+        synth_->metronomeNoteOff(metronome_.gateInstrument, metronome_.gateNote);
+        metronome_.gateOffAt = 0;
+    }
+}
 
-    if (!running_) {
+void Sequencer::metronomeNoteOff() {
+    if (metronome_.gateOffAt != 0) {
+        synth_->metronomeNoteOff(metronome_.gateInstrument, metronome_.gateNote);
+        metronome_.gateOffAt = 0;
+    }
+}
+
+void Sequencer::metronomeBeat() {
+    if (!metronome_.on) {
         return;
     }
+    // During the count-in the timer counts down, so the bar position comes from
+    // the elapsed time (same formula as displayBeat).
+    bool barStart;
+    if (precount_ > 0) {
+        int totalTics = precountBars_ * 1024;
+        int beatsElapsed = (int)(((float)totalTics - precount_) / 256.0f);
+        barStart = (beatsElapsed % 4) == 0;
+    } else {
+        barStart = (current16bitTimer_ & 0x300) == 0;
+    }
+
+    metronomeNoteOff();
+    metronome_.gateInstrument = metronome_.instrument;
+    metronome_.gateNote = barStart ? metronome_.noteBar : metronome_.noteBeat;
+    metronome_.gateOffAt = HAL_GetTick() + METRONOME_GATE_MS;
+    synth_->metronomeNoteOn(metronome_.gateInstrument, metronome_.gateNote, metronome_.volume);
+}
+
+void Sequencer::mainSequencerTic(uint16_t counter) {
 
     if (unlikely(precount_ > 0)) {
         precount_ -= millisInBits_;
@@ -389,6 +430,12 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         if ((current16bitTimer_ & 0x300) != lastBeat_) {
             lastBeat_ = current16bitTimer_ & 0x300;
             displaySequencer_->displayBeat();
+            metronomeBeat();
+        }
+        // One gate step per new timer value, like the main path below.
+        if (current16bitTimer_ != previousCurrent16bitTimer_) {
+            previousCurrent16bitTimer_ = current16bitTimer_;
+            metronomeGateCheck();
         }
         if (likely(precount_ > 0)) {
             return;
@@ -417,12 +464,16 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         previousCurrent16bitTimer_ = current16bitTimer_;
     }
 
+    // End the click that is currently sounding.
+    metronomeGateCheck();
+
     displaySequencer_->sequencerStepTic();
 
     //
     if ((current16bitTimer_ & 0x300) != lastBeat_) {
         lastBeat_ = current16bitTimer_ & 0x300;
         displaySequencer_->displayBeat();
+        metronomeBeat();
         HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);
         ledTimer_ = HAL_GetTick();
     } else if (unlikely(HAL_GetTick() - ledTimer_ > 100)) {
@@ -434,7 +485,7 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
 
         // Do we have at least one note for this instrument ?
-        if (!seqActivated_[i] && !stepActivated_[instrumentStepSeq_[i]]) {
+        if (!liveActivated_[i] && !stepSeqActivated_[instrumentStepSeq_[i]]) {
             // if not go to next instrument
             continue;
         }
@@ -504,7 +555,7 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
         }
     }
 
-    if (stepActivated_[instrumentStepSeq_[instrument]] && isInstrumentAudible(instrument)) {
+    if (stepSeqActivated_[instrumentStepSeq_[instrument]] && isInstrumentAudible(instrument)) {
         uint8_t shift = instrumentShift_[instrument];
         uint16_t ticksPerStep = (uint16_t)(1 << shift);
         uint16_t mask = instrumentTimerMask_[instrument];
@@ -523,13 +574,16 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
             if (currentIndex < previousIndex) {
                 instrumentStepPass_[instrument]++;
             }
-            uint16_t newUnique = stepNotes[seqNumber][currentIndex].unique;
             bool currentHasNote = (stepNotes[seqNumber][currentIndex].full & 0xffffff00) != 0l;
 
-            // Tie: consecutive steps sharing a unique id hold one note (no
-            // retrigger). An empty step is never a tie: it ends the held note.
-            bool tie = (currentIndex != 0) && currentHasNote && (instrumentStepLastUnique_[instrument] == newUnique);
-            instrumentStepLastUnique_[instrument] = newUnique;
+            // Tie: a step flagged as a continuation holds the previous step's
+            // note instead of retriggering it. The notes must match, so a flag
+            // left over after editing a step cannot hold the wrong note.
+            bool tie = (currentIndex != 0) && currentHasNote &&
+                       (stepNotes[seqNumber][currentIndex].values[0] & STEP_TIE_BIT) &&
+                       stepNotes[seqNumber][currentIndex].values[3] == stepNotes[seqNumber][previousIndex].values[3] &&
+                       stepNotes[seqNumber][currentIndex].values[4] == stepNotes[seqNumber][previousIndex].values[4] &&
+                       stepNotes[seqNumber][currentIndex].values[5] == stepNotes[seqNumber][previousIndex].values[5];
 
             if (tie) {
                 instrumentRatchet_[instrument] = 0; // nothing to fire, keep the held note
@@ -602,7 +656,7 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                 instrumentStepSounded_[instrument] = true;
 
                 // Arm the gate within the hit slot (gate 0 = full slot, 100 = shortest)
-                uint8_t gate = stepNotes[seqNumber][idx].values[0];
+                uint8_t gate = stepNotes[seqNumber][idx].values[0] & ~STEP_TIE_BIT;
                 if (gate > 100) {
                     gate = 100;
                 }
@@ -626,9 +680,9 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
 void Sequencer::processActionsBetween(int instrument, uint16_t startTimer, uint16_t endTimer) {
     // Play to the end before looping
     // We test activated as we can clear or apply step seq in the middle of this loop
-    if (seqActivated_[instrument]) {
+    if (liveActivated_[instrument]) {
         while (actions[nextActionIndex_[instrument]].when >= startTimer && actions[nextActionIndex_[instrument]].when <= endTimer &&
-               seqActivated_[instrument]) {
+               liveActivated_[instrument]) {
             // actions[nextActionIndex];
             if (isInstrumentAudible(instrument)) {
                 switch (actions[nextActionIndex_[instrument]].actionType) {
@@ -657,12 +711,12 @@ void Sequencer::processActionsBetween(int instrument, uint16_t startTimer, uint1
 
 void Sequencer::clear(uint8_t instrument) {
 
-    if (!isSeqActivated(instrument)) {
+    if (!isLiveActivated(instrument)) {
         return;
     }
 
     // Clear instrument
-    seqActivated_[instrument] = false;
+    liveActivated_[instrument] = false;
 
     nextActionIndex_[instrument] = instrument * 2 + 1;
     previousActionIndex_[instrument] = instrument * 2;
@@ -671,7 +725,7 @@ void Sequencer::clear(uint8_t instrument) {
 
     bool allInactive = true;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-        if (isSeqActivated(i)) {
+        if (isLiveActivated(i)) {
             allInactive = false;
         }
     }
@@ -777,57 +831,80 @@ void Sequencer::followRecording(uint8_t instrument) {
     recording_[instrument] = true;
 }
 
-void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
-    if (stepMode_) {
-        if (velocity > 0) {
-            if (stepNumberOfNotesOn_ < 3) {
-                if (stepNumberOfNotesOn_ == 0) {
-                    tmpStepValue_.values[2] = velocity;
-                }
-                tmpStepValue_.values[3 + stepNumberOfNotesOn_] = note;
-            }
-            stepNumberOfNotesOn_++;
+// Returns true if the note was taken over by the sequencer screen, false if the
+// Synth should handle it as usual.
+bool Sequencer::newMidiNote(uint8_t note, uint8_t velocity) {
+    // Note off: send it to the timbre that received the note on, whatever the
+    // mode or the selected timbre is by now.
+    if (velocity == 0) {
+        uint8_t owner = noteOwner_[note];
+        if (owner == SEQ_NOTE_NO_OWNER) {
+            return false;
+        }
+        noteOwner_[note] = SEQ_NOTE_NO_OWNER;
 
-        } else {
-            // Can be < 0 when we swap between normal and step mode while playuing
+        // A step chord is written when its last note is released.
+        if (displaySequencer_->isStepRecording()) {
+            // Can be < 0 when we swap between normal and step mode while playing
             stepNumberOfNotesOn_--;
             if (stepNumberOfNotesOn_ == 0) {
-                displaySequencer_->newNoteEntered(instrument);
+                displaySequencer_->newNoteEntered();
             }
             if (stepNumberOfNotesOn_ < 0) {
                 stepNumberOfNotesOn_ = 0;
             }
         }
-        return;
+        synth_->noteOffFromSequencer(owner, note);
+        return true;
     }
 
-    // Live recording ignores the MIDI channel: notes go to the current
-    // instrument (which is the only one that can be armed).
-    instrument = synth_->getCurrentTimbre();
-
-    if (!isRunning() || precount_ > 0 || !isRecording(instrument)) {
-        return;
+    // Sequencer is not visible, we don't record anything and tell Synth to play the note as usual.
+    if (!displaySequencer_->visible()) {
+        return false;
     }
 
-    if (likely(lastFreeAction_ < SEQ_ACTION_SIZE)) {
-        SeqMidiAction* newAction = &actions[lastFreeAction_];
-        newAction->when = current16bitTimer_ & actionsTimerMask_[instrument];
-        newAction->actionType = SEQ_ACTION_NOTE;
-        newAction->param1 = note;
-        newAction->param2 = velocity;
-        newAction->nextIndex = actions[previousActionIndex_[instrument]].nextIndex;
-        actions[previousActionIndex_[instrument]].nextIndex = lastFreeAction_;
+    // We record the current timbre, not the instrument that received the note.
+    // And we'll play the note on the current timbre, not the one that received the note.
+    uint8_t instrument = synth_->getCurrentTimbre();
+    noteOwner_[note] = instrument;
 
-        previousActionIndex_[instrument] = lastFreeAction_;
+    // The screen owns the routing: step recording only while the STEPS page is
+    // the visible one, live recording otherwise.
+    if (displaySequencer_->isStepRecording()) {
+        if (stepNumberOfNotesOn_ < 3) {
+            if (stepNumberOfNotesOn_ == 0) {
+                tmpStepValue_.values[2] = velocity;
+            }
+            tmpStepValue_.values[3 + stepNumberOfNotesOn_] = note;
+        }
+        stepNumberOfNotesOn_++;
+    } else if (isRunning() && isRecording(instrument) && precount_ <= 0) {
+        // Record if running_ and on the Track Page and current instrument is armed for recording.
+        // Save note in live actions
+        if (likely(lastFreeAction_ < SEQ_ACTION_SIZE)) {
+            SeqMidiAction* newAction = &actions[lastFreeAction_];
+            newAction->when = current16bitTimer_ & actionsTimerMask_[instrument];
+            newAction->actionType = SEQ_ACTION_NOTE;
+            newAction->param1 = note;
+            newAction->param2 = velocity;
+            newAction->nextIndex = actions[previousActionIndex_[instrument]].nextIndex;
+            actions[previousActionIndex_[instrument]].nextIndex = lastFreeAction_;
 
-        lastFreeAction_++;
+            previousActionIndex_[instrument] = lastFreeAction_;
 
-        if (unlikely(setSeqActivated(instrument))) {
-            displaySequencer_->refreshActivated();
-        } else if (unlikely((lastFreeAction_ & 0xF) == 0)) {
-            displaySequencer_->refreshMemory();
+            lastFreeAction_++;
+            
+            if (unlikely(updateLiveActivated(instrument))) {
+                displaySequencer_->refreshActivated();
+            } else if (unlikely((lastFreeAction_ & 0xF) == 0)) {
+                displaySequencer_->refreshMemory();
+            }
         }
     }
+
+    // We're in Sequencer (see first step above) So we play the note on current instrument and return true
+    synth_->noteOnFromSequencer(instrument, note, velocity);
+    return true;
 }
 
 /*
@@ -839,15 +916,19 @@ bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
 
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
         stepNotes[seqNumber][s].full = tmpStepValue_.full;
-        stepNotes[seqNumber][s].unique = stepUniqueValue_[instrument];
+        // The first step attacks, the following ones continue the same note.
+        if (s == stepCursor) {
+            stepNotes[seqNumber][s].values[0] &= ~STEP_TIE_BIT;
+        } else {
+            stepNotes[seqNumber][s].values[0] |= STEP_TIE_BIT;
+        }
     }
-    stepUniqueValue_[instrument]++;
     moreThanOneNote = (tmpStepValue_.values[4] > 0);
     tmpStepValue_.full = 0l;
     stepNumberOfNotesOn_ = 0;
 
-    if (unlikely(!stepActivated_[seqNumber])) {
-        stepActivated_[seqNumber] = true;
+    if (unlikely(!stepSeqActivated_[seqNumber])) {
+        stepSeqActivated_[seqNumber] = true;
     }
     return moreThanOneNote;
 }
@@ -879,9 +960,8 @@ void Sequencer::stepClearAll(int instrument) {
     for (int s = 0; s < MAX_STEPS; s++) {
         stepNotes[seqNumber][s].full = 0;
     }
-    stepUniqueValue_[instrument] = 1;
     stepNumberOfNotesOn_ = 0;
-    stepActivated_[seqNumber] = false;
+    stepSeqActivated_[seqNumber] = false;
     instrumentGatePending_[instrument] = false;
     instrumentStepSounded_[instrument] = false;
     instrumentRatchet_[instrument] = 0;
@@ -906,7 +986,6 @@ void Sequencer::loadCurrentPatternIntoLive() {
             synth_->allNoteOff(t);
             instrumentStepSeq_[t] = seq;
             instrumentStepIndex_[t] = 0;
-            instrumentStepLastUnique_[t] = 0;
             instrumentGatePending_[t] = false;
             instrumentStepSounded_[t] = false;
             instrumentRatchet_[t] = 0;
@@ -999,27 +1078,24 @@ void Sequencer::pasteSequence(int instrument, int startStep) {
         startStep = 0;
     }
 
-    // Paste the buffer at the cursor, leaving everything else untouched. Each
-    // contiguous source tie-group gets a fresh unique so pasted notes do not
-    // merge with the surrounding notes.
-    uint16_t lastSrcUnique = 0xFFFF;
-    uint16_t newUnique = 0;
+    // Paste the buffer at the cursor, leaving everything else untouched. The
+    // first pasted note always attacks so it cannot merge with the surrounding
+    // notes; the tie flags inside the block are kept.
+    bool firstNote = true;
     for (int i = 0; i < copyCount_ && (startStep + i) < length; i++) {
         StepSeqValue v = copyBuffer_[i];
         if ((v.full & 0xffffff00) == 0l) {
-            // Empty step: leave the destination as it is and end the tie group.
-            lastSrcUnique = 0xFFFF;
+            // Empty step: leave the destination as it is.
             continue;
         }
-        if (v.unique != lastSrcUnique) {
-            newUnique = stepUniqueValue_[instrument]++;
-            lastSrcUnique = v.unique;
+        if (firstNote) {
+            v.values[0] &= ~STEP_TIE_BIT;
+            firstNote = false;
         }
-        v.unique = newUnique;
         stepNotes[seqNumber][startStep + i] = v;
     }
 
-    stepActivated_[seqNumber] = true;
+    stepSeqActivated_[seqNumber] = true;
     recomputeInstrumentTimers();
 }
 
@@ -1048,13 +1124,13 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seq
     index += sizeof(uint16_t);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        // stepUniqueValue
-        *((uint16_t*)&buffer[index]) = 1;
+        // reserved (former per-instrument unique id)
+        *((uint16_t*)&buffer[index]) = 0;
         index += sizeof(uint16_t);
         // instrumentTimerMask
         *((uint16_t*)&buffer[index]) = 4095;
         index += sizeof(uint16_t);
-        // seqActivated
+        // liveActivated
         buffer[index++] = 0;
         // recording
         buffer[index++] = 0;
@@ -1092,6 +1168,13 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seq
         buffer[index++] = 0xFF; // nameIndex
     }
 
+    // v4: metronome
+    buffer[index++] = 0;   // off
+    buffer[index++] = 100; // volume
+    buffer[index++] = 0;   // instrument
+    buffer[index++] = 36;  // note bar: GM bass drum
+    buffer[index++] = 42;  // note beat: GM closed hat
+
     *size = index;
 }
 
@@ -1107,18 +1190,18 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t* size) {
     *((uint16_t*)&buffer[index]) = lastFreeAction_;
     index += sizeof(uint16_t);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        *((uint16_t*)&buffer[index]) = stepUniqueValue_[t];
+        *((uint16_t*)&buffer[index]) = 0; // reserved (former per-instrument unique id)
         index += sizeof(uint16_t);
         *((uint16_t*)&buffer[index]) = instrumentTimerMask_[t];
         index += sizeof(uint16_t);
-        buffer[index++] = (seqActivated_[t] ? 1 : 0);
+        buffer[index++] = (liveActivated_[t] ? 1 : 0);
         buffer[index++] = (recording_[t] ? 1 : 0);
         buffer[index++] = (muted_[t] ? 1 : 0);
         buffer[index++] = instrumentStepSeq_[t];
     }
 
     for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
-        buffer[index++] = (stepActivated_[s] ? 1 : 0);
+        buffer[index++] = (stepSeqActivated_[s] ? 1 : 0);
     }
 
     // v3: per-sequence length and resolution, per-instrument live-take length
@@ -1145,6 +1228,13 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t* size) {
     }
     buffer[index++] = currentPattern_;
 
+    // v4: metronome
+    buffer[index++] = metronome_.on ? 1 : 0;
+    buffer[index++] = metronome_.volume;
+    buffer[index++] = metronome_.instrument;
+    buffer[index++] = metronome_.noteBar;
+    buffer[index++] = metronome_.noteBeat;
+
     *size = index;
 }
 
@@ -1162,15 +1252,21 @@ void Sequencer::setFullState(uint8_t* buffer) {
     case SEQ_VERSION3:
         loadStateVersion3(buffer);
         break;
+    case SEQ_VERSION4:
+        loadStateVersion4(buffer);
+        break;
     }
 
     // Recording is exclusive: keep only the current instrument if it was armed.
-    uint8_t cur = (uint8_t)synth_->getCurrentTimbre();
-    bool curArmed = recording_[cur];
-    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-        recording_[i] = false;
+    // The constructor loads the default state before the Synth is attached.
+    if (synth_ != nullptr) {
+        uint8_t cur = (uint8_t)synth_->getCurrentTimbre();
+        bool curArmed = recording_[cur];
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            recording_[i] = false;
+        }
+        recording_[cur] = curArmed;
     }
-    recording_[cur] = curArmed;
 }
 
 void Sequencer::loadStateVersion1(uint8_t* buffer) {
@@ -1192,12 +1288,11 @@ void Sequencer::loadStateVersion1(uint8_t* buffer) {
     lastFreeAction_ = *((uint16_t*)&buffer[index]);
     index += sizeof(uint16_t);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        stepUniqueValue_[t] = *((uint16_t*)(&buffer[index]));
-        index += sizeof(uint16_t);
+        index += sizeof(uint16_t); // reserved (former per-instrument unique id)
         instrumentTimerMask_[t] = *((uint16_t*)(&buffer[index]));
         index += sizeof(uint16_t);
-        seqActivated_[t] = (buffer[index++] == 1);
-        stepActivated_[t] = (buffer[index++] == 1);
+        liveActivated_[t] = (buffer[index++] == 1);
+        stepSeqActivated_[t] = (buffer[index++] == 1);
         recording_[t] = (buffer[index++] == 1);
         muted_[t] = (buffer[index++] == 1);
         // init default Value
@@ -1228,21 +1323,20 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
 
     uint16_t oldMask[NUMBER_OF_TIMBRES];
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        stepUniqueValue_[t] = *((uint16_t*)(&buffer[index]));
-        index += sizeof(uint16_t);
+        index += sizeof(uint16_t); // reserved (former per-instrument unique id)
         oldMask[t] = *((uint16_t*)(&buffer[index]));
         instrumentTimerMask_[t] = oldMask[t];
         index += sizeof(uint16_t);
-        seqActivated_[t] = (buffer[index++] == 1);
+        liveActivated_[t] = (buffer[index++] == 1);
         recording_[t] = (buffer[index++] == 1);
         muted_[t] = (buffer[index++] == 1);
         instrumentStepSeq_[t] = buffer[index++];
     }
     for (int s = 0; s < OLD_NUMBER_OF_STEP_SEQUENCES; s++) {
-        stepActivated_[s] = (buffer[index++] == 1);
+        stepSeqActivated_[s] = (buffer[index++] == 1);
     }
     for (int s = OLD_NUMBER_OF_STEP_SEQUENCES; s < NUMBER_OF_STEP_SEQUENCES; s++) {
-        stepActivated_[s] = false;
+        stepSeqActivated_[s] = false;
     }
 
     // Migration to v3: both layers shared one per-instrument length before,
@@ -1265,6 +1359,12 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
 }
 
 void Sequencer::loadStateVersion3(uint8_t* buffer) {
+    loadStateVersion3Body(buffer);
+    recomputeInstrumentTimers();
+}
+
+// Reads the v3 state and returns the index of the next unread byte.
+uint32_t Sequencer::loadStateVersion3Body(uint8_t* buffer) {
     uint32_t index = 0;
     index++; // VERSION
     for (int s = 0; s < 12; s++) {
@@ -1283,17 +1383,16 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     lastFreeAction_ = *((uint16_t*)&buffer[index]);
     index += sizeof(uint16_t);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        stepUniqueValue_[t] = *((uint16_t*)(&buffer[index]));
-        index += sizeof(uint16_t);
+        index += sizeof(uint16_t); // reserved (former per-instrument unique id)
         instrumentTimerMask_[t] = *((uint16_t*)(&buffer[index]));
         index += sizeof(uint16_t);
-        seqActivated_[t] = (buffer[index++] == 1);
+        liveActivated_[t] = (buffer[index++] == 1);
         recording_[t] = (buffer[index++] == 1);
         muted_[t] = (buffer[index++] == 1);
         instrumentStepSeq_[t] = buffer[index++];
     }
     for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
-        stepActivated_[s] = (buffer[index++] == 1);
+        stepSeqActivated_[s] = (buffer[index++] == 1);
     }
     for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
         sequenceBars_[s] = buffer[index++];
@@ -1328,6 +1427,19 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     uint8_t cur = buffer[index++];
     currentPattern_ = (cur < NUMBER_OF_PATTERNS) ? cur : 0;
 
+    return index;
+}
+
+void Sequencer::loadStateVersion4(uint8_t* buffer) {
+    uint32_t index = loadStateVersion3Body(buffer);
+
+    metronome_.on = (buffer[index++] == 1);
+    metronome_.setVolume(buffer[index++]);
+    metronome_.setInstrument(buffer[index++]);
+    metronome_.setNoteBar(buffer[index++]);
+    metronome_.setNoteBeat(buffer[index++]);
+    metronome_.gateOffAt = 0;
+
     recomputeInstrumentTimers();
 }
 
@@ -1340,6 +1452,8 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
         return buffer + 1;
     case SEQ_VERSION3:
         return buffer + 1;
+    case SEQ_VERSION4:
+        return buffer + 1;
     }
     return "##";
 }
@@ -1351,7 +1465,6 @@ void Sequencer::setInstrumentStepSeq(int instrument, int index) {
     // SEQ-page edits auto-modify the current pattern.
     patterns_[currentPattern_].assignment[instrument] = (uint8_t)index;
     instrumentStepIndex_[instrument] = 0;
-    instrumentStepLastUnique_[instrument] = 0;
     instrumentGatePending_[instrument] = false;
     instrumentStepSounded_[instrument] = false;
     instrumentRatchet_[instrument] = 0;
@@ -1396,13 +1509,12 @@ uint64_t Sequencer::getStepData(int instrument, int stepCursor) {
     return stepNotes[seqNumber][stepCursor].full;
 }
 
-void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks) {
+bool Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
 
     // if no note we create a note if everything is empty bellow
     if (stepNotes[seqNumber][stepCursor].values[3] == 0) {
-        createNewNoteIfEmpty(instrument, stepCursor, stepSize);
-        return;
+        return createNewNoteIfEmpty(instrument, stepCursor, stepSize);
     }
 
     // Don't change if some notes are out of [0-127]
@@ -1414,7 +1526,7 @@ void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, 
         int note = stepNotes[seqNumber][stepCursor].values[n] + ticks;
         // 0 is considered as no note so we don't want 0
         if (note <= 0 || note > 127) {
-            return;
+            return false;
         }
     }
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
@@ -1424,13 +1536,11 @@ void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, 
             }
         }
     }
-    if (!createNewNoteIfNeeded(instrument, stepCursor, stepSize)) {
-        displaySequencer_->refreshStepBlock(stepCursor, stepCursor + stepSize);
-    }
+    return createNewNoteIfNeeded(instrument, stepCursor, stepSize);
 }
 
 uint8_t Sequencer::stepGate(int sequence, int step) {
-    return stepNotes[sequence][step].values[0];
+    return stepNotes[sequence][step].values[0] & ~STEP_TIE_BIT;
 }
 
 uint8_t Sequencer::stepProbability(int sequence, int step) {
@@ -1438,7 +1548,8 @@ uint8_t Sequencer::stepProbability(int sequence, int step) {
 }
 
 void Sequencer::setStepGate(int sequence, int step, uint8_t gate) {
-    stepNotes[sequence][step].values[0] = gate > 100 ? 100 : gate;
+    uint8_t tie = stepNotes[sequence][step].values[0] & STEP_TIE_BIT;
+    stepNotes[sequence][step].values[0] = (uint8_t)(tie | (gate > 100 ? 100 : gate));
 }
 
 void Sequencer::setStepProbability(int sequence, int step, uint8_t probability) {
@@ -1462,35 +1573,36 @@ bool Sequencer::probabilityPasses(int sequence, int step, int instrument) {
     return (h % 100) < probability;
 }
 
-void Sequencer::changeCurrentGate(int instrument, int stepCursor, int stepSize, int ticks) {
+bool Sequencer::changeCurrentGate(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
 
     // return if no note
     if (stepNotes[seqNumber][stepCursor].values[3] == 0) {
-        return;
+        return false;
     }
 
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
         if (stepNotes[seqNumber][s].values[3] != 0) {
             // Gate is a percentage 0..100 (0 = full/tie, 100 = shortest).
-            int newValue = stepNotes[seqNumber][s].values[0] + ticks;
+            int newValue = (stepNotes[seqNumber][s].values[0] & ~STEP_TIE_BIT) + ticks;
             if (newValue > 100) {
                 newValue = 100;
             } else if (newValue < 0) {
                 newValue = 0;
             }
-            stepNotes[seqNumber][s].values[0] = (uint8_t)newValue;
+            stepNotes[seqNumber][s].values[0] =
+                (uint8_t)((stepNotes[seqNumber][s].values[0] & STEP_TIE_BIT) | newValue);
         }
     }
-    displaySequencer_->refreshStepGate(stepCursor, stepCursor + stepSize);
+    return false;
 }
 
-void Sequencer::changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks) {
+bool Sequencer::changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
 
     // return if no note
     if (stepNotes[seqNumber][stepCursor].values[3] == 0) {
-        return;
+        return false;
     }
 
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
@@ -1504,15 +1616,15 @@ void Sequencer::changeCurrentProbability(int instrument, int stepCursor, int ste
             stepNotes[seqNumber][s].values[1] = (uint8_t)newValue;
         }
     }
-    displaySequencer_->refreshStepBlock(stepCursor, stepCursor + stepSize);
+    return false;
 }
 
-void Sequencer::changeCurrentMicroTiming(int instrument, int stepCursor, int stepSize, int ticks) {
+bool Sequencer::changeCurrentMicroTiming(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
 
     // return if no note
     if (stepNotes[seqNumber][stepCursor].values[3] == 0) {
-        return;
+        return false;
     }
 
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
@@ -1526,15 +1638,15 @@ void Sequencer::changeCurrentMicroTiming(int instrument, int stepCursor, int ste
             stepNotes[seqNumber][s].values[6] = (uint8_t)newValue;
         }
     }
-    displaySequencer_->refreshStepReadout();
+    return false;
 }
 
-void Sequencer::changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks) {
+bool Sequencer::changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
 
     // return if no note
     if (stepNotes[seqNumber][stepCursor].values[3] == 0) {
-        return;
+        return false;
     }
 
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
@@ -1552,15 +1664,15 @@ void Sequencer::changeCurrentRatchet(int instrument, int stepCursor, int stepSiz
             stepNotes[seqNumber][s].values[7] = (uint8_t)newValue;
         }
     }
-    displaySequencer_->refreshStepReadout();
+    return false;
 }
 
-void Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks) {
+bool Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
 
     // return if no note
     if (stepNotes[seqNumber][stepCursor].values[3] == 0) {
-        return;
+        return false;
     }
 
     // Must be int for >127 and negative test
@@ -1576,9 +1688,7 @@ void Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSi
             stepNotes[seqNumber][s].values[2] = newValue;
         }
     }
-    if (!createNewNoteIfNeeded(instrument, stepCursor, stepSize)) {
-        displaySequencer_->refreshStepBlock(stepCursor, stepCursor + stepSize);
-    }
+    return createNewNoteIfNeeded(instrument, stepCursor, stepSize);
 }
 
 /*
@@ -1586,44 +1696,15 @@ void Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSi
  * If everything is the same, we're in the middle of a bigger note -> yes we must create a new note (new uniqueId)
  */
 bool Sequencer::createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize) {
-    bool createNewNote = false;
     int seqNumber = instrumentStepSeq_[instrument];
-    uint16_t startUniqueId = stepNotes[seqNumber][stepCursor].unique;
 
-    // Before cursor
-    if (stepCursor > 0) {
-        if (stepNotes[seqNumber][stepCursor - 1].unique == startUniqueId) {
-            createNewNote = true;
-            ;
-        }
+    // A step that continues the previous note must attack when edited: clear
+    // its tie flag so it retriggers as its own note.
+    if (stepNotes[seqNumber][stepCursor].values[0] & STEP_TIE_BIT) {
+        stepNotes[seqNumber][stepCursor].values[0] &= ~STEP_TIE_BIT;
+        return true;
     }
-
-    // After cursor
-    if ((stepCursor + stepSize) <= MAX_STEPS) {
-        if (stepNotes[seqNumber][stepCursor + stepSize].unique == startUniqueId) {
-            createNewNote = true;
-        }
-    }
-
-    // All steps must be the same
-    // Only test if it's currently true;
-    if (createNewNote) {
-        for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
-            if (stepNotes[seqNumber][s].unique != startUniqueId) {
-                return false;
-            }
-        }
-    }
-
-    if (createNewNote) {
-        int uniqueId = stepUniqueValue_[instrument];
-        for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
-            stepNotes[seqNumber][s].unique = uniqueId;
-        }
-        stepUniqueValue_[instrument]++;
-        displaySequencer_->refreshStepSeq();
-    }
-    return createNewNote;
+    return false;
 }
 
 /*
@@ -1633,8 +1714,7 @@ bool Sequencer::createNewNoteIfNeeded(int instrument, int stepCursor, int stepSi
 bool Sequencer::createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize) {
     int seqNumber = instrumentStepSeq_[instrument];
 
-    // All steps must be empty (no note bytes). Testing `unique` is wrong: a
-    // cleared step keeps a non-zero unique, so notes could never be recreated.
+    // All steps must be empty (no note bytes).
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
         if ((stepNotes[seqNumber][s].full & 0xffffff00) != 0l) {
             return false;
@@ -1644,18 +1724,18 @@ bool Sequencer::createNewNoteIfEmpty(int instrument, int stepCursor, int stepSiz
     // Create new Note (gate 0 = full, probability 0 = 100%)
     StepSeqValue newNote;
     newNote.full = 0;
-    newNote.unique = stepUniqueValue_[instrument];
     newNote.values[2] = 100;
     newNote.values[3] = 64;
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
         stepNotes[seqNumber][s] = newNote;
+        if (s != stepCursor) {
+            stepNotes[seqNumber][s].values[0] |= STEP_TIE_BIT;
+        }
     }
-    stepUniqueValue_[instrument]++;
     // Activate the step sequence so playback includes these encoder-created
     // notes (the keyboard path does the same in stepRecordNotes()).
-    if (!stepActivated_[seqNumber]) {
-        stepActivated_[seqNumber] = true;
+    if (!stepSeqActivated_[seqNumber]) {
+        stepSeqActivated_[seqNumber] = true;
     }
-    displaySequencer_->refreshStepSeq();
     return true;
 }

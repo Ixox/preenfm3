@@ -89,15 +89,17 @@ void Synth::init(SynthState* synthState) {
 }
 
 void Synth::noteOn(int timbre, char note, char velocity) {
-    if (synthState_->fullState_.synthMode == SYNTH_MODE_SEQUENCER) {
-        sequencer_->insertNote(timbre, note, velocity);
+    if (sequencer_->newMidiNote(note, velocity)) {
+        return;
     }
     timbres_[timbre].noteOn(note, velocity);
 }
 
 void Synth::noteOff(int timbre, char note) {
-    if (synthState_->fullState_.synthMode == SYNTH_MODE_SEQUENCER) {
-        sequencer_->insertNote(timbre, note, 0);
+    // The sequencer screen may own this note; it then releases it on the
+    // timbre that received the note on.
+    if (sequencer_->newMidiNote(note, 0)) {
+        return;
     }
     timbres_[timbre].noteOff(note);
 }

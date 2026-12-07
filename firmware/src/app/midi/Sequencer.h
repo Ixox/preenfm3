@@ -27,10 +27,38 @@ class ScreenSequencer;
 #define NUMBER_OF_STEP_SEQUENCES 20
 #define MAX_STEPS                128
 #define NUMBER_OF_PATTERNS       16
+#define SEQ_NOTE_NO_OWNER        0xff
+#define MIDI_NOTE_COUNT          128
 
 struct SeqPattern {
     uint8_t assignment[NUMBER_OF_TIMBRES]; // sequence index per instrument (0..19)
     uint8_t nameIndex;                     // index into kPatternNames
+};
+
+// Metronome click. The first five fields are saved with the sequence, the gate
+// fields are transient and describe the click currently sounding.
+struct SeqMetronome {
+    bool on;
+    uint8_t volume;     // 0..127
+    uint8_t instrument; // 0..NUMBER_OF_TIMBRES-1
+    uint8_t noteBar;    // GM 36 = bass drum
+    uint8_t noteBeat;   // GM 42 = closed hat
+    uint32_t gateOffAt; // HAL_GetTick() deadline, 0 = nothing ringing
+    uint8_t gateInstrument;
+    uint8_t gateNote;
+
+    void setVolume(int v) {
+        volume = (uint8_t)(v < 0 ? 0 : (v > 127 ? 127 : v));
+    }
+    void setInstrument(int v) {
+        instrument = (uint8_t)(v < 0 ? 0 : (v >= NUMBER_OF_TIMBRES ? NUMBER_OF_TIMBRES - 1 : v));
+    }
+    void setNoteBar(int v) {
+        noteBar = (uint8_t)(v < 0 ? 0 : (v > 127 ? 127 : v));
+    }
+    void setNoteBeat(int v) {
+        noteBeat = (uint8_t)(v < 0 ? 0 : (v > 127 ? 127 : v));
+    }
 };
 
 #define SEQ_ACTION_SIZE_INV   (1.0f / (float)SEQ_ACTION_SIZE)
@@ -40,9 +68,12 @@ struct SeqPattern {
 #define MAX_PER_BEAT  (0xff)
 #define MAX_TIME      (0xfff)
 
-enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2, SEQ_VERSION3 };
+enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2, SEQ_VERSION3, SEQ_VERSION4 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION3
+#define SEQ_CURRENT_VERSION SEQ_VERSION4
+
+// Click length in milliseconds.
+#define METRONOME_GATE_MS 30
 
 enum SeqMidiActionType { SEQ_ACTION_NONE = 0, SEQ_ACTION_NOTE, SEQ_ACTION_CC, SEQ_ACTION_CLEAR };
 
@@ -56,8 +87,7 @@ struct SeqMidiAction {
 };
 
 /**
- * unique / values[0..1] = position
- * values[0] = gate        0..127 (0 = full/tie, 127 = shortest)
+ * values[0] = gate        0..100 (bit 7 = tie/continuation, see STEP_TIE_BIT)
  * values[1] = probability 0..127 (0 = 100%)
  * values[2] = velocity
  * values[3..5] = 3 notes
@@ -67,8 +97,11 @@ struct SeqMidiAction {
 union StepSeqValue {
     uint64_t full;
     uint8_t values[8];
-    uint16_t unique;
 };
+
+// Bit 7 of values[0]: this step continues the previous step's note instead of
+// retriggering it. The gate itself uses the low 7 bits.
+#define STEP_TIE_BIT 0x80
 
 class Sequencer {
 public:
@@ -95,9 +128,10 @@ public:
         millisTimer_ = 0;
         current16bitTimer_ = 0;
         midiClockTimer_ = 0;
+        // Force the first beat to be detected whatever the previous one was.
+        lastBeat_ = 0xffff;
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             instrumentStepIndex_[i] = 0;
-            instrumentStepLastUnique_[i] = 0;
             instrumentGatePending_[i] = false;
             instrumentStepSounded_[i] = false;
             instrumentRatchet_[i] = 0;
@@ -124,13 +158,15 @@ public:
     void midiClockSetSongPosition(int songPosition);
 
     void mainSequencerTic(uint16_t counter);
-    void insertNote(uint8_t instrument, uint8_t note, uint8_t velocity);
-    void changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
-    void changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
-    void changeCurrentGate(int instrument, int stepCursor, int stepSize, int ticks);
-    void changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks);
-    void changeCurrentMicroTiming(int instrument, int stepCursor, int stepSize, int ticks);
-    void changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks);
+    bool newMidiNote(uint8_t note, uint8_t velocity);
+    // The changeCurrent* helpers return true when the tie structure changed and
+    // the caller must redraw the whole grid instead of one block.
+    bool changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
+    bool changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
+    bool changeCurrentGate(int instrument, int stepCursor, int stepSize, int ticks);
+    bool changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks);
+    bool changeCurrentMicroTiming(int instrument, int stepCursor, int stepSize, int ticks);
+    bool changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
 
     uint8_t stepGate(int sequence, int step);
@@ -174,15 +210,17 @@ public:
     void setRecording(uint8_t instrument, bool record);
     void toggleRecording(uint8_t instrument);
     void followRecording(uint8_t instrument);
-    bool setSeqActivated(uint8_t instrument);
+    // Recompute whether this instrument has notes in the live action ring and
+    // return true when the flag changed (the screen then needs a redraw).
+    bool updateLiveActivated(uint8_t instrument);
 
-    bool isSeqActivated(uint8_t instrument) {
-        return seqActivated_[instrument];
+    bool isLiveActivated(uint8_t instrument) {
+        return liveActivated_[instrument];
     }
 
-    bool isStepActivated(uint8_t instrument) {
+    bool isStepSeqActivated(uint8_t instrument) {
         int seqNumber = instrumentStepSeq_[instrument];
-        return stepActivated_[seqNumber];
+        return stepSeqActivated_[seqNumber];
     }
 
     float getPrecount() {
@@ -194,6 +232,9 @@ public:
     }
     void setSwing(uint8_t swing) {
         swing_ = swing > 66 ? 66 : swing;
+    }
+    SeqMetronome& metronome() {
+        return metronome_;
     }
     uint8_t getPrecountBars() {
         return precountBars_;
@@ -219,6 +260,14 @@ public:
     uint8_t getNumberOfBars(int instrument) {
         uint8_t bars = sequenceBars_[instrumentStepSeq_[instrument]];
         return bars == 0 ? 4 : bars;
+    }
+
+    uint8_t getInstrumentResolution(int instrument) {
+        return getSequenceResolution(instrumentStepSeq_[instrument]);
+    }
+
+    uint16_t getInstrumentLength(int instrument) {
+        return getNumberOfBars(instrument) * getInstrumentResolution(instrument);
     }
 
     uint8_t getSequenceBars(int sequence) {
@@ -248,22 +297,18 @@ public:
 
     void setExternalClock(bool enable);
 
-    void setStepMode(bool stepMode) {
-        cleanCurrentState();
-        this->stepMode_ = stepMode;
-    }
     void stepClearAll(int instrument);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
     void copySequence(int instrument, int startStep, int count);
     void pasteSequence(int instrument, int startStep);
-    bool hasCopiedSequence() {
-        return copyValid_;
-    }
 
     void selectPattern(int slot);
     void copyPattern();
     void pastePattern();
+    bool hasCopiedPattern() {
+        return patternClipboardValid_;
+    }
     int getCurrentPattern() {
         return currentPattern_;
     }
@@ -296,9 +341,14 @@ private:
     void processActionsBetween(int instrument, uint16_t startTimer, uint16_t endTimer);
     void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
     bool probabilityPasses(int sequence, int step, int instrument);
+    void metronomeBeat();
+    void metronomeGateCheck();
+    void metronomeNoteOff();
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
     void loadStateVersion3(uint8_t* buffer);
+    uint32_t loadStateVersion3Body(uint8_t* buffer);
+    void loadStateVersion4(uint8_t* buffer);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
     char sequenceName_[13];
@@ -321,6 +371,7 @@ private:
     uint8_t swing_;        // 0..66, odd-step delay fraction of a step
     uint8_t precountBars_; // 0/1/2/4 count-in bars
     uint16_t lastBeat_;
+    SeqMetronome metronome_;
     uint32_t ledTimer_;
 
     // Send midi tick and songPosition_ to synth
@@ -331,14 +382,15 @@ private:
     int songPosition_;
 
     // Step sequencer
-    bool stepMode_;
     int stepNumberOfNotesOn_;
+    // Timbre that received the note-on for each midi note, so the note-off is
+    // sent to the same one even after a mode or timbre change.
+    uint8_t noteOwner_[MIDI_NOTE_COUNT];
 
     // Per instrument
-    uint16_t stepUniqueValue_[NUMBER_OF_TIMBRES];
-    bool seqActivated_[NUMBER_OF_TIMBRES];
+    bool liveActivated_[NUMBER_OF_TIMBRES]; // notes in the live action ring
     // Per sequence
-    bool stepActivated_[NUMBER_OF_STEP_SEQUENCES];
+    bool stepSeqActivated_[NUMBER_OF_STEP_SEQUENCES]; // notes in the step grid
     uint8_t sequenceBars_[NUMBER_OF_STEP_SEQUENCES];       // 0 = default 4
     uint8_t sequenceResolution_[NUMBER_OF_STEP_SEQUENCES]; // 0 = default 16
     uint16_t nextActionIndex_[NUMBER_OF_TIMBRES];
@@ -356,7 +408,6 @@ private:
     uint16_t actionsTimerMask_[NUMBER_OF_TIMBRES];
     uint16_t lastActions16bitTimer_[NUMBER_OF_TIMBRES];
     uint8_t instrumentStepIndex_[NUMBER_OF_TIMBRES];
-    uint8_t instrumentStepLastUnique_[NUMBER_OF_TIMBRES];
     // Expression: gate + probability
     uint16_t instrumentGateOffTimer_[NUMBER_OF_TIMBRES];
     bool instrumentGatePending_[NUMBER_OF_TIMBRES];

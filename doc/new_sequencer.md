@@ -59,14 +59,15 @@ instrument and both saved in the same bank record.
 
 | byte | meaning |
 |---|---|
-| `unique` (0–1) | tie/legato group id; consecutive equal values are one held note |
+| `values[0]` | gate 0..100 + bit 7 = tie continuation (`STEP_TIE_BIT`) |
+| `values[1]` | probability 0..100 (0 = 100 %) |
 | `values[2]` | velocity |
-| `values[3..7]` | up to 5 notes (the code's 6th read is out of bounds); 3 after the redesign |
+| `values[3..5]` | up to 3 notes |
 
 - Quantised to steps, supports **chords** and **ties**.
 - 20 sequences; each instrument picks one via `instrumentStepSeq_[t]`.
 - Edited on the STEPS page; also filled by step recording
-  (`insertNote()` when `stepMode_`, then `stepRecordNotes()`).
+  (`insertNote()` when the STEPS page is visible, then `stepRecordNotes()`).
 
 ### `actions` — the live recorder
 
@@ -226,7 +227,7 @@ instrument `t`; nothing ties sequence numbers to instruments.
   unused. Two instruments may even share one sequence (a "unison" pattern),
   which is harmless and sometimes useful.
 - Copy/paste operates on the instrument's current sequence.
-- `stepActivated_[20]` grows with the count; it is 1 byte per sequence.
+- `stepSeqActivated_[20]` grows with the count; it is 1 byte per sequence.
 
 Because the assignment is free, a **pattern** is a saved copy of the whole
 6-instrument assignment (see [PATTERN page](#pattern-page-button-5)).
@@ -238,7 +239,7 @@ Because the assignment is free, a **pattern** is a saved copy of the whole
 enough) to free bytes for expression:
 
 ```
-values[0]  gate         0..100   (0 = full/tie, 100 = shortest)
+values[0]  gate         0..100   (bit 7 = tie continuation, STEP_TIE_BIT)
 values[1]  probability  0..127   (0 = 100%, otherwise 1..100 scaled)
 values[2]  velocity     1..127
 values[3]  note 1
@@ -325,8 +326,8 @@ At 32/bar `instrumentShift_` is 5 and at 16/bar 6.
 
 ### Gate
 
-Today a note is held until the next step's `unique` differs. With gate, the
-note must be released `gate` fraction of the step after it starts. Add per
+A note is held until the next step retriggers or the step ends. With gate, the
+note must be released `gate` fraction of the step after it starts. Per
 instrument:
 
 ```cpp
@@ -339,7 +340,17 @@ When a step starts a note, compute
 no early off) and set `instrumentGateOffTimer_[i] = stepStartTick + gateTicks`.
 In the tick loop, before processing the next step, if
 `currentTick >= instrumentGateOffTimer_[i] && instrumentGatePending_[i]`, send
-the note-offs and clear the flag. A tie (gate 0) keeps the current behaviour.
+the note-offs and clear the flag.
+
+### Ties
+
+A step is a **tie continuation** when bit 7 of `values[0]` is set *and* its
+`values[3..5]` are the same as the previous step's: the note keeps sounding
+instead of being retriggered. `stepRecordNotes()` sets the bit on every step of
+a multi-step entry except the first; editing a step (`changeCurrentNote()`)
+clears it so the edited note attacks. Gate is independent of the tie: the gate
+byte's low 7 bits carry the percentage, so gate 0 with no tie bit is a full-step
+note.
 
 ### Probability
 
@@ -395,13 +406,14 @@ bottom buttons are:
 | 2 | **SEQ** — sequence editor, multi-state `N/V/G` ↔ `P/M/R` (indicator below) |
 | 3 | **Edit** — multi-state `Groove / Patt / Seq` (indicator below) |
 | 4 | **Play** — bordered button, big-font char 129, red when running / grey when stopped; short press = play/stop, long press = stop + rewind |
-| 5 | dynamic bordered button: **REC toggle** on the Track page (char 130, red when armed / grey off), **delete** on the SEQ page (char 131, red); empty elsewhere |
+| 5 | dynamic bordered button: **REC toggle** on the Track page (char 130, red when armed / grey off), **delete** on the SEQ page (char 131, red), **mode switch** on the Pattern and Groove pages (char 132, white when the top block is active, yellow when the bottom block is active) |
 | 6 | **Help** — bordered button |
 
 Pressing a page tab selects that page; pressing the **already-active** Track,
 SEQ or Edit tab **cycles its state** (editor style). The Edit tab selects one
 of the three edit pages (`Groove`, `Patt`, `Seq`) via its state. Each of those
-pages shows a title at the top: `Tempo and Groove`, `Sequences`, `Patterns`.
+pages has the same shape: a **top block** and a **bottom block**, each with a
+header line, and two rows of `label` + `value` cells.
 
 `MENU` goes to the synth menu (there is no intermediate level).
 
@@ -489,7 +501,7 @@ What the current page does
 ([ScreenSequencer.cpp:244](../firmware/src/app/ui/ScreenSequencer.cpp#L244)):
 
 - 4 rows × 64 columns, 3 px per step, one row per bar.
-- One block per run of steps sharing the same `unique` value (tied notes), block
+- One block per run of tied steps (same note, continuation bit set), block
   colour = `COLOR_BLUE` or `COLOR_CYAN_LIGHT` (chord).
 - 4 px yellow cursor above the row.
 - `Note:` and `Velo:` readout for the cursor step at the bottom.
@@ -575,9 +587,12 @@ There are two ways to put notes into a step, and both must be kept:
    (`changeCurrentNote`). On an empty step it creates a note, so a sequence can
    be built entirely without a keyboard. E5 sets velocity, E6 sets gate.
 
-Both paths must keep working after the redesign. The existing guard is
-`Sequencer::stepMode_`, set by `setStepMode(true)` when entering the page; keep
-it and set it from the STEPS tab being active.
+Both paths must keep working after the redesign. The routing lives in the
+screen, not in `Sequencer`: `ScreenSequencer::isStepRecording()` is true only
+while the sequencer screen is visible **and** the STEPS page is active, so a
+note can never be written into the grid from another page or another screen.
+The partial chord is flushed by `Sequencer::cleanCurrentState()`, called on every
+tab change and on every synth-mode change.
 
 #### Cell rendering (per resolution)
 
@@ -594,14 +609,14 @@ range and a 4-bar one with 20 px.
 - **Empty step**: nothing (or a 1 px dot on the baseline).
 - **Single note**: solid block, `COLOR_BLUE`.
 - **Chord (2–3 notes)**: `COLOR_CYAN_LIGHT` (as today).
-- **Tied run** (consecutive steps with the same `unique`): one block spanning the
-  run, as today.
+- **Tied run** (consecutive steps that continue the same note): one block
+  spanning the run, as today.
 - **Probability < 100 %**: draw the block in `COLOR_GRAY_LIGHT` instead of blue
   so "may not play" is visible at a glance.
 - **Gate**: a **1 px `COLOR_ORANGE` line 2 px above the top of the block**, at
   **all resolutions**, whose width is the *sounding* length
-  (`blockW - gate*blockW/100`). Gate is a **percentage 0..100**: 0 (full/tie)
-  draws the full block width, 100 draws the shortest marker (staccato). Editing
+  (`blockW - gate*blockW/100`). Gate is a **percentage 0..100**: 0 (full) draws
+  the full block width, 100 draws the shortest marker (staccato). Editing
   the gate redraws only that 1 px line plus the readout (no full-row refresh).
 
 #### Row vertical layout (per bar row)
@@ -698,7 +713,7 @@ baseline, which shows the loop layout.
   ```
   - `N`: note name + octave of the first note (`values[3]`), blank if empty.
   - `V`: `values[2]`.
-  - `G`: `values[0]` as a percentage (`0` → `tie`).
+  - `G`: `values[0] & 0x7F` as a percentage (`0` → `tie`).
 
   **State 2** — `P:` probability, `M:` micro-timing, `R:` ratchet:
   ```
@@ -722,15 +737,14 @@ not step actions. Step actions use the encoders and long presses:
 | E3 | sequence number 1..20 |
 | **state 1** E4 | note of the cursor step(s) (semitones) |
 | **state 1** E5 | velocity of the cursor step(s) |
-| **state 1** E6 | gate of the cursor step(s) (0 = tie/full, then 1..100 %) |
+| **state 1** E6 | gate of the cursor step(s) (0 = full, then 1..100 %) |
 | **state 2** E4 | probability of the cursor step(s) (0 = 100 %) |
 | **state 2** E5 | micro-timing of the cursor step(s) (delay within the step) |
 | **state 2** E6 | ratchet of the cursor step(s) (1 = off, 2..4 hits) |
 | `SEQUENCER` + E1 | scrub the playhead, one beat per detent |
 | `SEQUENCER` + E2 | scrub the playhead, 1/16 bar (64 ticks) per detent |
 | **press active SEQ tab** | cycle state 1 ↔ state 2 |
-| **button 5** | `Del` — delete the notes under the cursor step(s) (char 131) |
-| **long press SEQ tab** | `Clear` — clear the whole sequence |
+| **button 5** | `Del` — delete the notes under the cursor step(s) (char 131); **long press** clears the whole sequence |
 | Play button (4) short press | play / stop |
 | `SEQUENCER` long press | stop + rewind |
 | `Prev` / `Next instrument` | select the instrument shown |
@@ -783,28 +797,52 @@ the full refresh.
 
 ### GROOVE page (button 3)
 
+One page, two parameter blocks. **Btn5** switches which block the encoders edit;
+the focused block's header and labels are yellow, the other block's are dimmed
+(same convention as the Patterns page).
+
 ```
 ┌────────────────────────────────────────┐
 │ SEQ Seq 03     ▶ Int 120     42%       │
 ├────────────────────────────────────────┤
 │ ● ● ○ ○                                │
 │                                        │
-│   Clock        Tempo        Swing      │
-│    Int          120          0%        │
+│              Clock & Groove            │
+│  Clock    Tempo    Swing               │
+│   Int      120      0%                 │
+│  Precount Resolution                   │
+│   0       16/bar                       │
 │                                        │
-│   Precount     Resolution              │
-│     0          16/bar                   │
-│                                        │
+│              Metronome                 │
+│  Metro    Volume   Instr               │
+│   Off      100      1                  │
+│  Note bar Note beat                    │
+│   36       42                          │
 │                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
-│ [ Play   ] [        ] [ Help   ]       │
+│ [ Play   ] [ icon ] [ Help   ]         │
 └────────────────────────────────────────┘
 ```
 
-- E1 clock int/ext, E2 tempo, E3 swing 0..66 %, E4 precount (0/1/2/4 bars),
-  E5 resolution 16/32. **E6 is unused.**
-- The live-take length is no longer here: it is set on the [Track page](#track-page-button-1)
+- Top block: E1 clock int/ext, E2 tempo, E3 swing 0..66 %, E4 precount
+  (0/1/2/4 bars), E5 resolution 16/32.
+- Bottom block: E1 metronome on/off, E2 volume 0..127, E3 instrument 1..6,
+  E4 note on the bar, E5 note on the other beats (0..127).
+- Btn5 (char 132) switches the focus: white when the top block is active,
+  yellow when the bottom one is. Btn6 stays the Help page.
+- The live-take length is not here: it is set on the [Track page](#track-page-button-1)
   in `LIVE` state (1/2/4 bars per instrument).
+
+#### Metronome
+
+- Defaults: off, volume 100, instrument 1, note 36 on the bar, note 42 on the
+  other beats — the General MIDI bass drum and closed hat, i.e. the
+  [909 engine](../firmware/src/app/engine/drum909/Drum909Engine.cpp) voices.
+- The click is a 30 ms note sent straight to the engine, so it never feeds the
+  arpeggiator of the target instrument and note 0 / 127 are not filtered out.
+- It also ticks during the precount, so a count-in is audible: one click per
+  beat, with the bar note on the first beat of each count-in bar.
+- Saved with the sequence (state version 4).
 
 ### SEQ page (button 4)
 
@@ -814,22 +852,24 @@ the full refresh.
 ├────────────────────────────────────────┤
 │ ● ● ○ ○                                │
 │                                        │
-│   Number       Length                  │
-│    03          4 bars                   │
-│                                        │
-│   Copy         Paste        Clear      │
-│    (>)          (>)          (X)       │
-│                                        │
+│                Sequence                │
+│  Number   Length    Resolution         │
+│   03      4 bars    16/bar             │
+│  Copy     Paste                        │
+│  Turn     Turn                         │
 │                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
 │ [ Play   ] [        ] [ Help   ]       │
 └────────────────────────────────────────┘
 ```
 
-- E1 sequence number (1..20, free assignment), E2 length in bars (1/2/4), E4
-  copy, E5 paste, E6 clear. There is **no per-sequence name** (the old `Name`
-  field was the single bank-level name and was removed as misleading).
-- Copy/paste is also available as **long press `Prev` / `Next instrument`**.
+- E1 sequence number (1..20, free assignment), E2 length in bars (1/2/4), E3
+  resolution (16/32), **E4 copy, E5 paste**. There is no Clear and **no
+  per-sequence name** (the old `Name` field was the single bank-level name and
+  was removed as misleading).
+- Copy/paste is also available as **long press `Prev` / `Next instrument`**
+  (whole sequence), and on the STEPS page that gesture copies only the notes
+  under the cursor.
 
 ### PATTERN page (button 5)
 
@@ -871,37 +911,44 @@ static const char* const kPatternNames[] = {
 ├────────────────────────────────────────┤
 │ ● ● ○ ○                                │
 │                                        │
-│            Patterns                    │
-│   Pattern      Name                    │
-│    03          Verse2                  │
+│                Pattern                 │
+│  Number   Name                         │
+│   03      Verse2                       │
+│  Copy     Paste                        │
+│  Turn     Turn                         │
 │                                        │
-│   Copy         Paste                   │
-│    (C)          (P)                    │
-│                                        │
-│ Inst:Seq for this pattern             │
-│ I1:S05  I2:S03  I3:S08               │
-│ I4:S01  I5:S01  I6:S12               │
+│               Inst:Seq                 │
+│  I1       I2       I3                  │
+│  S05      S03      S08                 │
+│  I4       I5       I6                  │
+│  S01      S01      S12                 │
 │                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
-│ [ Play   ] [        ] [ Help   ]       │
+│ [ Play   ] [ icon ] [ Help   ]         │
 └────────────────────────────────────────┘
 ```
 
-The page has **two sub-modes**, toggled by **button 5** (big-font char 132):
+The page has **two sub-modes**, toggled by **button 5** (big-font char 132,
+white in normal mode, yellow in association mode). The header of the active
+block is yellow, the other one is dimmed:
 
-- **Normal mode** (default): the editable controls — `Pattern`, `Name`, `Copy`,
-  `Paste` — are drawn **yellow**. Encoders: **E1 select** (`+`/`-`, wraps 1..16)
-  **recalls immediately** (loads the slot's instrument→sequence mapping into the
-  live state); **E2 name** cycles the predefined list; **E5 copy** / **E6 paste**
-  the current pattern's mapping. E3/E4 unused.
-- **Association mode**: the controls turn **gray** (inactive) and the `I<n>:`
-  prefix of each association turns **yellow** (active). Encoders **E1..E6** set
-  the sequence of **instruments 1..6** (turn right/left), writing through to the
-  current pattern.
+- **Normal mode** (default): the top block is active — `Pattern`, `Name`, `Copy`,
+  `Paste` and the `Pattern` header are drawn **yellow**. Encoders: **E1 select**
+  (`+`/`-`, wraps 1..16) **recalls immediately** (loads the slot's
+  instrument→sequence mapping into the live state); **E2 name** cycles the
+  predefined list; **E4 copy** / **E5 paste** the current pattern's mapping.
+  E3/E6 unused.
+- **Association mode**: the top controls turn **gray** (inactive) and the bottom
+  block becomes active — its `Inst:Seq` header and the `I<n>` labels turn
+  **yellow**. Encoders **E1..E6** set the sequence of **instruments 1..6**
+  (turn right/left), writing through to the current pattern.
+- In both modes **long press `Prev` / `Next instrument`** copies / pastes the
+  whole pattern (popup `Copy Patt` / `Paste Patt`, `Cannot` when nothing was
+  copied).
 
-The bottom block shows the **current pattern's** instrument→sequence mapping on
-a header line `Inst:Seq for this pattern` followed by **2 lines of 3
-associations** (`I1:S05`, `I2:S03`, …), left-aligned with the header.
+The bottom block shows the **current pattern's** instrument→sequence mapping:
+header `Inst:Seq`, then **2 lines of 3 cells**, each `I<n>` (instrument) above
+its `S<nn>` value (sequence).
 - Long press `Prev` / `Next instrument` still copies/pastes the **sequence**
   (not the pattern); pattern copy/paste is E5/E6.
 - Recall is instant: it loads `instrumentStepSeq_` for the 6 instruments and
@@ -929,7 +976,7 @@ This is always visible and needs no dismiss; switching tab changes the text.
 | `Prev` / `Next instrument` long press | `-` copies the cursor selection, `+` pastes it at the cursor |
 | `Prev` / `Next instrument` long press | `-` copies the whole sequence, `+` pastes at the cursor (popup) |
 | SEQ page button 5 | delete step(s) under cursor |
-| SEQ tab long press | clear sequence |
+| SEQ page button 5 long press | clear the whole sequence |
 
 ### Transport and position
 
@@ -1045,6 +1092,11 @@ The 1024 B state block currently uses ~80 B. The new fields add:
 | `actionsBars_[6]` | 6 B |
 | `patterns_[16]` | 112 B |
 | **total v3** | **~238 B** |
+
+v4 appends the metronome settings (on, volume, instrument, note bar, note beat)
+for 5 B more, so **~243 B**. The 1 024 B state block is unchanged, which is why
+v4 needs no bank version bump: `loadSequenceDataVersion3()` still reads the same
+1 024 B and `setFullState()` dispatches on the inner state version.
 
 Still well inside 1024 B.
 
@@ -1423,8 +1475,8 @@ pattern alignment unchanged; precount still counts in.
 - **Ratchet** (`values[7]`) splits the step into 1..4 equal slots; each slot
   retriggers the step's notes, with the gate fraction applied within the slot.
   A still-sounding hit is released before the next one fires.
-- Ties (consecutive equal `unique`) suppress all hits so the held note sustains,
-  matching the pre-existing tie behaviour; gate > 0 still cuts a tied note.
+- Ties (a step flagged as a continuation of the same note) suppress all hits so
+  the held note sustains; gate > 0 still cuts a tied note.
 - All hit state (`instrumentRatchet_`, `instrumentHitIndex_`,
   `instrumentStepPlay_`, `instrumentStepStartTimer_`) is cleared wherever the
   step/gate state is cleared (reset, rewind, setPosition, mute, solo, sequence
@@ -1440,7 +1492,7 @@ ratchet 2/3/4 retriggers evenly and stops cleanly on transport stop.
    `stepNotes[MAX_STEPS]` plus the per-sequence bars/resolution, into a
    `copyBuffer_[MAX_STEPS]` clipboard (`copyBars_`, `copyResolution_`,
    `copyValid_`). Paste re-syncs the step index, re-arms timers and sets
-   `stepActivated_` from the pasted content.
+   `stepSeqActivated_` from the pasted content.
 2. Clear is already `stepClearAll()`; exposed for the current sequence.
 
 **`ScreenSequencer.cpp` / `SynthState.cpp`**

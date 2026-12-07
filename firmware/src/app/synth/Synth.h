@@ -51,6 +51,13 @@ public:
     void noteOff(int timbre, char note);
     void noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity);
     void noteOffFromSequencer(uint8_t timbre, int16_t note);
+    // Metronome click: goes straight to the engine so it never feeds the arp.
+    void metronomeNoteOn(uint8_t timbre, uint8_t note, uint8_t velocity) {
+        timbres_[timbre].engineNoteOn((char)note, (char)velocity);
+    }
+    void metronomeNoteOff(uint8_t timbre, uint8_t note) {
+        timbres_[timbre].engineNoteOff((char)note);
+    }
     void stopArpegiator(int timbre);
     void allNoteOff(int timbre);
     void allNoteOffQuick(int timbre);

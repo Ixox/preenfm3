@@ -71,32 +71,44 @@ public:
         *refreshStatusP_ = startRefreshStatus;
     }
 
-    void updateCurrentData();
+    // The sequencer screen is the visible one.
+    bool visible() const;
+    // MIDI notes are written into the step grid only while the STEPS page is
+    // shown; everywhere else they go to the live take.
+    bool isStepRecording() const;
 
     void refreshAllInstruments() {
-        if (seqPage_ == SEQ_PAGE_TRACK) {
+        if (visible() && seqPage_ == SEQ_PAGE_TRACK) {
             refresh(14, 9);
         }
     }
 
     void refreshInstrument(int instrument) {
-        if (seqPage_ == SEQ_PAGE_TRACK) {
+        if (visible() && seqPage_ == SEQ_PAGE_TRACK) {
             refresh(14 - instrument, 14 - instrument);
         }
     }
 
     void refreshActivated() {
-        if (seqPage_ == SEQ_PAGE_TRACK) {
+        if (visible() && seqPage_ == SEQ_PAGE_TRACK) {
             refresh(14, 9);
         }
     }
 
     void refreshMemory() {
-        refresh(18, 18);
+        if (visible()) {
+            refresh(18, 18);
+        }
+    }
+
+    void refreshClock() {
+        if (visible()) {
+            refresh(17, 17);
+        }
     }
 
     void refreshStepSeq() {
-        if (seqPage_ == SEQ_PAGE_STEPS) {
+        if (visible() && seqPage_ == SEQ_PAGE_STEPS) {
             refresh(16, 0);
         }
     }
@@ -111,7 +123,7 @@ public:
 
     void refreshPlayButton();
 
-    void newNoteEntered(int instrument);
+    void newNoteEntered();
 
     void twoButtonsPressed(int button1, int button2);
     void sequencerStepTic();
@@ -165,14 +177,12 @@ private:
     uint8_t trackState_;  // Track tab state: 0=SEQ, 1=MUTE, 2=SOLO
     uint8_t stepState_;   // Steps tab state: 0=Note/Velo/Gate, 1=Prob/Micro/Ratchet
     uint8_t editState_;   // Edit tab state: 0=Groove, 1=Patt, 2=Seq
+    uint8_t grooveBottom_; // Groove page focus: 0=clock/groove, 1=metronome
     uint8_t editAltMode_; // Edit page alternate sub-mode (0=normal, 1=association)
     int stepCursor_;
     int stepSize_;
     int stepRedrawSequenceIndex_;
-    int stepCurrentInstrument_;
-    uint64_t stepCurrentData_;
     int playheadStep_;
-    int playheadInstrument_;
 };
 
 #endif
