@@ -544,8 +544,6 @@ void EditorRompler::slowTick() {
     buf[n++] = 'd';
     buf[n++] = ':';
     buf[n++] = ' ';
-    buf[n++] = ' ';
-    buf[n++] = ' ';
     if (pct >= 100) {
         buf[n++] = '1';
         buf[n++] = '0';

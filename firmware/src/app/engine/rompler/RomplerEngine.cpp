@@ -284,8 +284,13 @@ uint8_t RomplerEngine::voicesNextBlock() {
         if (playEnd > (float)sample.frames) {
             playEnd = (float)sample.frames;
         }
+        // One-shot: keep reading past the end marker into the real tail of the
+        // sample, so the release envelope has data to fade. A loop never leaves
+        // its region, so it keeps using the marker.
+        const uint32_t dataEnd = loop ? (uint32_t)playEnd : sample.frames;
+
         // Clamp immediately when start/end move under the play head.
-        if (rv.phase < playStart || rv.phase >= playEnd) {
+        if (rv.phase < playStart || rv.phase >= (float)dataEnd) {
             rv.phase = playStart;
             // Start/end edit moved the head: the stream window must re-anchor.
             // Mark a seek so the refill (and the pressure gauge) treat this as
@@ -328,7 +333,7 @@ uint8_t RomplerEngine::voicesNextBlock() {
 
             uint32_t i0 = i;
             uint32_t i1 = i + 1;
-            const uint32_t endFrame = (uint32_t)playEnd;
+            const uint32_t endFrame = dataEnd;
             const uint32_t startFrame = (uint32_t)playStart;
             if (i0 >= endFrame) {
                 i0 = endFrame - 1;
@@ -357,8 +362,16 @@ uint8_t RomplerEngine::voicesNextBlock() {
             if (rv.phase >= playEnd) {
                 if (loop) {
                     rv.phase -= loopLen;
+                } else if (rv.phase < (float)dataEnd) {
+                    // In the tail: fade with the release envelope. It is a no-op
+                    // once the voice is already releasing.
+                    if (rv.envStage != ENV_RELEASE) {
+                        releaseEnvelope(vi);
+                    }
                 } else {
-                    rv.phase = playEnd;
+                    // The tail ran out before the release finished: stop here,
+                    // the note is over.
+                    rv.phase = (float)dataEnd;
                     finished = true;
                 }
             }

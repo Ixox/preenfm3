@@ -229,6 +229,13 @@ Sound engine:
   voice: `noteOff()` starts the release and the voice frees itself when the
   envelope reaches 0. Params 0..127 → 0..~2 s (squared curve). Defaults
   attack 0, release 20.
+- **End of a one-shot.** With Loop `Off`, reaching the End marker starts the
+  release envelope and the head keeps reading past the marker into the real tail
+  of the file, so the fade has data. The note ends when either the envelope
+  reaches 0 (normal) or the head reaches the end of the sample first (stop).
+  With the End marker at 127 there is no tail, so it stops at the marker exactly
+  as before, and Release 0 still stops immediately. A loop never leaves its
+  region and is unaffected.
 - Editor page exposes **Root / Level / Attack / Release** (E1..E4).
 
 **Single-timbre enforcement:** last timbre to play a note owns the engine; the
