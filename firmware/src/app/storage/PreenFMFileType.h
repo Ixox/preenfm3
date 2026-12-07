@@ -133,7 +133,6 @@ protected:
     int initFiles();
     int readNextFile(struct PFM3File* bank);
 
-    void swapFiles(struct PFM3File* bankFiles, int i, int j);
     void sortFiles(struct PFM3File* bankFiles, int numberOfFiles);
 
     void convertParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* memory, bool saveArp);

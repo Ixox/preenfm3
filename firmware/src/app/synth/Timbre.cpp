@@ -447,7 +447,9 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
     // Use the DX7 voice name (program bytes 145..154). Done last so it wins
     // over the PFM3 mirror's default name. Only when the DX7 engine is active:
     // without it the patch was converted to PFM3 and the bytes are unrelated.
-    if (engine_ == SYNTH_ENGINE_DX7) {
+    // Resolve the engine by storage magic so this compiles when DX7 is not in
+    // the build (it then resolves to SYNTH_ENGINE_INVALID and is skipped).
+    if (SynthEngineFactory::engineTypeForStorageMagic(PRESET_DX7) == engine_) {
         const uint8_t* program = engineImpl_->getPatchMemory();
         char name[13];
         int length = 0;

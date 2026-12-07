@@ -11,6 +11,7 @@
 
 #include <string.h>
 
+#include "SelectionSort.h"
 #include "fatfs.h"
 
 // Sample buffers live in RAM_D1 (cacheable, CPU-written). WAV bytes are read via
@@ -695,6 +696,17 @@ static bool hasWavExtension(const char* name) {
     return (b == 'w' || b == 'W') && (c == 'a' || c == 'A') && (d == 'v' || d == 'V');
 }
 
+// Pointer to the file name part of a path ("0:/samples/kick.wav" -> "kick.wav").
+static const char* pathBaseName(const char* path) {
+    const char* base = path;
+    for (const char* p = path; *p != 0; ++p) {
+        if (*p == '/' || *p == ':') {
+            base = p + 1;
+        }
+    }
+    return base;
+}
+
 int romplerScanSamples() {
     romplerSampleCountValue = 0;
     FRESULT res = f_opendir(&romplerDir, ROMPLER_SAMPLE_DIR);
@@ -722,6 +734,21 @@ int romplerScanSamples() {
         romplerSampleCountValue++;
     }
     f_closedir(&romplerDir);
+
+    // Alphabetical order. FatFs returns upper-case 8.3 names, so a plain
+    // strcmp matches the bank listing's ordering.
+    selectionSort(romplerSampleNames, romplerSampleCountValue, [](const char* a, const char* b) { return strcmp(a, b) < 0; });
+
+    // Keep the browser selection on the loaded file after the re-sort.
+    if (romplerSamplePath[0] != 0) {
+        const char* base = pathBaseName(romplerSamplePath);
+        for (int i = 0; i < romplerSampleCountValue; i++) {
+            if (strcmp(romplerSampleNames[i], base) == 0) {
+                romplerCurrentSampleValue = i;
+                break;
+            }
+        }
+    }
     return romplerSampleCountValue;
 }
 
@@ -782,18 +809,9 @@ bool romplerLoadedPathIs(const char* relPath) {
     if (relPath == nullptr || romplerSamplePath[0] == 0) {
         return false;
     }
-    // Compare ignoring the "0:/" volume prefix on the stored absolute path.
-    const char* a = romplerSamplePath;
-    if (a[0] == '0' && a[1] == ':') {
-        a += 2;
-    }
-    while (*a == '/') {
-        ++a;
-    }
-    const char* b = relPath;
-    while (*b == '/') {
-        ++b;
-    }
+    // Compare base names only (ignore directory and volume prefix).
+    const char* a = pathBaseName(romplerSamplePath);
+    const char* b = pathBaseName(relPath);
     // FatFs returns upper-case 8.3 names while a pushed path keeps the host's
     // case: compare case-insensitively.
     while (*a != 0 && *b != 0) {

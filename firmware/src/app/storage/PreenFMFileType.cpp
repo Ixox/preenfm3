@@ -16,6 +16,7 @@
  */
 
 #include "PreenFMFileType.h"
+#include "SelectionSort.h"
 #include "engine/pfm3/Pfm3Preset.h"
 
 __attribute__((section(".ram_d2c"))) char storageBuffer[PROPERTY_FILE_SIZE];
@@ -272,25 +273,9 @@ int PreenFMFileType::renameFile(const struct PFM3File* bank, const char* newName
     return (int)f_rename(getFullName(bank->name), fullNewBankName);
 }
 
-void PreenFMFileType::swapFiles(struct PFM3File* bankFiles, int i, int j) {
-    if (i == j) {
-        return;
-    }
-    struct PFM3File tmp = bankFiles[i];
-    bankFiles[i] = bankFiles[j];
-    bankFiles[j] = tmp;
-}
-
 void PreenFMFileType::sortFiles(struct PFM3File* bankFiles, int numberOfFiles) {
-    for (int i = 0; i < numberOfFiles - 1; i++) {
-        int minBank = i;
-        for (int j = i + 1; j < numberOfFiles; j++) {
-            if (fsu_->strcmp(bankFiles[minBank].name, bankFiles[j].name) > 0) {
-                minBank = j;
-            }
-        }
-        swapFiles(bankFiles, i, minBank);
-    }
+    selectionSort(bankFiles, numberOfFiles,
+                  [this](const struct PFM3File& a, const struct PFM3File& b) { return fsu_->strcmp(a.name, b.name) < 0; });
 }
 
 void PreenFMFileType::convertParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* flashMemory, bool saveArp) {

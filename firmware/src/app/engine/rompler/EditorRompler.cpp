@@ -51,11 +51,12 @@ static void printFixed(FirmwareTftDisplay* tft, const char* text, int width) {
 }
 
 // clang-format off
-// "Load": sample browser + Root note.
+// "Load": sample browser (E1) + Root note (E4). The browser gets the whole
+// first row so the full sample name can be shown.
 static const struct EditorPageState romplerLoadState = {
     "Load",
-    { { EditorSlotKind::Action, 0, 0 }, BUTTON_SIMPLE_PARAM(0, 0), BUTTON_EMPTY(),
-      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    { { EditorSlotKind::Action, 0, 0 }, BUTTON_EMPTY(), BUTTON_SIMPLE_PARAM(0, 0),
+        BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 // "Env": amplitude envelope.
@@ -131,12 +132,12 @@ EditorRompler::EditorRompler() {
     theme_.buttonIndicatorInactive = COLOR_BLACK;
 
     theme_.oscilloX = 40;
-    theme_.oscilloY = 160;
+    theme_.oscilloY = 144;
     theme_.oscilloW = 124;
     theme_.oscilloH = 80;
 
     theme_.meterRect.x = 185;
-    theme_.meterRect.y = 160;
+    theme_.meterRect.y = 144;
     theme_.meterRect.w = 15;
     theme_.meterRect.h = 80;
     theme_.meterVertical = true;
@@ -318,23 +319,25 @@ void EditorRompler::displayParamValue(int encoder, TFT_COLOR color) {
     tft_->setCharColor(color);
 
     if (slot.kind == EditorSlotKind::Action) {
-        // Sample browser: show the current file name (first 5 chars fit).
+        // Sample browser: show the full base name. An 8.3 base is at most 8
+        // chars, which exactly fills E1's 88px large-font column, so all chars
+        // of the name are shown without overlapping E2.
         int cur = romplerCurrentSample();
         const char* name = romplerSampleName(cur);
         if (cur < 0 || name[0] == 0) {
-            tft_->print("-----");
+            tft_->print("-----   ");
         } else {
-            // Show the base name only (drop the ".wav" extension).
-            char buf[6];
+            // Base name only (drop the ".wav" extension), padded to 8.
+            char buf[9];
             int k = 0;
-            while (k < 5 && name[k] != 0 && name[k] != '.') {
+            while (name[k] != 0 && name[k] != '.' && k < 8) {
                 buf[k] = name[k];
                 k++;
             }
-            while (k < 5) {
+            while (k < 8) {
                 buf[k++] = ' ';
             }
-            buf[5] = 0;
+            buf[8] = 0;
             tft_->print(buf);
         }
         return;
@@ -392,9 +395,11 @@ void EditorRompler::encoderTurned(int encoder, int ticks) {
             cur = 0; // first selection
         } else {
             cur += ticks;
-            cur %= count;
+            // Clamp at both ends: do not wrap around the list.
             if (cur < 0) {
-                cur += count;
+                cur = 0;
+            } else if (cur >= count) {
+                cur = count - 1;
             }
         }
         if (romplerLoadSample(cur)) {
@@ -556,7 +561,7 @@ void EditorRompler::slowTick() {
     buf[n++] = ' ';
     buf[n] = 0;
 
-    tft_->setCursorInPixel(60, 246);
+    tft_->setCursorInPixel(60, 240);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(color);
     tft_->printSmallChars(buf);

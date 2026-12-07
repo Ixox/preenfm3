@@ -362,8 +362,8 @@ menu has three sub-pages, each with its own bottom buttons.
 
 | Encoder | Control |
 |---|---|
-| E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). |
-| E2 | Root note |
+| E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). Shows the full 8.3 base name. |
+| E4 | Root note |
 
 **Sample → Env**
 
@@ -388,6 +388,10 @@ immediately: playback start/loop-wrap uses `start`, one-shot/loop stop uses
 The browser scans `0:/samples` once with `f_opendir`/`f_readdir` (case-insensitive
 `.wav` extension, up to `ROMPLER_MAX_FILES` = 32 files), caches the names, and
 `romplerLoadSample(index)` builds the full path and calls the Phase 2/3 loader.
+The cached list is then **sorted alphabetically** (shared `selectionSort()` in
+`preen_lib/include/SelectionSort.h`, same algorithm as the bank listing), and the
+current selection is re-mapped to the loaded file so a rescan does not move the
+highlight. The browser **does not wrap**: E1 stops at the first/last sample.
 The selected name is shown under E1 (first 5 chars, big font).
 
 **Waveform instead of the live oscilloscope.** The ROM engine returns
