@@ -183,6 +183,14 @@ public:
     bool changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks);
     bool changeCurrentMicroTiming(int instrument, int start, int end, int ticks);
     bool changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks);
+    // Window edits: applied to every tie run that overlaps [first, last), so a
+    // large cursor edits all the blocks under it. A run that starts before the
+    // window is edited whole. They return false when nothing moved.
+    bool changeWindowNotes(int instrument, int first, int last, int ticks);
+    bool changeWindowVelocity(int instrument, int first, int last, int ticks);
+    bool changeWindowMicroTiming(int instrument, int first, int last, int ticks);
+    bool changeWindowGate(int instrument, int first, int last, int ticks);
+    bool changeWindowProbability(int instrument, int first, int last, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
 
     uint8_t stepGate(int sequence, int step);

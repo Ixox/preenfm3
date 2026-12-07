@@ -149,8 +149,9 @@ private:
     bool editPageHasAltMode(SeqPage page) const;
     void applyTrackAction(int track, int ticks);
     void drawCursorColumn(int step);
-    void eraseCursorColumn(int step);
-    void syncCursorToPlayhead();
+    void drawPlayheadColumn(int step);
+    void redrawStepBand(int row);
+    void syncPlayhead();
     int stepBlockHeight(int barH, int velocity);
     void drawStepBlock(int x, int baseline, int width, int blockH, bool chord, bool mayDrop, int gateLineX, int gateLineW);
     void drawStepBlockAt(int step);
@@ -168,6 +169,15 @@ private:
         int barH;
     };
     bool stepRunGeometry(int step, StepRunGeometry& g);
+    // Tie runs overlapping [first, last): the blocks the cursor covers.
+    int stepWindowRunCount(int first, int last);
+    // True when the cursor covers several blocks (or one that does not start on
+    // the cursor step): the note encoders then apply relative changes to all.
+    bool stepWindowIsRelative();
+    void applyRelativeStepEdit(int encoder, int ticks);
+    int relativeMaxDelta(int encoder) const;
+    void checkStepDeltas();
+    void resetStepDeltas();
     void displayPopup(int color, const char* text, uint8_t length);
     void drawStepReadout();
     void drawRowFrame(int instrument, int row);
@@ -190,6 +200,17 @@ private:
     int stepCursor_;
     int stepSize_;
     int stepRedrawSequenceIndex_;
+    // Yellow position marker, independent from the edit cursor: it follows the
+    // transport (and the beat bar) and is -1 when there is no position.
+    int playheadStep_;
+    // Relative edit accumulators for E4/E5/E6 when the cursor covers several
+    // blocks. Cleared as soon as the cursor window changes.
+    int8_t stepDelta_[3];
+    int8_t stepDeltaInstrument_;
+    int stepDeltaCursor_;
+    int stepDeltaSize_;
+    uint8_t stepDeltaState_;
+    int stepDeltaSeq_;
 };
 
 #endif

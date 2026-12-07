@@ -77,6 +77,15 @@ ScreenSequencer::ScreenSequencer() {
     stepSize_ = 1;
     stepCursor_ = 0;
     stepRedrawSequenceIndex_ = 0;
+    playheadStep_ = -1;
+    stepDelta_[0] = 0;
+    stepDelta_[1] = 0;
+    stepDelta_[2] = 0;
+    stepDeltaInstrument_ = -1;
+    stepDeltaCursor_ = -1;
+    stepDeltaSize_ = 0;
+    stepDeltaState_ = 0;
+    stepDeltaSeq_ = -1;
 }
 
 void ScreenSequencer::setSequencer(Sequencer* sequencer) {
@@ -354,13 +363,16 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         break;
     }
     case 8: {
-        // Cursor sits low in the gap below each row's baseline (below the beat
-        // ticks) so it never overlaps blocks or ticks.
+        // The edit cursor and the playhead share one 4 px band in the gap below
+        // each row's baseline (below the beat ticks). Drawn in that order, so the
+        // playhead covers the cursor when they sit on the same step.
         for (int r = 0; r < bars; r++) {
             int baseline = SEQ_GRID_TOP + r * rowH + barH;
             tft_->fillArea(SEQ_GRID_X, baseline + SEQ_CURSOR_Y_OFF, SEQ_GRID_W, SEQ_CURSOR_H, SEQ_COLOR_BG);
         }
+        playheadStep_ = (sequencer_->getPrecount() > 0) ? -1 : sequencer_->getCurrentStep(instrument);
         drawCursorColumn(stepCursor_);
+        drawPlayheadColumn(playheadStep_);
         break;
     }
     }
@@ -562,6 +574,37 @@ static void formatPercent4(char* buf, int value) {
     buf[n] = 0;
 }
 
+// Signed relative value padded to the 4-character value fields: "+24 ",
+// "-100", "0   ", and "+50%", "-50%", "0%  " for percentages.
+static void formatSigned4(char* buf, int value, bool percent) {
+    int n = 0;
+    if (value < 0) {
+        buf[n++] = '-';
+        value = -value;
+    } else if (value > 0) {
+        buf[n++] = '+';
+    }
+    char tmp[4];
+    int t = 0;
+    if (value == 0) {
+        tmp[t++] = '0';
+    } else {
+        while (value > 0 && t < 4) {
+            tmp[t++] = (char)('0' + value % 10);
+            value /= 10;
+        }
+    }
+    while (t > 0) {
+        buf[n++] = tmp[--t];
+    }
+    if (percent) {
+        buf[n++] = '%';
+    }
+    while (n < 4) {
+        buf[n++] = ' ';
+    }
+    buf[n] = 0;
+}
 
 // Direct redraw of the value changed by `encoder` on the Groove page (the
 // focused block only).
@@ -635,8 +678,7 @@ void ScreenSequencer::drawSeqValue(int instrument, int encoder) {
         drawSeqDefaultsValue(encoder);
         return;
     }
-    int topHeaderY = SEQ_EDIT_TOP_HEADER_Y + 4;
-    int topRow1Y = topHeaderY + SEQ_EDIT_ROW_HEADER_ROW1_DY + 4;
+    int topRow1Y = SEQ_EDIT_TOP_HEADER_Y + SEQ_EDIT_ROW_HEADER_ROW1_DY;
     int seq = sequencer_->getInstrumentStepSeq(instrument);
 
     switch (encoder) {
@@ -863,8 +905,9 @@ void ScreenSequencer::drawPatternPage(int instrument) {
 void ScreenSequencer::drawHelpPage() {
     static const char* const trackLines[] = {"Tab: Inst/Seq/Mute", "Inst: E1 Pattern", "Inst: E4 Seq",    "Inst: E5 Rec",
                                              "Inst: E6 Mute",      "Seq/Mute: E1-E6",  "Btn5: Rec toggle", "Hold Prev/Next"};
-    static const char* const stepsLines[] = {"Tab: toggle S1/S2", "S1: Note Velo Ratc", "S2: start end Proba", "E1 Cursor E2 Size",
-                                             "E3 Seq number",     "SEQ+E1/E2 Scrub",  "Btn5: Del/hold all", "Run: live record"};
+    static const char* const stepsLines[] = {"Tab: toggle S1/S2",  "S1: Note Velo Ratc", "S2: start end Proba",
+                                             "E1 Cursor E2 Size E3 Seq", "SEQ+E1/E2 Scrub playhead", "Btn5: Del / hold all",
+                                             "Run: edit + record", "Multi: rel all, green"};
     static const char* const grooveLines[] = {"E1-E5: top block", "Clock Tempo Swing", "Precount Resolut", "Btn5: bottom block",
                                               "E1-E5: bottom",    "Metro Vol Instr",   "Note bar / beat", "GM 36 BD 42 HH"};
     static const char* const seqLines[] = {"E1 Seq number", "E2 Length",         "E3 Resolution", "E4 Copy  E5 Paste",
@@ -1143,6 +1186,128 @@ bool ScreenSequencer::stepRunGeometry(int step, StepRunGeometry& g) {
     return true;
 }
 
+// Number of tie runs (blocks) that overlap [first, last). A run that starts
+// before `first` is counted once.
+int ScreenSequencer::stepWindowRunCount(int first, int last) {
+    int instrument = synthState_->getCurrentTimbre();
+    StepSeqValue* sequence = sequencer_->stepGetSequence(instrument);
+    int resolution = sequencer_->getInstrumentResolution(instrument);
+    int length = sequencer_->getInstrumentLength(instrument);
+    if (last > length) {
+        last = length;
+    }
+
+    int count = 0;
+    int s = first < 0 ? 0 : first;
+    while (s < last) {
+        if ((sequence[s].full & 0xffffff00) == 0l) {
+            s++;
+            continue;
+        }
+        int rowStart = (s / resolution) * resolution;
+        int rowEnd = rowStart + resolution;
+        int start = s;
+        while (start > rowStart && stepTiedToPrevious(sequence, start)) {
+            start--;
+        }
+        int end = s;
+        while (end + 1 < rowEnd && stepTiedToPrevious(sequence, end + 1)) {
+            end++;
+        }
+        count++;
+        s = end + 1;
+    }
+    return count;
+}
+
+// The relative mode is used as soon as the cursor covers several blocks, or a
+// single block that does not start on the cursor step. A single block starting
+// on the cursor keeps the absolute edit, and an empty window does nothing.
+bool ScreenSequencer::stepWindowIsRelative() {
+    if (seqPage_ != SEQ_PAGE_STEPS) {
+        return false;
+    }
+    int runs = stepWindowRunCount(stepCursor_, stepCursor_ + stepSize_);
+    if (runs == 0) {
+        return false;
+    }
+    if (runs > 1) {
+        return true;
+    }
+    StepRunGeometry run;
+    return !(stepRunGeometry(stepCursor_, run) && run.start == stepCursor_);
+}
+
+// Largest pending relative change of each encoder: notes ±24, velocity ±100,
+// the three percentages ±50.
+int ScreenSequencer::relativeMaxDelta(int encoder) const {
+    if (stepState_ != 0) {
+        return 50;
+    }
+    return (encoder == 3) ? 24 : 100;
+}
+
+void ScreenSequencer::resetStepDeltas() {
+    int instrument = synthState_->getCurrentTimbre();
+    stepDelta_[0] = 0;
+    stepDelta_[1] = 0;
+    stepDelta_[2] = 0;
+    stepDeltaInstrument_ = (int8_t)instrument;
+    stepDeltaCursor_ = stepCursor_;
+    stepDeltaSize_ = stepSize_;
+    stepDeltaState_ = stepState_;
+    stepDeltaSeq_ = sequencer_->getInstrumentStepSeq(instrument);
+}
+
+// The accumulators only make sense for one cursor window: any change of
+// instrument, sequence, cursor position, cursor size or state clears them.
+void ScreenSequencer::checkStepDeltas() {
+    int instrument = synthState_->getCurrentTimbre();
+    if (stepDeltaInstrument_ != (int8_t)instrument || stepDeltaCursor_ != stepCursor_ || stepDeltaSize_ != stepSize_ ||
+        stepDeltaState_ != stepState_ || stepDeltaSeq_ != sequencer_->getInstrumentStepSeq(instrument)) {
+        resetStepDeltas();
+    }
+}
+
+// One encoder tick in relative mode: the pending delta moves by `ticks`, the
+// blocks under the cursor move with it, and the delta stops at its range end.
+void ScreenSequencer::applyRelativeStepEdit(int encoder, int ticks) {
+    if (stepState_ == 0 && encoder == 5) {
+        // Ratchet has no multi-block meaning.
+        return;
+    }
+
+    int instrument = synthState_->getCurrentTimbre();
+    int8_t& delta = stepDelta_[encoder - 3];
+    int maxDelta = relativeMaxDelta(encoder);
+    int target = delta + ticks;
+    if (target > maxDelta) {
+        target = maxDelta;
+    } else if (target < -maxDelta) {
+        target = -maxDelta;
+    }
+    if (target == delta) {
+        return;
+    }
+    int step = target - delta;
+
+    bool changed;
+    if (encoder == 3) {
+        changed = (stepState_ == 0) ? sequencer_->changeWindowNotes(instrument, stepCursor_, stepCursor_ + stepSize_, step)
+                                    : sequencer_->changeWindowMicroTiming(instrument, stepCursor_, stepCursor_ + stepSize_, step);
+    } else if (encoder == 4) {
+        changed = (stepState_ == 0) ? sequencer_->changeWindowVelocity(instrument, stepCursor_, stepCursor_ + stepSize_, step)
+                                    : sequencer_->changeWindowGate(instrument, stepCursor_, stepCursor_ + stepSize_, step);
+    } else {
+        changed = sequencer_->changeWindowProbability(instrument, stepCursor_, stepCursor_ + stepSize_, step);
+    }
+    if (!changed) {
+        return;
+    }
+    delta = (int8_t)target;
+    refreshStepBlock(stepCursor_, stepCursor_ + stepSize_);
+}
+
 // Direct draws bypass the state machine, so they are only safe when no refresh
 // is in flight and the TFT action ring is not busy (it has no overflow check;
 // interleaving can corrupt a fillArea's size). Otherwise fall back to a full
@@ -1219,6 +1384,9 @@ void ScreenSequencer::displayPopup(int color, const char* text, uint8_t length) 
 }
 
 void ScreenSequencer::drawStepReadout() {
+    // Relative changes only belong to one cursor window.
+    checkStepDeltas();
+
     // Two rows: parameter names (yellow) and their value (white), left aligned
     // in three columns. The Steps tab has two states; both rows change with it.
     static const int x[3] = {SEQ_READOUT_F1_X, SEQ_READOUT_F2_X, SEQ_READOUT_F3_X};
@@ -1234,6 +1402,28 @@ void ScreenSequencer::drawStepReadout() {
     for (int i = 0; i < 3; i++) {
         tft_->setCursorInPixel(x[i], SEQ_READOUT_LABEL_Y);
         tft_->printSmallChars(names[i]);
+    }
+
+    // Several blocks under the cursor: the encoders apply relative changes to
+    // all of them, so the readout shows the pending change in green. Ratchet has
+    // no multi-block meaning.
+    if (stepWindowIsRelative()) {
+        tft_->setCharColor(SEQ_COLOR_ON);
+        char rel[8];
+        for (int i = 0; i < 3; i++) {
+            if (state1 && i == 2) {
+                continue;
+            }
+            formatSigned4(rel, stepDelta_[i], !state1);
+            tft_->setCursorInPixel(x[i], SEQ_READOUT_VALUE_Y);
+            tft_->printSmallChars(rel);
+        }
+        if (state1) {
+            tft_->setCharColor(SEQ_COLOR_TEXT_DISABLED);
+            tft_->setCursorInPixel(x[2], SEQ_READOUT_VALUE_Y);
+            tft_->printSmallChars(" -  ");
+        }
+        return;
     }
 
     // Note parameters belong to the run that starts on this step. A tie step or
@@ -1352,21 +1542,16 @@ void ScreenSequencer::drawRowFrame(int instrument, int row) {
 void ScreenSequencer::redrawRow(int row) {
     int instrument = synthState_->getCurrentTimbre();
     int bars = sequencer_->getNumberOfBars(instrument);
-    int resolution = sequencer_->getInstrumentResolution(instrument);
     int rowH = gridRowH(bars);
     int rowTop = SEQ_GRID_TOP + row * rowH;
 
-    // Clear this row's whole band (blocks reach one px above rowTop; the
-    // cursor lives low in the gap below the baseline).
+    // Clear this row's whole band (blocks reach one px above rowTop; both
+    // markers live low in the gap below the baseline).
     tft_->fillArea(SEQ_GRID_X, rowTop - 1, SEQ_GRID_W, rowH + 1, SEQ_COLOR_BG);
 
     drawRowFrame(instrument, row);
     redrawRowBlocks(row);
-
-    // Cursor, if it is on this row.
-    if ((stepCursor_ / resolution) == row) {
-        drawCursorColumn(stepCursor_);
-    }
+    redrawStepBand(row);
 }
 
 void ScreenSequencer::refreshEditedSteps(int firstStep, int lastStep) {
@@ -1781,10 +1966,9 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         }
         return;
     case SEQ_PAGE_STEPS:
-        // Running locks the page: notes only arrive through live recording.
-        if (sequencer_->isRunning()) {
-            return;
-        }
+        // The page stays editable while the transport runs: the grey cursor is
+        // independent from the yellow playhead, and live recording keeps
+        // writing at the playhead.
         break;
     default:
         return;
@@ -1795,10 +1979,13 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
 
     // Note parameters belong to the run that starts on the cursor step: on a
     // tie step the readout shows no value and E4/E5/E6 do nothing. An empty
-    // step has no run either, but E4 still creates a note there.
+    // step has no run either, but E4 still creates a note there. Several blocks
+    // under the cursor use the relative edit instead.
     StepRunGeometry run;
     bool runStart = stepRunGeometry(stepCursor_, run) && run.start == stepCursor_;
     bool emptyStep = (sequencer_->getStepData(instrument, stepCursor_) & 0xffffff00) == 0;
+    checkStepDeltas();
+    bool relative = stepWindowIsRelative();
 
     switch (encoder) {
     case 0: {
@@ -1851,6 +2038,10 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         break;
     }
     case 3: // E4: note (state 1) / micro-timing (state 2)
+        if (relative) {
+            applyRelativeStepEdit(3, ticks);
+            break;
+        }
         // An empty step can take a new note; everything else needs a run.
         if (!runStart && !(emptyStep && stepState_ == 0)) {
             break;
@@ -1869,6 +2060,10 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         }
         break;
     case 4: // E5: velocity (state 1) / gate (state 2)
+        if (relative) {
+            applyRelativeStepEdit(4, ticks);
+            break;
+        }
         if (!runStart) {
             break;
         }
@@ -1884,6 +2079,10 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         }
         break;
     case 5: // E6: ratchet (state 1) / probability (state 2)
+        if (relative) {
+            applyRelativeStepEdit(5, ticks);
+            break;
+        }
         if (!runStart) {
             break;
         }
@@ -1948,13 +2147,9 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
                 sequencer_->stop();
             } else {
                 sequencer_->start();
-                // Running locks the page: the cursor follows the playhead and
-                // starts at its smallest size.
-                if (seqPage_ == SEQ_PAGE_STEPS) {
-                    stepSize_ = 1;
-                    stepCursor_ = sequencer_->getPrecount() > 0 ? 0 : sequencer_->getCurrentStep(synthState_->getCurrentTimbre());
-                    refreshStepCursor();
-                }
+                // The transport only moves the playhead; the edit cursor and
+                // its size are left alone.
+                syncPlayhead();
             }
             refreshPlayButton();
             refresh(17, 17);
@@ -1966,9 +2161,6 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
                 // The arm is exclusive: every row can change.
                 refresh(14, 1);
             } else if (seqPage_ == SEQ_PAGE_STEPS) {
-                if (sequencer_->isRunning()) {
-                    return;
-                }
                 // Nothing under the cursor: use the press to move forward one
                 // block instead, like E1 turned right.
                 int length = sequencer_->getInstrumentLength(instrument);
@@ -2020,8 +2212,9 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
 void ScreenSequencer::rewindToStart() {
     sequencer_->stop();
     sequencer_->rewind();
+    // Rewind moves the transport, so the playhead goes back to step 1; the edit
+    // cursor is independent and stays where it is.
     if (seqPage_ == SEQ_PAGE_STEPS) {
-        stepCursor_ = 0;
         refresh(17, 8);
     } else {
         refresh(17, 17);
@@ -2035,15 +2228,9 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
         return;
     }
 
-    // The STEPS page is read-only while the transport runs.
-    bool stepsLocked = (seqPage_ == SEQ_PAGE_STEPS && sequencer_->isRunning());
-
     if (button == BUTTON_PREVIOUS_INSTRUMENT) {
         // "-" button: copy the pattern, or the notes under the cursor (or the
         // whole sequence) on the other pages.
-        if (stepsLocked) {
-            return;
-        }
         if (seqPage_ == SEQ_PAGE_PATTERN) {
             sequencer_->copyPattern();
             displayPopup(SEQ_COLOR_ON, "Copy Patt", 9);
@@ -2065,9 +2252,6 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
     if (button == BUTTON_NEXT_INSTRUMENT) {
         // "+" button: paste the pattern, or the copied notes at the cursor,
         // leaving the rest.
-        if (stepsLocked) {
-            return;
-        }
         if (seqPage_ == SEQ_PAGE_PATTERN) {
             if (sequencer_->hasCopiedPattern()) {
                 sequencer_->pastePattern();
@@ -2087,13 +2271,10 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
         int index = button - BUTTON_SWITCH_1;
         // Long press is context-dependent on the current page.
         if (index == 3) {
-            // Play button long press: stop + rewind (and the cursor with it).
+            // Play button long press: stop + rewind.
             rewindToStart();
         } else if (index == 4 && seqPage_ == SEQ_PAGE_STEPS) {
             // Delete button long press: clear the whole sequence.
-            if (sequencer_->isRunning()) {
-                return;
-            }
             sequencer_->stepClearAll(instrument);
             refreshStepSeq();
         }
@@ -2122,7 +2303,7 @@ void ScreenSequencer::encoderTurnedWhileButtonPressed(int encoder, int ticks, in
             // SEQ + E2: scrub the playhead 1/4 bar.
             sequencer_->movePosition(synthState_->getCurrentTimbre(), ticks * 256);
         }
-        syncCursorToPlayhead();
+        syncPlayhead();
         displayBeat();
     }
 }
@@ -2143,13 +2324,15 @@ void ScreenSequencer::twoButtonsPressed(int button1, int button2) {
     }
     if (barButton >= BUTTON_SWITCH_1 && barButton <= BUTTON_SWITCH_4) {
         sequencer_->goToBar(barButton - BUTTON_SWITCH_1 + 1);
-        syncCursorToPlayhead();
+        syncPlayhead();
         displayBeat();
     }
 }
 
-// The user cursor is the only position marker: while the transport runs it
-// follows the playhead, and the encoders are locked.
+// Two independent position markers share the band under each row's baseline:
+// the grey edit cursor (E1/E2 move it) and the yellow playhead (it follows the
+// transport and the beat bar). They use the same rect, so the playhead covers
+// the cursor when both are on the same step.
 void ScreenSequencer::drawCursorColumn(int step) {
     int instrument = synthState_->getCurrentTimbre();
     int bars = sequencer_->getNumberOfBars(instrument);
@@ -2170,10 +2353,10 @@ void ScreenSequencer::drawCursorColumn(int step) {
     if (width > maxWidth) {
         width = maxWidth;
     }
-    tft_->fillArea(SEQ_GRID_X + col * cellW, baseline + SEQ_CURSOR_Y_OFF, width, SEQ_CURSOR_H, SEQ_COLOR_ACCENT);
+    tft_->fillArea(SEQ_GRID_X + col * cellW, baseline + SEQ_CURSOR_Y_OFF, width, SEQ_CURSOR_H, SEQ_COLOR_TEXT_DIM);
 }
 
-void ScreenSequencer::eraseCursorColumn(int step) {
+void ScreenSequencer::drawPlayheadColumn(int step) {
     int instrument = synthState_->getCurrentTimbre();
     int bars = sequencer_->getNumberOfBars(instrument);
     int resolution = sequencer_->getInstrumentResolution(instrument);
@@ -2182,25 +2365,56 @@ void ScreenSequencer::eraseCursorColumn(int step) {
     }
     int rowH = gridRowH(bars);
     int barH = gridBarH(bars);
+    int cellW = gridCellW(resolution);
     int row = step / resolution;
+    int col = step % resolution;
     int baseline = SEQ_GRID_TOP + row * rowH + barH;
-    tft_->fillArea(SEQ_GRID_X, baseline + SEQ_CURSOR_Y_OFF, SEQ_GRID_W, SEQ_CURSOR_H, SEQ_COLOR_BG);
+    int inset = (cellW > 2) ? 2 : 1;
+    tft_->fillArea(SEQ_GRID_X + col * cellW, baseline + SEQ_CURSOR_Y_OFF, cellW - inset, SEQ_CURSOR_H, SEQ_COLOR_ACCENT);
 }
 
-// Move the cursor to the playhead without touching the encoders.
-void ScreenSequencer::syncCursorToPlayhead() {
+// Repaint the marker band of one row. The cursor and the playhead share the
+// same band, so the whole band is cleared first and both are drawn again: when
+// they collide (same step) the playhead covers the cursor, and the cursor comes
+// back as soon as one of them moves.
+void ScreenSequencer::redrawStepBand(int row) {
+    int instrument = synthState_->getCurrentTimbre();
+    int bars = sequencer_->getNumberOfBars(instrument);
+    int resolution = sequencer_->getInstrumentResolution(instrument);
+    int rowH = gridRowH(bars);
+    int barH = gridBarH(bars);
+    int baseline = SEQ_GRID_TOP + row * rowH + barH;
+    tft_->fillArea(SEQ_GRID_X, baseline + SEQ_CURSOR_Y_OFF, SEQ_GRID_W, SEQ_CURSOR_H, SEQ_COLOR_BG);
+    if ((stepCursor_ / resolution) == row) {
+        drawCursorColumn(stepCursor_);
+    }
+    if (playheadStep_ >= 0 && (playheadStep_ / resolution) == row) {
+        drawPlayheadColumn(playheadStep_);
+    }
+}
+
+// Move the playhead to the transport position. The edit cursor is untouched.
+void ScreenSequencer::syncPlayhead() {
     if (seqPage_ != SEQ_PAGE_STEPS || sequencer_->getPrecount() > 0) {
         return;
     }
-    int inst = synthState_->getCurrentTimbre();
-    int step = sequencer_->getCurrentStep(inst);
-    if (step == stepCursor_) {
+    int instrument = synthState_->getCurrentTimbre();
+    int step = sequencer_->getCurrentStep(instrument);
+    if (step == playheadStep_) {
         return;
     }
-    eraseCursorColumn(stepCursor_);
-    stepCursor_ = step;
-    drawCursorColumn(stepCursor_);
-    drawStepReadout();
+    int oldStep = playheadStep_;
+    playheadStep_ = step;
+    int resolution = sequencer_->getInstrumentResolution(instrument);
+    if (oldStep >= 0) {
+        int oldRow = oldStep / resolution;
+        int newRow = step / resolution;
+        // Same row: a single repaint is enough and it redraws both markers.
+        if (oldRow != newRow) {
+            redrawStepBand(oldRow);
+        }
+    }
+    redrawStepBand(step / resolution);
 }
 
 void ScreenSequencer::sequencerStepTic() {
@@ -2210,7 +2424,7 @@ void ScreenSequencer::sequencerStepTic() {
     if (*refreshStatusP_ != 0 || tft_->getNumberOfPendingActions() > 0) {
         return;
     }
-    syncCursorToPlayhead();
+    syncPlayhead();
 }
 
 void ScreenSequencer::newNoteEntered() {

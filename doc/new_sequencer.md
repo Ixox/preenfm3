@@ -544,6 +544,10 @@ nothing. On an empty step only E4 (state 1) works, and it creates a note there
 using the [SEQ page](#seq-page-button-4) defaults (`Velo M` + the four
 expression defaults).
 
+When the cursor covers **several blocks** the encoders switch to the
+[multi-block relative edit](#multi-block-relative-edit): E4/E5/E6 then move every
+block under the cursor by the same relative amount.
+
 The partial chord is flushed by `Sequencer::cleanCurrentState()`, called on every
 tab change and on every synth-mode change.
 
@@ -585,7 +589,7 @@ Blocks grow up from the baseline; the gate line sits above the block:
  block bottom ....... baseline - 1     (flush on the baseline)
  baseline ........... baseline         (1 px white)
  beat ticks ......... baseline - 3 .. -1   (1 px wide, at each beat)
- cursor ............. baseline + 1 .. +4   (CURSOR_H = 4)
+ cursor / playhead .. baseline + 1 .. +4   (CURSOR_H = 4, same rect)
 ```
 
 Block height reserves 3 px at the top of the row so the gate line always fits,
@@ -593,36 +597,50 @@ and a quarter of the height is fixed so a very low velocity stays visible
 (`maxH = barH - 3`, `blockH = maxH/4 + velocity * (maxH - maxH/4) / 127`,
 i.e. 26 / 11 / 4 px minimum for 1 / 2 / 4 bars).
 
-Keeping ticks and cursor at fixed, separate offsets is what stops the tick size
-from changing as notes are edited or the cursor moves.
+Keeping ticks and the markers at fixed offsets is what stops the tick size from
+changing as notes are edited or the markers move.
 
-#### Playhead = the cursor
+#### Playhead and edit cursor
 
-There is **no separate red playhead**. The yellow cursor is the position
-marker:
+The STEPS page has **two independent position markers**. They share the **same
+rect**: the 4 px band in the gap below each row's baseline (`baseline + 1`,
+`CURSOR_H`), i.e. the note-block footprint.
 
-- while the transport is **stopped**, it is the edit cursor (encoders move it);
-- while the transport **runs**, it follows the playhead: `sequencerStepTic()`
-  calls `syncCursorToPlayhead()`, which erases the old cursor strip and draws
-  the new one on each step change (plus the readout), never a full grid redraw.
+- **Edit cursor** (`stepCursor_`, gray `SEQ_COLOR_TEXT_DIM`): the only thing
+  E1/E2 move. It is the target of the readout, of E4/E5/E6 (absolute or
+  multi-block relative), of `Del`, of copy/paste and of step recording. It never
+  moves on its own.
+- **Playhead** (`playheadStep_`, yellow `SEQ_COLOR_ACCENT`): follows the
+  transport, i.e. the same position as the yellow cell of the beat bar. It is
+  always drawn, running or stopped, so scrubbing is visible; it is hidden during
+  the precount.
 
-Pressing **Play** resets the cursor size to **1** and snaps the cursor to the
-current step; a bar jump (`SEQ`+`1..4`) and a scrub (`SEQ`+`E1/E2`) also move
-it.
+Both are drawn in that order, so **when they collide (same step) the yellow
+playhead covers the cursor**. The band of a row is always cleared and then
+**both** markers are repainted (`redrawStepBand()`), so the cursor reappears as
+soon as either of them leaves the shared step — including when the playhead moves
+to another step **inside the same row**, which repaints the whole band once.
 
-**While running the page is read-only**: the STEPS-page encoders, the delete
-button (short and long press) and the copy/paste long press all do nothing. The
-only thing that changes the grid is live recording of incoming notes.
+`sequencerStepTic()` calls `syncPlayhead()`, which repaints only the marker
+bands whose row changed (never a full grid redraw). Play, stop, rewind, a bar
+jump (`SEQ`+`1..4`) and a scrub (`SEQ`+`E1/E2`) move **only** the playhead: they
+no longer touch the cursor or its size.
+
+**The page stays editable while the transport runs.** The encoders, `Del`,
+the clear long press and copy/paste act on the cursor at any time; only the
+recording target depends on the transport: running records **live** into the
+step grid at the playhead, stopped records **step by step** at the cursor.
 
 #### Cursor
 
-- **Cursor**: `CURSOR_H` (4 px) tall yellow bar low in the gap **below each
+- **Cursor**: `CURSOR_H` (4 px) tall gray bar low in the gap **below each
   row's baseline** (`baseline + 1`, flush under the beat ticks), width
   `stepSize * cellW - 2` — the **same footprint as the note block**, so it sits
   exactly under it, starting at `x(stepCursor)`, on the cursor's own row. It sits
   in the gap under the bars so it never overlaps the velocity blocks. Moving the
-  cursor redraws only the old and new cursor rects. It is also the playhead (see
-  above).
+  cursor redraws only the marker bands of the old and new rows. The yellow
+  playhead uses the same rect (see
+  [Playhead and edit cursor](#playhead-and-edit-cursor)).
 
   A block **never crosses a bar**: `stepCursor_ % resolution` is always a
   multiple of `stepSize_` (growing the size snaps the cursor down into the block
@@ -709,6 +727,59 @@ baseline, which shows the loop layout.
     a tie step or an empty step the yellow names stay but all three values are
     `-` in a darker grey, and E4/E5/E6 do nothing.
 
+  **Multi-block mode** — when the cursor covers **more than one block**, or a
+  single block that does **not start on the cursor step**, the readout switches to
+  a **relative** display: the names stay yellow, the values turn **green**
+  (`SEQ_COLOR_ON`) and show the **pending change** of the current cursor window
+  instead of an absolute value:
+
+  ```
+  Note  Velocity   Ratchet        start> <end     Proba
+  +3    -12        -             0%     -50%     0%
+  ```
+
+  - The pending change is the accumulated encoder movement of the current window,
+    clamped to its range (see [Multi-block relative edit](#multi-block-relative-edit)).
+  - `Ratchet` has no multi-block meaning: it stays `-` in a darker grey and E6
+    does nothing in state 1.
+  - The pending change returns to `0` as soon as the cursor moves, changes size,
+    or the instrument, the sequence or the Steps state changes.
+
+#### Multi-block relative edit
+
+A **block** is a tie run, so a cursor can cover 0, 1 or several of them. The
+number of blocks under the cursor decides what E4/E5/E6 do:
+
+| Blocks under the cursor | Behaviour |
+|---|---|
+| 0 | unchanged: readout `-`, nothing editable (E4 state 1 still creates a note on an empty step) |
+| 1, starting on the cursor step | unchanged: absolute edit of that block |
+| 1, starting before the cursor, or 2+ | **relative edit** of every block the cursor covers |
+
+The relative edit (`Sequencer::changeWindowNotes/Velocity/MicroTiming/Gate/Probability`)
+walks the runs that overlap `[stepCursor_, stepCursor_ + stepSize_)` and applies
+the same change to all of them. A run that starts **before** the cursor is edited
+**whole**, so a large cursor starting in empty steps still reaches the block it
+touches.
+
+| Encoder | Parameter | Range of the pending change |
+|---|---|---|
+| state 1 E4 | note (transpose) | **-24 .. +24** |
+| state 1 E5 | velocity | **-100 .. +100** |
+| state 1 E6 | ratchet | not available (`-`) |
+| state 2 E4 | `start>` micro-timing | **-50 .. +50** |
+| state 2 E5 | `<end` gate | **-50 .. +50** |
+| state 2 E6 | `Proba` | **-50 .. +50** |
+
+- Each detent applies its `±1` to the data **and** to the pending change, so
+  turning back by the same amount restores the original values.
+- A note is never pushed out of `1..127`: if **any** note of a block would leave
+  the range, that turn moves **nothing at all** (the whole window is left
+  untouched, so chord intervals are preserved) and the pending change does not
+  move either. Velocity clamps to `1..127`, the percentages to their own range.
+- Only the affected blocks are repainted (`refreshStepBlock()`); the tie
+  structure never changes, so no full refresh is needed.
+
 #### Encoders and keys
 
 The bottom buttons are **page tabs** (see [Page tabs](#page-tabs)), so they are
@@ -719,12 +790,12 @@ not step actions. Step actions use the encoders and long presses:
 | E1 | move cursor by one block (`stepSize` steps per tick, wraps within the sequence) |
 | E2 | cursor size (1, 2, 4, 8, 16, 32 — clamps to `resolution`, snaps the cursor into its block) |
 | E3 | sequence number 1..20 |
-| **state 1** E4 | note of the cursor step(s) (semitones) |
-| **state 1** E5 | velocity of the cursor step(s) |
-| **state 1** E6 | ratchet of the cursor step(s) (1 = off, 2..4 hits) |
-| **state 2** E4 | micro-timing of the run (0..99 % of a step) |
-| **state 2** E5 | gate of the run (1..100 % of a step, stored on its last step) |
-| **state 2** E6 | probability of the cursor step(s) (0 = 100 %) |
+| **state 1** E4 | note of the cursor step(s): absolute, or a relative transpose of **-24..+24** when several blocks are under the cursor |
+| **state 1** E5 | velocity of the cursor step(s): absolute, or relative **-100..+100** |
+| **state 1** E6 | ratchet of the cursor step(s) (1 = off, 2..4 hits); not available on several blocks |
+| **state 2** E4 | micro-timing of the run (0..99 % of a step), relative **-50..+50** on several blocks |
+| **state 2** E5 | gate of the run (1..100 % of a step, stored on its last step), relative **-50..+50** on several blocks |
+| **state 2** E6 | probability of the cursor step(s) (0 = 100 %), relative **-50..+50** on several blocks |
 | `SEQUENCER` + E1 | scrub the playhead, one beat per detent |
 | `SEQUENCER` + E2 | scrub the playhead, 1/16 bar (64 ticks) per detent |
 | **press active SEQ tab** | cycle state 1 ↔ state 2 |
@@ -758,14 +829,16 @@ As implemented, `refreshSequencerByStep()` splits into a shared header (status
 | 13 | `Note:` value |
 | 12 | `Velo:` + `Gate:` values |
 | 9 | (unused: end line removed) |
-| 8 | cursor |
-| 7 | playhead init + draw |
+| 8 | marker bands: clear both, draw the edit cursor and the playhead |
+| 7 | playhead init |
 | 6..1 | page tabs (`TRACK`, `STEPS`, `GROOVE`, `SEQ`, `PATT`, `HELP`), active highlighted |
 
-The playhead (7) and cursor (8) are also refreshed alone, outside the full
-sequence, on their own small `refresh(a, b)` calls while the grid is unchanged
-(cursor move = `refresh(13, 8)`, so the readout and cursor update together;
-statuses 11/10 are unused gaps).
+The marker bands (8) are also refreshed alone, outside the full sequence, on
+their own small `refresh(a, b)` call while the grid is unchanged (cursor move =
+`refresh(13, 8)`, so the readout and both markers update together; statuses
+11/10 are unused gaps). While the transport runs, `syncPlayhead()` repaints only
+the band of the rows whose playhead step changed, so the cursor is never
+disturbed.
 
 **Partial redraw for step edits.** Editing a step's note, velocity, probability,
 gate or micro-timing redraws only the affected run via `refreshStepBlock()`
@@ -1027,14 +1100,14 @@ encoder-while-held path emits `ENCODER_TURNED_WHILE_BUTTON_PRESSED`
 (`SynthState::encoderTurnedWhileButtonPressed()`). Both are marked "used" so the
 `SEQUENCER` key does not also toggle play/stop.
 
-On the STEPS page the yellow cursor **is** the playhead (see
-[Playhead = the cursor](#playhead--the-cursor)); `sequencerStepTic()` moves it on
-each step change.
+On the STEPS page these combos move the yellow playhead only (see
+[Playhead and edit cursor](#playhead-and-edit-cursor)); the gray edit cursor
+stays where it is, and `sequencerStepTic()` moves the playhead on each step
+change.
 
 A tab long press is **context-dependent**: on the `SEQ` page the `SEQ` tab stops
-and rewinds (with the cursor), on the `STEPS` page the delete button clears the
-whole sequence. Deleting the cursor steps is done with button 5 on the STEPS
-page.
+and rewinds, on the `STEPS` page the delete button clears the whole sequence.
+Deleting the cursor steps is done with button 5 on the STEPS page.
 
 Long press is detected by the encoder driver at 350 ms
 ([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L205)) and is available
@@ -1544,6 +1617,10 @@ save/load cycle.
   patterns compacted to 32/bar (same musical length, sub-32nd detail dropped).
 - **Both sequencers are kept** (`stepNotes` grid + `actions` live take), with
   independent loop lengths and a unified UI (option A).
+- **Large cursor = relative multi-block edit**: every block the cursor covers is
+  moved by the same pending change (note ±24, velocity ±100, start/gate/proba
+  ±50, ratchet unavailable), shown in green in the readout and reset to `0` when
+  the window changes.
 
 ## Open points
 

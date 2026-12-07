@@ -1648,6 +1648,233 @@ bool Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSi
     return createNewNoteIfNeeded(instrument, stepCursor, stepSize);
 }
 
+// --- Window edits -----------------------------------------------------------
+// A window edit is applied to every tie run that overlaps [first, last). Runs
+// never cross a bar, so a run is found by walking inside its bar only.
+
+// True when step `s` continues the note of step `s - 1` in the same bar.
+static bool stepContinuesPrevious(const StepSeqValue* sequence, int s, int resolution) {
+    if (s <= 0 || (s % resolution) == 0) {
+        return false;
+    }
+    if ((sequence[s].full & 0xffffff00) == 0l || (sequence[s - 1].full & 0xffffff00) == 0l) {
+        return false;
+    }
+    if ((sequence[s].values[0] & STEP_TIE_BIT) == 0) {
+        return false;
+    }
+    return sequence[s].values[3] == sequence[s - 1].values[3] && sequence[s].values[4] == sequence[s - 1].values[4] &&
+           sequence[s].values[5] == sequence[s - 1].values[5];
+}
+
+struct SeqStepRun {
+    int start;
+    int end;
+};
+
+// Next non-empty run at or after `s` and before `last`; `s` is advanced past it.
+static bool nextStepRun(const StepSeqValue* sequence, int& s, int last, int resolution, SeqStepRun& run) {
+    while (s < last) {
+        if ((sequence[s].full & 0xffffff00) == 0l) {
+            s++;
+            continue;
+        }
+        int rowStart = (s / resolution) * resolution;
+        int rowEnd = rowStart + resolution;
+        run.start = s;
+        while (run.start > rowStart && stepContinuesPrevious(sequence, run.start, resolution)) {
+            run.start--;
+        }
+        run.end = s;
+        while (run.end + 1 < rowEnd && stepContinuesPrevious(sequence, run.end + 1, resolution)) {
+            run.end++;
+        }
+        s = run.end + 1;
+        return true;
+    }
+    return false;
+}
+
+// Notes stay in 1..127: if one of them would leave the range nothing moves, so
+// the intervals of a chord are preserved.
+bool Sequencer::changeWindowNotes(int instrument, int first, int last, int ticks) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    int resolution = getInstrumentResolution(instrument);
+    int length = getInstrumentLength(instrument);
+    if (last > length) {
+        last = length;
+    }
+    StepSeqValue* sequence = stepNotes[seqNumber];
+
+    SeqStepRun run;
+    int s = first;
+    while (nextStepRun(sequence, s, last, resolution, run)) {
+        for (int st = run.start; st <= run.end; st++) {
+            for (int n = 3; n <= 5; n++) {
+                if (sequence[st].values[n] == 0) {
+                    continue;
+                }
+                int note = sequence[st].values[n] + ticks;
+                // 0 is considered as no note so we don't want 0
+                if (note <= 0 || note > 127) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    s = first;
+    while (nextStepRun(sequence, s, last, resolution, run)) {
+        for (int st = run.start; st <= run.end; st++) {
+            for (int n = 3; n <= 5; n++) {
+                if (sequence[st].values[n] != 0) {
+                    sequence[st].values[n] = (uint8_t)(sequence[st].values[n] + ticks);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool Sequencer::changeWindowVelocity(int instrument, int first, int last, int ticks) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    int resolution = getInstrumentResolution(instrument);
+    int length = getInstrumentLength(instrument);
+    if (last > length) {
+        last = length;
+    }
+    StepSeqValue* sequence = stepNotes[seqNumber];
+
+    bool changed = false;
+    SeqStepRun run;
+    int s = first;
+    while (nextStepRun(sequence, s, last, resolution, run)) {
+        for (int st = run.start; st <= run.end; st++) {
+            if (sequence[st].values[2] == 0) {
+                continue;
+            }
+            int newValue = sequence[st].values[2] + ticks;
+            if (newValue > 127) {
+                newValue = 127;
+            } else if (newValue < 1) {
+                // No zero so that it can be edited
+                newValue = 1;
+            }
+            if (newValue != sequence[st].values[2]) {
+                sequence[st].values[2] = (uint8_t)newValue;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+// Micro-timing only lives on the attack step of a run.
+bool Sequencer::changeWindowMicroTiming(int instrument, int first, int last, int ticks) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    int resolution = getInstrumentResolution(instrument);
+    int length = getInstrumentLength(instrument);
+    if (last > length) {
+        last = length;
+    }
+    StepSeqValue* sequence = stepNotes[seqNumber];
+
+    bool changed = false;
+    SeqStepRun run;
+    int s = first;
+    while (nextStepRun(sequence, s, last, resolution, run)) {
+        int newValue = sequence[run.start].values[6] + ticks;
+        if (newValue > 99) {
+            newValue = 99;
+        } else if (newValue < 0) {
+            newValue = 0;
+        }
+        if (newValue != sequence[run.start].values[6]) {
+            sequence[run.start].values[6] = (uint8_t)newValue;
+            changed = true;
+        }
+        for (int st = run.start + 1; st <= run.end; st++) {
+            sequence[st].values[6] = 0;
+        }
+    }
+    return changed;
+}
+
+// The gate is the sounding length of the run, in percent of one step. It lives
+// on the last step, which is where the release is armed.
+bool Sequencer::changeWindowGate(int instrument, int first, int last, int ticks) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    int resolution = getInstrumentResolution(instrument);
+    int length = getInstrumentLength(instrument);
+    if (last > length) {
+        last = length;
+    }
+    StepSeqValue* sequence = stepNotes[seqNumber];
+
+    bool changed = false;
+    SeqStepRun run;
+    int s = first;
+    while (nextStepRun(sequence, s, last, resolution, run)) {
+        int gate = sequence[run.end].values[0] & ~STEP_TIE_BIT;
+        if (gate < 1) {
+            gate = 100;
+        }
+        gate += ticks;
+        if (gate > 100) {
+            gate = 100;
+        } else if (gate < 1) {
+            gate = 1;
+        }
+        if (gate != (sequence[run.end].values[0] & ~STEP_TIE_BIT)) {
+            changed = true;
+        }
+        sequence[run.end].values[0] = (uint8_t)((sequence[run.end].values[0] & STEP_TIE_BIT) | gate);
+        // Earlier steps must not cut the held note.
+        for (int st = run.start; st < run.end; st++) {
+            sequence[st].values[0] = (st == run.start) ? 0 : STEP_TIE_BIT;
+        }
+    }
+    return changed;
+}
+
+bool Sequencer::changeWindowProbability(int instrument, int first, int last, int ticks) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    int resolution = getInstrumentResolution(instrument);
+    int length = getInstrumentLength(instrument);
+    if (last > length) {
+        last = length;
+    }
+    StepSeqValue* sequence = stepNotes[seqNumber];
+
+    bool changed = false;
+    SeqStepRun run;
+    int s = first;
+    while (nextStepRun(sequence, s, last, resolution, run)) {
+        for (int st = run.start; st <= run.end; st++) {
+            if (sequence[st].values[3] == 0) {
+                continue;
+            }
+            // 0 is the stored "100 %": normalise it so the top of the range
+            // does not wrap to 1 % and blocks instead.
+            int newValue = sequence[st].values[1];
+            if (newValue < 1) {
+                newValue = 100;
+            }
+            newValue += ticks;
+            if (newValue > 100) {
+                newValue = 100;
+            } else if (newValue < 1) {
+                newValue = 1;
+            }
+            if (newValue != sequence[st].values[1]) {
+                sequence[st].values[1] = (uint8_t)newValue;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
 /*
  * We check limit
  * If everything is the same, we're in the middle of a bigger note -> yes we must create a new note (new uniqueId)

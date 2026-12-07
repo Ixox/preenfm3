@@ -89,7 +89,7 @@
 #define SEQ_GRID_H           (SEQ_GRID_BOTTOM - SEQ_GRID_TOP) // grid height
 #define SEQ_GRID_GAP         10                               // row gap (cursor band)
 #define SEQ_CURSOR_H         4                                // cursor height
-#define SEQ_CURSOR_Y_OFF     1                                // cursor y offset below baseline
+#define SEQ_CURSOR_Y_OFF     1                                // cursor / playhead y offset below baseline
 #define SEQ_TICK_Y_OFF       1                                // (unused; ticks drawn above baseline)
 #define SEQ_TICK_H           3                                // beat tick height (above baseline)
 #define SEQ_READOUT_LABEL_Y  230                              // parameter name row y
