@@ -355,6 +355,20 @@ void ScreenEditor::slowTick() {
     }
 }
 
+void ScreenEditor::mainLoopTask() {
+    if (infoPopupVisible_) {
+        return;
+    }
+    EditorEngine* editor = activeEditor();
+    EditorEngine* engineEditor = editorForEngine();
+    if (editor != nullptr) {
+        editor->mainLoopTask();
+    }
+    if (engineEditor != nullptr && engineEditor != editor) {
+        engineEditor->mainLoopTask();
+    }
+}
+
 bool ScreenEditor::getMeterGeometry(int timbre, Rect& rect) {
     if (infoPopupVisible_ || timbre != currentTimbre_) {
         return false;
@@ -599,4 +613,11 @@ void ScreenEditor::refreshOscilloBG() {
     if (editor != nullptr) {
         editor->refreshOscilloBG();
     }
+
+    // Engines that draw their own visualisation (ROM waveform) disable the
+    // live audio oscilloscope; the trace is then dropped by the TFT.
+    EditorEngine* engineEditor = editorForEngine();
+    bool liveOscillo =
+        (synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) && (engineEditor == nullptr || engineEditor->wantsLiveOscillo());
+    tft_->setOscilloEnabled(liveOscillo);
 }

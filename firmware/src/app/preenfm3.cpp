@@ -188,6 +188,11 @@ void preenfm3Loop() {
      */
     midiDecoder.processAsyncActions();
 
+    // Main-loop work for engines that need it (e.g. ROM sample streaming).
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        synth.getTimbre(t)->mainLoopTask();
+    }
+
     // Always process actions if any from the encoders and button
     encoders.processActions();
 
@@ -233,6 +238,10 @@ void preenfm3Loop() {
             fmDisplay3.refreshOscilloBG();
             fmDisplay3.setRefreshStatus(20);
         }
+
+        // Thread-mode UI work (e.g. ROM waveform overview build) that must not
+        // run in the SysTick ISR.
+        fmDisplay3.mainLoopTask();
 
         if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
             while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {

@@ -6,3 +6,6 @@ build-tests/
 TODO.txt
 README.txt
 
+
+# Generated test samples (scripts/gen_samples.py)
+samples/

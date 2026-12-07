@@ -1,0 +1,398 @@
+# Rompler engine — design and implementation plan
+
+The **ROM** engine (`RomplerEngine`) is a sample-playback engine: it reads WAV
+files from `0:/samples/` on the SD card, pitches them across the keyboard and
+renders at `PREENFM_FREQUENCY` (47916 Hz). It is registered beside PFM3, DX7,
+BYOS and 909 through [EngineList.def](../firmware/src/app/engine/EngineList.def)
+and follows the engine contract in
+[add_new_engine.md](add_new_engine.md).
+
+Scope decided with the project owner:
+
+- **One sample per timbre, pitched.** One carrier voice per timbre, like the
+  909 (`getMaxVoices() == 1`).
+- **One timbre only.** The engine may be active on a single timbre at a time;
+  the mixer/editor rejects or replaces a second selection.
+- **One shared streaming buffer.** Short samples are preloaded fully in RAM;
+  only one long sample streams from SD at a time.
+- **Arbitrary WAV input**, resampled on the fly (8/16/24-bit PCM, mono/stereo,
+  any rate).
+- **Hybrid RAM model**: load short samples whole, stream long ones.
+
+## Streaming buffer — engine-level double buffer
+
+Long samples stream through a **double buffer owned by the engine**: two halves
+of `2k` or `4k` 16-bit mono frames (start with `2×4k` = 8 KiB per half, 16 KiB
+total; Phase 0 confirms the size). The audio path only ever reads RAM:
+
+- The audio ISR reads the active half.
+- When the read pointer crosses into the second half, the engine swaps halves and
+  raises a "refill wanted" flag.
+- The main loop refills the now-inactive half from SD, one chunk per iteration.
+
+The active half must hold well over the worst SD stall (tens of ms): at 47916 Hz
+a `2k` half is ≈43 ms, a `4k` half ≈86 ms. Phase 0 measures the real stall to
+pick between them.
+
+Two hard constraints:
+
+- **`noteOn()` runs in the audio ISR.** MIDI is decoded inside the SAI callback
+  and reaches `Timbre::noteOn()` from `MidiDecoder::newByte()`
+  ([MidiDecoder.cpp:303](../firmware/src/app/midi/MidiDecoder.cpp#L303)).
+  `noteOn()` must never touch the SD card. The "first half always loaded" idea
+  therefore means a **preload cache filled when the sample is selected**, not at
+  note-on.
+- **FatFs is single-threaded** (`FF_FS_REENTRANT 0`,
+  [ffconf.h:276](../third_party/fatfs/ffconf.h#L276)). All file access, streaming
+  included, stays in the main loop and is serialized with preset/mixer/sequence
+  I/O.
+
+## Sample rate
+
+The engine renders at `PREENFM_FREQUENCY` = 47916 Hz
+([Common.h:49](../firmware/src/app/synth/Common.h#L49)). A fractional read
+pointer performs rate conversion and pitch at once:
+
+```
+increment = (fileRate / 47916) * 2^((note - rootNote + fineTune) / 12)
+```
+
+Linear interpolation per output sample. A 48 kHz source has ratio 0.99825, so
+resampling artifacts are negligible; a 44.1 kHz source is likewise fine. No
+offline conversion is required.
+
+## SD card capability
+
+SPI2 targets 15 MHz ([stm32h7xx_nucleo_bus.h:56](../third_party/adafruit_sd/stm32h7xx_nucleo_bus.h#L56)),
+about 1.875 MB/s raw. Early estimates assumed ~600 KB/s sustained; **Phase 0
+measured ~1.1–1.7 MB/s** (see below), so the estimates were conservative.
+Multi-block reads use CMD18 bursts and FatFs `f_read()` DMAs directly into the
+destination for aligned multi-sector reads
+([ff.c:3935](../third_party/fatfs/ff.c#L3935)).
+
+Measured sustained throughput (Phase 0, `bench.wav`): **~1.1 MB/s with 4 KB
+chunks**, **~1.7 MB/s with 32 KB chunks** (32 KB read ≈ 19 ms). The theoretical
+stream counts below use the conservative 1.1 MB/s figure:
+
+| Format | Bytes/s | Streams @ 1.1 MB/s |
+|--------|---------|--------------------|
+| 16-bit mono 32 k | 62.5 KB/s | ~18 |
+| 16-bit mono 47.9 k | ~93.6 KB/s | ~12 |
+| 16-bit stereo 47.9 k | ~187 KB/s | ~6 |
+| 8-bit µ-law mono 47.9 k | ~46.8 KB/s | ~24 |
+
+So **16-bit mono 32 kHz needs ~62.5 KB/s**, and the card can sustain ~18 such
+streams (bandwidth-wise). But the engine is intentionally limited to **one
+streaming voice** (one shared stream buffer, single-timbre design) — the
+bandwidth headroom is there for safety margin, not for polyphony.
+
+**Latency, not bandwidth, is the limit.** A 32 KB burst takes ~19 ms and
+some cards stall longer, so the active half must hold well over the worst stall.
+
+**Wear:** SD endurance is program/erase cycles, i.e. **writes**. Streaming reads
+do not wear the card; audio streaming is safe. NAND read-disturb is managed by
+the card controller and is not a practical concern here.
+
+## Memory budget
+
+Measured from the current ELF (free space after the current firmware):
+
+| Region | Free |
+|--------|------|
+| RAM_D1 | ~165 KiB |
+| RAM_D2B | ~34 KiB |
+| RAM_D2C (non-cacheable) | ~8 KiB |
+| DTCM | ~28 KiB (incl. stack) |
+| RAM_D2 | ~9 KiB |
+
+Per half at 16-bit mono 47916 Hz: `2k` frames ≈ 4 KiB (≈43 ms), `4k` frames
+≈ 8 KiB (≈86 ms). A `2×4k` double buffer is 16 KiB, plus the 8–16 KiB preload
+cache. One voice fits comfortably; this is why the engine is limited to one
+timbre.
+
+**Format decision:** 16-bit is the default. µ-law halves RAM for the same
+duration but is only needed if the benchmark forces very long halves. Buffer
+length is set by SD stall, not by format.
+
+## Cache coherency
+
+`SD_read_DMA()` performs no cache maintenance
+([sd_diskio.c:144](../third_party/fatfs/sd_diskio.c#L144)) and FatFs writes
+directly into the caller buffer. If the stream buffer lives in cacheable
+`.ram_d1`/`.ram_d2b`, call `SCB_InvalidateDCache_by_Addr()` on the read range
+before the CPU consumes it. `.ram_d2c` is non-cacheable but has only ~8 KiB free,
+too small for the stream. The preload cache and stream buffer therefore use a
+cacheable section plus explicit invalidation.
+
+---
+
+## Phases
+
+### Phase 0 — SD throughput and latency benchmark
+
+**No UI needed.** Phase 0 is done entirely over the **existing USB console**
+(`usb_console.cpp`), which already runs in the main loop and can call FatFs.
+That is enough to size the buffer before any engine/editor exists.
+
+**Test samples.** `scripts/gen_samples.py` writes 16-bit PCM WAVs into
+`samples/` (copy that folder to the SD card as `0:/samples/`):
+
+| File | Content | Purpose |
+|---|---|---|
+| `bench.wav` | 5 s mono 48 kHz (~480 KB) | throughput / latency |
+| `short.wav` | 0.5 s mono 48 kHz (~48 KB) | fully-preloaded path |
+| `long.wav` | 30 s mono 48 kHz (~2.8 MB) | streaming path |
+| `stereo.wav` | 2 s stereo 44.1 kHz | channel + resample path |
+| `beethoven.wav` / `beethoven_mono.wav` | 12.5 s piano (stereo 44.1k / mono 48k) | real streaming sample |
+
+`beethoven.wav` is a **public-domain** recording (Beethoven, Piano Sonata 29,
+2nd movement, bars 48–54) from Wikimedia Commons — good for a real listening
+test of the streaming path.
+
+**Console command** (added to `usb_console.cpp`):
+
+- `sdls [path]` — list `0:/samples` (default) with file sizes, to confirm the
+  samples were copied.
+
+**Measured (temporary `sdbench`, since removed):** reading `bench.wav` in 4 KB
+chunks gave **~1.12 MB/s** sustained (118 chunks / 419 ms; per-chunk min 1 ms,
+avg 3.6 ms, max 4 ms). A 16-bit mono stream needs ~96 KB/s, so there is ~11×
+headroom and 4 KB stalls are only a few ms.
+
+**Important finding — SD driver could wedge (fixed).** A 32 KB-chunk read
+returned `FR_DISK_ERR`, and the following FatFs access then hung the **main
+loop** (UI frozen) inside the SPI-DMA driver's `while (spi2TransferState == 0)`
+([adafruit_802_sd.c](../third_party/adafruit_sd/adafruit_802_sd.c)), which had
+**no timeout**. The benchmark command was removed, and the driver was hardened:
+
+- every `while (spi2TransferState == 0)` wait (single-block read/write and the
+  multi-block burst paths) is now bounded;
+- every `SD_IO_WriteReadData_DMA(...) == HAL_BUSY` retry is bounded;
+- on timeout the driver calls `HAL_SPI_Abort()` and returns
+  `BSP_ERROR_PERIPH_FAILURE`, so a card error degrades to a read/write error
+  instead of freezing the device.
+
+Verified: repeated 32 KB reads (~1.7 MB/s, ~19 ms each) run without wedging, and
+the console/UI stay responsive. Keep `sdls` (readdir only); large console reads
+are not needed any more.
+
+**Validating audio (later phases):** the firmware already exposes a USB audio
+(UAC2) capture device — record it on the host and inspect the waveform for
+dropouts/clicks. Use it to check that a streamed sample plays correctly and
+without underrun; a continuous tone makes gaps obvious in the recording.
+
+**Exit:** chosen half size (start `2×4k` frames = 8 KiB per half) and
+short-sample threshold (start ~1 s 16-bit mono, ~96 KiB), both confirmed by the
+measured `kbps` and `ms_max`. `sdls` is kept; `sdbench` stays removed now that
+the measurements are recorded and the SD driver busy-waits have timeouts.
+
+### Phase 1 — Skeleton and registration ✅ (done)
+
+Files under `firmware/src/app/engine/rompler/`:
+
+| File | Purpose |
+|------|---------|
+| `RomplerEngine.h/.cpp` | `RomplerEngine : public SynthEngine` |
+| `EditorRompler.h/.cpp` | `EditorRompler : public EditorEngine` |
+| `RomplerRegistration.cpp` | `EngineDescriptor` + editor singleton |
+| `RomplerParams.h` | root note, level, attack, release |
+| `CMakeLists.txt` | glob sources, include dir |
+
+Registration:
+
+- One line in [EngineList.def](../firmware/src/app/engine/EngineList.def):
+  `X(ROM, rompler, RomplerEngine, 6, rompler)` (stable id **6**).
+- Descriptor magic `0x524F4D31` ("ROM1"); `displayName` `"ROM"`.
+- `friend class RomplerEngine;` in
+  [Timbre.h](../firmware/src/app/synth/Timbre.h) and
+  [Voice.h](../firmware/src/app/synth/Voice.h).
+
+Sound engine:
+
+- `getMaxVoices() == 1`; `bindVoice()`/`noteOn()` claim the carrier.
+- A **built-in 256-entry sine table in flash** (no RAM) is the Phase 1 test
+  sample: fractional-phase read, linear interpolation, pitched by
+  `2^((note-root)/12)` (root note = 440 Hz).
+- `voicesNextBlock()` fills `carrier_->getSampleBlock()`, applies the envelope,
+  calls `fxAfterBlock(0,0,0)`, returns 1 while playing.
+- **Attack / Release envelope** (`ENV_ATTACK → SUSTAIN → RELEASE → IDLE`):
+  `noteOff()` starts the release and the voice frees itself when the envelope
+  reaches 0. Params 0..127 → 0..~2 s (squared curve). Defaults attack 0,
+  release 20.
+- Editor page exposes **Root / Level / Attack / Release** (E1..E4).
+
+**Single-timbre enforcement:** last timbre to play a note owns the engine; the
+previous owner is silenced (a file-static owner index).
+
+**Verified on hardware:** ROM selectable in the Mixer; notes sound at the right
+pitch; note-off stops cleanly.
+
+### Phase 2 — WAV parsing and RAM playback ✅ (done)
+
+Files: `RomplerSample.h/.cpp` (shared single-instance sample + WAV loader).
+
+- **WAV parser:** RIFF/WAVE, walks `fmt ` / `data` chunks. PCM only; 8/16/24/32
+  bit (24→16, 32→16); mono or stereo (stereo mixed to mono). Any sample rate
+  (resampled at playback).
+- **RAM buffer:** `int16` mono, up to `ROMPLER_MAX_FRAMES` = 49152 frames
+  (96 KiB) in `.ram_d1`. The whole short WAV is loaded there.
+- **Cache-safe load:** FatFs reads into a non-cacheable `.ram_d2c` chunk, the CPU
+  copies/decodes into the `.ram_d1` buffer. `loaded` is cleared during the load
+  so the audio ISR never reads a half-written buffer.
+- **Playback:** read increment =
+  `(sampleRate / PREENFM_FREQUENCY) * 2^((note-root)/12)` source frames per
+  output frame; linear interpolation; loop or one-shot (`loopMode`). Falls back
+  to the built-in sine when no sample is loaded.
+- **Parameters:** root note, level, attack, release, loop mode. Editor page
+  exposes them on E1..E5.
+- **Loading trigger (Phase 2):** USB console command
+  `romload [path]` (default `0:/samples/short.wav`), main-loop only. The sample
+  browser UI is Phase 4.
+
+**Exit:** short WAVs play, pitch correctly, loop, and stop on note-off.
+
+**DMA gotcha (important):** FatFs' SD path uses DMA, which **cannot access
+DTCM** (stack and `.bss`). Any `FIL`, `DIR` or read buffer handed to FatFs must
+live in a DMA-accessible region. The loader keeps `FIL`, the 2 KB read chunk and
+the header scratch in `.ram_d2c` (non-cacheable). A `FIL` on the stack caused
+`f_read()` to return garbage (RIFF check failed) — the symptom was a valid file
+that failed to load.
+
+### Phase 3 — Preload and streaming ✅ (done)
+
+Layout in `RomplerSample` (all in `.ram_d1`, 32 KiB total):
+
+- **Resident preload cache** — `ROMPLER_PRELOAD_FRAMES` = 8192 frames (16 KiB),
+  filled at load. `noteOn()`/loop-start read from it, never refetched. Looping
+  back to frame 0 is therefore instant and glitch-free.
+- **Double buffer** — two `ROMPLER_STREAM_HALF` = 4096-frame halves (16 KiB).
+  Each half records its absolute `halfStart` and `halfValid` frame count. The
+  audio ISR reads the half covering the play head; the main loop fills the other
+  (and re-anchors the window when the head jumps, e.g. loop wrap).
+
+Playback (`RomplerEngine::voicesNextBlock`, ISR): reads absolute frame `i` via
+`romplerReadFrame()` (preload, then the double buffer). It publishes
+`sample.playFrame` each block so the main loop knows where to read ahead.
+
+Main loop (`RomplerEngine::mainLoopTask` → `romplerStreamTask`, only the owning
+timbre):
+- anchors the needed half at the play head (or after the preload while the head
+  is still in the preload),
+- fills it in **1024-frame chunks per iteration** (never blocks on a whole
+  half; the UI keeps running),
+- keeps the lookahead half anchored so forward playback is seamless.
+
+Underrun: if a frame is not yet buffered, `romplerReadFrame()` returns false and
+the engine outputs silence for it — never blocks the ISR.
+
+Serialization: all FatFs calls are in the main loop; the ISR never touches SD.
+
+**DMA/cache:** WAV bytes are DMA-read into a `.ram_d2c` (non-cacheable) chunk
+and CPU-decoded into the `.ram_d1` buffers, so no cache maintenance is needed on
+the audio path. `FIL`/header scratch also live in `.ram_d2c`.
+
+**Exit:** long samples stream without glitch; note-on is immediate (preload);
+one-shot and loop both stop/continue correctly. Files larger than the preload
+stream from SD for their whole length (e.g. `long.wav`, 30 s).
+
+### Phase 4 — Editor ✅ (done)
+
+Two main-menu pages (bottom buttons): **ROM** and **EDIT**.
+
+**ROM page**
+
+| Encoder | Control |
+|---|---|
+| E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). |
+| E2 | Root note |
+| E3 | Level |
+| E4 | Attack |
+| E5 | Release |
+| E6 | Loop (one-shot / forward) |
+
+**EDIT page**
+
+| Encoder | Control |
+|---|---|
+| E1 | **Start** (0–100 %) |
+| E2 | **End** (0–100 %) |
+
+Start/End are stored 0..127 (fraction of the file) and shown as %. They clamp
+immediately: playback start/loop-wrap uses `start`, one-shot/loop stop uses
+`end`; moving either while a note plays re-clamps the read phase.
+
+The browser scans `0:/samples` once with `f_opendir`/`f_readdir` (case-insensitive
+`.wav` extension, up to `ROMPLER_MAX_FILES` = 32 files), caches the names, and
+`romplerLoadSample(index)` builds the full path and calls the Phase 2/3 loader.
+The selected name is shown under E1 (first 5 chars, big font).
+
+**Waveform instead of the live oscilloscope.** The ROM engine returns
+`wantsLiveOscillo() == false`, so `ScreenEditor::refreshOscilloBG()` disables the
+live audio trace. `EditorRompler::drawAlgorithm()` paints a static **whole-file**
+min/max waveform (blue) in the oscillo rect, with **green = start** and
+**red = end** vertical markers.
+
+The overview (`int8_t overviewMin/Max[160]` in `RomplerSample`) is built **lazily
+by `mainLoopTask()`** (thread mode), a few columns per call: for each column it
+seeks to an evenly-spaced frame and reads a small 128-frame window (no full-file
+pass), then paints the columns incrementally so the UI never stalls. It is reset
+on each sample load and rebuilt in ~2–3 s.
+
+**Important:** it must **not** run from `slowTick()`. `slowTick()` is driven by
+the SysTick ISR, and doing FatFs/SD I/O there corrupted the streaming file (the
+sample stopped after ~1 s). `EditorRompler::slowTick()` is now a no-op and the
+overview build/draw happens in `EditorRompler::mainLoopTask()`, reached via
+`ScreenCoordinator::mainLoopTask()` → `ScreenEditor::mainLoopTask()` from
+`preenfm3Loop()`.
+
+The overview reads the file through its **own `FIL` handle and buffer**
+(`romplerOverviewFile` / `romplerOverviewChunk` in `.ram_d2c`), opened lazily
+while building and closed when done. It must **not** use the streaming
+`romplerFile`: sharing that handle made the overview's seeks move the stream's
+file cursor. Two independent `FIL`s on the same file are allowed by FatFs.
+
+`init()` calls `parent->insertEditor(this)`; theme and page tables follow the
+909/BYOS template. `EditorSlotKind::Action` is used for the browser slot so it
+does not go through the engine-parameter path.
+
+**Exit:** select a sample, see its waveform, and edit every parameter.
+
+### Phase 5 — Persistence
+
+- `getStorageBlob()` / `loadStorageBlob()` with a fixed-size file name plus the
+  parameters, and include `TimbreSharedParams` (restore with
+  `Timbre::setSharedParams()`), per [add_new_engine.md](add_new_engine.md).
+- `getStorageMagic()` returns the descriptor magic.
+
+**Exit:** save/reload a preset and a mixer slot; the sample name and params are
+restored.
+
+### Phase 6 — Verification
+
+- `cmake --build build -j"$(nproc)"`; check the memory report (RAM_D1/D2 tight).
+- Flash with `st-flash --reset write build/firmware/p3_1_04.bin 0x08020000`.
+- Test: sample selection, pitch across the keyboard, looping, long-sample
+  streaming, note-on latency, preset save/load, and a concurrent preset load for
+  underrun.
+- Drive the UI with `scripts/read_state.sh` and
+  [navigation_page_tree.md](navigation_page_tree.md).
+
+---
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|------|------------|
+| SD stall longer than half | Size halves from Phase 0 worst case; underrun fade/loop |
+| SD/SPI busy-wait hang | All transfer waits now time out → `HAL_SPI_Abort()` + error (Phase 0) |
+| Main-loop stutter during refill | Refill one chunk per loop iteration |
+| Cache incoherency on stream buffer | `SCB_InvalidateDCache_by_Addr()` after each read |
+| RAM pressure | One voice, one shared stream, 16-bit; µ-law only if needed |
+| Second rompler timbre | Enforced single-timbre selection |
+| FatFs reentrancy | All I/O in the main loop, serialized with storage |
+
+## Out of scope
+
+- Multisample / velocity layers / keyzones.
+- Polyphonic streaming (more than one streaming voice).
+- Writing samples to SD from the firmware.

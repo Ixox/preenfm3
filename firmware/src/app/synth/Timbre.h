@@ -41,6 +41,7 @@ class Timbre {
     friend class Drum909Engine;
     friend class Tb303Engine;
     friend class FminiEngine;
+    friend class RomplerEngine;
 
 public:
     Timbre();
@@ -153,6 +154,13 @@ public:
 
     inline void engineNoteOff(char note) {
         engineImpl_->noteOff(note);
+    }
+
+    // Main-loop (non-ISR) task forwarded to the active engine.
+    inline void mainLoopTask() {
+        if (engineImpl_ != nullptr) {
+            engineImpl_->mainLoopTask();
+        }
     }
 
     void initVoicePool(VoicePool* pool) {

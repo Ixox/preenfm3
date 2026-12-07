@@ -195,6 +195,9 @@ uint8_t Drum909Engine::voicesNextBlock() {
     }
 
     float* out = carrier_->getSampleBlock();
+    // Real samples are written below: clear the "all zeros" flag so a later
+    // emptyBuffer() actually zeroes the block (it is a no-op otherwise).
+    carrier_->isFullOfZero_ = false;
     for (int o = 0; o < BLOCK_SIZE; o++) {
         const float p = phase_ + (float)o * step;
         const uint32_t i = (uint32_t)p;

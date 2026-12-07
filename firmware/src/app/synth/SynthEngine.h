@@ -114,6 +114,11 @@ public:
     virtual void noteOnMpe(uint8_t channel, uint8_t note, uint8_t velocity) = 0;
     virtual void noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity) = 0;
 
+    // Called from the main loop (never the audio ISR). Engines that need slow
+    // work (e.g. streaming sample data from SD) do it here, in small chunks.
+    virtual void mainLoopTask() {
+    }
+
     // Generic engine-owned parameter change (engine-specific paramId).
     virtual void engineParamChanged(int paramId, int context, float oldValue, float newValue) {
     }

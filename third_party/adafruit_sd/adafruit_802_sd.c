@@ -386,11 +386,21 @@ int32_t PFM3_SD_ReadBlocks(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlo
                 spi2TransferState = 0;
                 /* Read the SD block data : read NumByteToRead data */
 
+                uint32_t busyTimeout = 10000U;
                 while (SD_IO_WriteReadData_DMA(dummySector, (uint8_t*)pData + offset, BlockSize) == HAL_BUSY) {
+                    if (busyTimeout-- == 0U) {
+                        HAL_SPI_Abort(&sd_spi2);
+                        goto error;
+                    }
                     HAL_Delay(1);
                 }
-                while (spi2TransferState == 0)
-                    ;
+                uint32_t timeout = 100000U;
+                while (spi2TransferState == 0) {
+                    if (timeout-- == 0U) {
+                        HAL_SPI_Abort(&sd_spi2);
+                        goto error;
+                    }
+                }
             } else {
                 /* Read the SD block data : read NumByteToRead data */
                 SD_IO_WriteReadData(dummySector, (uint8_t*)pData + offset, BlockSize);
@@ -621,11 +631,21 @@ int32_t PFM3_SD_WriteBlocks(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfB
         if (useDMA) {
             spi2TransferState = 0;
             /* Write the block data to SD */
-            if (SD_IO_WriteReadData_DMA((uint8_t*)pData + offset, dummySector, BlockSize) == HAL_BUSY) {
+            uint32_t busyTimeout = 10000U;
+            while (SD_IO_WriteReadData_DMA((uint8_t*)pData + offset, dummySector, BlockSize) == HAL_BUSY) {
+                if (busyTimeout-- == 0U) {
+                    HAL_SPI_Abort(&sd_spi2);
+                    goto error;
+                }
                 HAL_Delay(1);
             }
-            while (spi2TransferState == 0)
-                ;
+            uint32_t timeout = 100000U;
+            while (spi2TransferState == 0) {
+                if (timeout-- == 0U) {
+                    HAL_SPI_Abort(&sd_spi2);
+                    goto error;
+                }
+            }
         } else {
             /* Write the block data to SD */
             SD_IO_WriteReadData((uint8_t*)pData + offset, dummySector, BlockSize);

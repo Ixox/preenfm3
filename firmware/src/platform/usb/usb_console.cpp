@@ -8,6 +8,8 @@
 #include "engine/pfm3/Pfm3Param.h"
 #include "engine/pfm3/Pfm3ParamUiData.h"
 #include "engine/pfm3/Preenfm3Engine.h"
+#include "engine/rompler/RomplerSample.h"
+#include "fatfs.h"
 #include "stm32h7xx_hal.h"
 #include "synth/Synth.h"
 #include "synth/SynthEngineFactory.h"
@@ -517,6 +519,8 @@ void cmdHelp() {
     writer.str("- 41..46  built-in waves (dump/push only, power-of-two size)\n");
     writer.str("- ps / shot  raw screenshot\n");
     writer.str("- pc  compressed screenshot\n");
+    writer.str("- sdls [path]  list a directory\n");
+    writer.str("- romload [path]  load a WAV into the ROM engine\n");
     writer.str("E <timbre> <ord> <step>  event stream\n");
     writer.str("OK\n");
     sendWriter();
@@ -586,6 +590,115 @@ void cmdStats() {
     writer.u32((uint32_t)ili9341NumberOfErrors);
     writer.ch('\n');
     writer.str("OK\n");
+    sendWriter();
+}
+
+// sdls [path] — list files in a directory (default 0:/samples).
+void cmdSdLs(const char* arg) {
+    char path[64];
+    int n = 0;
+    const char* p = arg;
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    while (*p != 0 && *p != ' ' && *p != '\t' && n < (int)sizeof(path) - 1) {
+        path[n++] = *p++;
+    }
+    path[n] = 0;
+    if (n == 0) {
+        const char* def = "0:/samples";
+        while (def[n] != 0) {
+            path[n] = def[n];
+            ++n;
+        }
+        path[n] = 0;
+    }
+
+    DIR dir;
+    FILINFO fno;
+    FRESULT fr = f_opendir(&dir, path);
+    if (fr != FR_OK) {
+        writer.reset();
+        writer.str("ERR opendir fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+
+    writer.reset();
+    writer.str("dir ");
+    writer.str(path);
+    writer.ch('\n');
+    int count = 0;
+    for (;;) {
+        fr = f_readdir(&dir, &fno);
+        if (fr != FR_OK || fno.fname[0] == 0) {
+            break;
+        }
+        writer.str(fno.fname);
+        writer.ch(' ');
+        writer.u32((uint32_t)fno.fsize);
+        writer.ch('\n');
+        if (++count >= 24) {
+            writer.str("...\n");
+            break;
+        }
+    }
+    f_closedir(&dir);
+    writer.str("OK\n");
+    sendWriter();
+}
+
+// romload [path] — load a WAV into the ROM engine's RAM sample buffer.
+void cmdRomLoad(const char* arg) {
+    char path[64];
+    int n = 0;
+    const char* p = arg;
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    while (*p != 0 && *p != ' ' && *p != '\t' && n < (int)sizeof(path) - 1) {
+        path[n++] = *p++;
+    }
+    path[n] = 0;
+    if (n == 0) {
+        const char* def = "0:/samples/short.wav";
+        while (def[n] != 0) {
+            path[n] = def[n];
+            ++n;
+        }
+        path[n] = 0;
+    }
+
+    bool ok = romplerLoadWav(path);
+    RomplerSample& s = romplerSample();
+    writer.reset();
+    writer.str("file ");
+    writer.str(path);
+    writer.ch('\n');
+    if (ok) {
+        writer.str("frames ");
+        writer.u32(s.frames);
+        writer.ch('\n');
+        writer.str("rate ");
+        writer.u32(s.sampleRate);
+        writer.str(" ch ");
+        writer.u32(s.channels);
+        writer.str(" bits ");
+        writer.u32(s.bitsPerSample);
+        writer.ch('\n');
+        writer.str("preload ");
+        writer.u32(s.preloadFrames);
+        writer.str(" stream ");
+        writer.u32(s.streaming ? 1 : 0);
+        writer.ch('\n');
+        writer.str("OK\n");
+    } else {
+        writer.str("ERR load failed stage ");
+        writer.i32(romplerLastLoadError());
+        writer.ch('\n');
+    }
     sendWriter();
 }
 
@@ -1198,6 +1311,10 @@ void executeLine() {
         } else {
             cmdStats();
         }
+    } else if (strcmp(cmd, "sdls") == 0) {
+        cmdSdLs(arg);
+    } else if (strcmp(cmd, "romload") == 0) {
+        cmdRomLoad(arg);
     } else if (strcmp(cmd, "param") == 0) {
         if (*arg == 0) {
             sendStr("ERR usage: param set|get ...\n");
@@ -1728,9 +1845,7 @@ void processPush() {
                                 ((uint32_t)pushFloatBytes[3] << 24);
                 float value;
                 memcpy(&value, &bits, sizeof(value));
-                int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21)
-                            : (pushKind == DUMP_ENV) ? (pushTarget - 31)
-                                                     : (pushTarget - 41);
+                int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushKind == DUMP_ENV) ? (pushTarget - 31) : (pushTarget - 41);
                 if (pushSampleIndex < pushSampleCount) {
                     if (pushKind == DUMP_WAVE) {
                         synthState.getStorage()->getUserWaveform()->setUserWaveformSample(index, pushSampleIndex, value);
@@ -1758,9 +1873,7 @@ void processPush() {
     }
 
     if (pushRemaining == 0) {
-        int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21)
-                    : (pushKind == DUMP_ENV) ? (pushTarget - 31)
-                                             : (pushTarget - 41);
+        int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushKind == DUMP_ENV) ? (pushTarget - 31) : (pushTarget - 41);
         if (pushSampleIndex == pushSampleCount) {
             if (pushKind == DUMP_WAVE) {
                 synthState.getStorage()->getUserWaveform()->finalizeUserWaveform(index, (const char*)pushName, pushSampleCount);

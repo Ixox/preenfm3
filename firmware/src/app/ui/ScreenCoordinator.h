@@ -45,6 +45,8 @@ public:
     void midiClock(bool show);
     void noteOn(int timbre, bool show);
     void slowTick();
+    // Main-loop (non-ISR) work forwarded to the active screen/editor.
+    void mainLoopTask();
 
     bool needRefresh() {
         return refreshStatus_ != 0;

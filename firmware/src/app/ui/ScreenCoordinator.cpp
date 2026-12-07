@@ -378,6 +378,12 @@ void ScreenCoordinator::slowTick() {
     }
 }
 
+void ScreenCoordinator::mainLoopTask() {
+    if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
+        editor_->mainLoopTask();
+    }
+}
+
 void ScreenCoordinator::afterNewParamsLoad(int timbre) {
     editor_->setPresetModified(timbre, false);
 

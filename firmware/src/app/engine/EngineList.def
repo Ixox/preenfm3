@@ -2,6 +2,7 @@
 // ## PFM3 is required ##
 X(PFM3,    pfm3,    Preenfm3Engine, 0, pfm3)
 X(DX7,     dx7,     Dx7SynthEngine, 1, msfa)
+X(ROM,     rompler, RomplerEngine,  6, rompler)
 //X(DRUM909, drum909, Drum909Engine,  3, drum909)
 //X(TB303,   tb303,   Tb303Engine,    4, tb303)
 //X(FMINI,   fmini,   FminiEngine,    5, fmini)

@@ -211,8 +211,12 @@ public:
         (void)oldValue;
         (void)newValue;
     }
-    // Tempo clock tick: refresh time-synced value feedback.
+    // Tempo clock tick: refresh time-synced value feedback. Runs in the SysTick
+    // ISR, so it must not touch the SD card or other blocking I/O.
     virtual void slowTick() = 0;
+    // Main-loop (thread mode) work. Runs outside the ISR, so it may do SD I/O.
+    virtual void mainLoopTask() {
+    }
     // Level-meter rectangle for `timbre` on this page (false = no meter).
     virtual bool getMeterGeometry(int timbre, Rect& rect) {
         (void)timbre;
@@ -240,6 +244,11 @@ public:
     }
     // Redraw the oscilloscope background for the current page.
     virtual void refreshOscilloBG() = 0;
+    // Whether the live audio oscilloscope should be shown. Engines that draw
+    // their own visualisation (e.g. ROM waveform) return false.
+    virtual bool wantsLiveOscillo() const {
+        return true;
+    }
     // Called when the UI switches to another timbre.
     virtual void newTimbre() {
     }
