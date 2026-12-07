@@ -337,6 +337,11 @@ int32_t ADAFRUIT_802_SD_IsDetected(uint32_t Instance) {
  */
 
 int32_t PFM3_SD_ReadBlocks(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+    /* Multi-block reads are faster as a single CMD18 burst. */
+    if (NumOfBlocks > 1U) {
+        return PFM3_SD_ReadBlocksMulti(pData, ReadAddr, NumOfBlocks, Timeout, useDMA);
+    }
+
     uint32_t offset = 0;
     uint32_t addr;
     int32_t retr = BSP_ERROR_PERIPH_FAILURE;
@@ -418,35 +423,22 @@ error:
     return retr;
 }
 
+/* Upper bound of blocks per CMD18 burst (~32 KB, ~50-100 ms at 600 KB/s). */
+#define SD_MULTI_BURST_MAX_BLOCKS 64U
+
 /**
- * @brief  Reads multiple blocks in a single CMD18 transaction, in polling mode.
+ * @brief  Reads one CMD18 burst of up to SD_MULTI_BURST_MAX_BLOCKS blocks.
  *         The card streams all blocks with CS held low. The transfer is ended
  *         by aborting CS and issuing CMD12 (STOP_TRANSMISSION), which is
  *         supported by every SPI-mode card (unlike CMD23).
- * @param  pData: Pointer to the buffer that will contain the data to receive
- * @param  ReadAddr: Address from where data is to be read. Counted in blocks.
- * @param  NumOfBlocks: Number of SD blocks to read (must be > 1)
- * @param  Timeout: Compatibility with BSP implementation (unused)
  * @retval SD status
  */
-int32_t PFM3_SD_ReadBlocksMulti(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+static int32_t PFM3_SD_ReadBurst(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlocks, bool useDMA) {
     uint32_t offset = 0;
-    uint32_t addr;
     int32_t retr = BSP_ERROR_PERIPH_FAILURE;
     uint32_t response;
     uint16_t BlockSize = 512;
     uint8_t flag_SDHC = (CardType == ADAFRUIT_802_CARD_SDHC ? 1 : 0);
-
-    /* Set the block length once after init (1 command instead of one per call). */
-    if (!blockLenSet) {
-        response = SD_SendCmd(SD_CMD_SET_BLOCKLEN, BlockSize, 0xFF, SD_ANSWER_R1_EXPECTED);
-        SD_IO_CSState(1);
-        SD_IO_WriteByte(SD_DUMMY_BYTE);
-        if (response != SD_R1_NO_ERROR) {
-            return PFM3_SD_ReadBlocks(pData, ReadAddr, NumOfBlocks, Timeout, useDMA);
-        }
-        blockLenSet = 1;
-    }
 
     /* Keep the MOSI line high while clocking in the data (see read note). */
     uint32_t* dummySector32 = (uint32_t*)dummySector;
@@ -454,14 +446,14 @@ int32_t PFM3_SD_ReadBlocksMulti(uint32_t* pData, uint32_t ReadAddr, uint32_t Num
         dummySector32[s] = 0xFFFFFFFF;
     }
 
-    addr = (ReadAddr * ((flag_SDHC == 1) ? 1 : BlockSize));
+    uint32_t addr = (ReadAddr * ((flag_SDHC == 1) ? 1 : BlockSize));
 
     /* Send CMD18 (SD_CMD_READ_MULT_BLOCK) once for the whole burst. */
     response = SD_SendCmd(SD_CMD_READ_MULT_BLOCK, addr, 0xFF, SD_ANSWER_R1_EXPECTED);
     if (response != SD_R1_NO_ERROR) {
         SD_IO_CSState(1);
         SD_IO_WriteByte(SD_DUMMY_BYTE);
-        return PFM3_SD_ReadBlocks(pData, ReadAddr, NumOfBlocks, Timeout, useDMA);
+        return retr;
     }
 
     while (NumOfBlocks--) {
@@ -520,6 +512,59 @@ stop:
 }
 
 /**
+ * @brief  Reads multiple blocks, split into CMD18 bursts of at most
+ *         SD_MULTI_BURST_MAX_BLOCKS blocks. Falls back to single-block reads
+ *         (one CMD17 per block) if a burst fails.
+ * @param  pData: Pointer to the buffer that will contain the data to receive
+ * @param  ReadAddr: Address from where data is to be read. Counted in blocks.
+ * @param  NumOfBlocks: Number of SD blocks to read (must be > 1)
+ * @param  Timeout: Compatibility with BSP implementation (unused)
+ * @retval SD status
+ */
+int32_t PFM3_SD_ReadBlocksMulti(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+    uint32_t response;
+    uint16_t BlockSize = 512;
+
+    /* Set the block length once after init (1 command instead of one per call). */
+    if (!blockLenSet) {
+        response = SD_SendCmd(SD_CMD_SET_BLOCKLEN, BlockSize, 0xFF, SD_ANSWER_R1_EXPECTED);
+        SD_IO_CSState(1);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        if (response != SD_R1_NO_ERROR) {
+            /* Can't even set block length: single-block reads only. */
+            for (uint32_t b = 0; b < NumOfBlocks; b++) {
+                if (PFM3_SD_ReadBlocks((uint32_t*)((uint8_t*)pData + b * BlockSize), ReadAddr + b, 1, Timeout, useDMA) != BSP_ERROR_NONE) {
+                    return BSP_ERROR_PERIPH_FAILURE;
+                }
+            }
+            return BSP_ERROR_NONE;
+        }
+        blockLenSet = 1;
+    }
+
+    uint32_t done = 0;
+    while (done < NumOfBlocks) {
+        uint32_t chunk = NumOfBlocks - done;
+        if (chunk > SD_MULTI_BURST_MAX_BLOCKS) {
+            chunk = SD_MULTI_BURST_MAX_BLOCKS;
+        }
+        uint32_t* chunkPtr = (uint32_t*)((uint8_t*)pData + done * BlockSize);
+        if (PFM3_SD_ReadBurst(chunkPtr, ReadAddr + done, chunk, useDMA) != BSP_ERROR_NONE) {
+            /* Fall back to single-block reads for this chunk. */
+            for (uint32_t b = 0; b < chunk; b++) {
+                if (PFM3_SD_ReadBlocks((uint32_t*)((uint8_t*)chunkPtr + b * BlockSize), ReadAddr + done + b, 1, Timeout, useDMA) !=
+                    BSP_ERROR_NONE) {
+                    return BSP_ERROR_PERIPH_FAILURE;
+                }
+            }
+        }
+        done += chunk;
+    }
+
+    return BSP_ERROR_NONE;
+}
+
+/**
  * @brief  Writes block(s) to a specified address in the SD card, in polling mode.
  * @param  pData: Pointer to the buffer that will contain
  * the data to transmit
@@ -531,6 +576,11 @@ stop:
  */
 
 int32_t PFM3_SD_WriteBlocks(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+    /* Multi-block writes are faster as a single CMD25 burst. */
+    if (NumOfBlocks > 1U) {
+        return PFM3_SD_WriteBlocksMulti(pData, WriteAddr, NumOfBlocks, Timeout, useDMA);
+    }
+
     uint32_t offset = 0;
     uint32_t addr;
     int32_t retr = BSP_ERROR_PERIPH_FAILURE;
@@ -649,42 +699,26 @@ static int32_t SD_GetDataResponseKeepCS(void) {
 }
 
 /**
- * @brief  Writes multiple blocks in a single CMD25 transaction, in polling mode.
+ * @brief  Writes one CMD25 burst of up to SD_MULTI_BURST_MAX_BLOCKS blocks.
  *         All blocks are streamed with CS held low, ended by the stop-tran
- *         token. Much faster than one CMD24 per block.
- * @param  pData: Pointer to the buffer holding the data to transmit
- * @param  WriteAddr: Address from where data is to be written. Counted in blocks.
- * @param  NumOfBlocks: Number of SD blocks to write (must be > 1)
- * @param  Timeout: Compatibility with BSP implementation (unused)
+ *         token.
  * @retval SD status
  */
-int32_t PFM3_SD_WriteBlocksMulti(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+static int32_t PFM3_SD_WriteBurst(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfBlocks, bool useDMA) {
     uint32_t offset = 0;
-    uint32_t addr;
     int32_t retr = BSP_ERROR_PERIPH_FAILURE;
     uint32_t response;
     uint16_t BlockSize = 512;
     uint8_t flag_SDHC = (CardType == ADAFRUIT_802_CARD_SDHC ? 1 : 0);
 
-    /* Set the block length once after init (1 command instead of one per call). */
-    if (!blockLenSet) {
-        response = SD_SendCmd(SD_CMD_SET_BLOCKLEN, BlockSize, 0xFF, SD_ANSWER_R1_EXPECTED);
-        SD_IO_CSState(1);
-        SD_IO_WriteByte(SD_DUMMY_BYTE);
-        if (response != SD_R1_NO_ERROR) {
-            return PFM3_SD_WriteBlocks(pData, WriteAddr, NumOfBlocks, Timeout, useDMA);
-        }
-        blockLenSet = 1;
-    }
-
-    addr = (WriteAddr * ((flag_SDHC == 1) ? 1 : BlockSize));
+    uint32_t addr = (WriteAddr * ((flag_SDHC == 1) ? 1 : BlockSize));
 
     /* Send CMD25 (SD_CMD_WRITE_MULT_BLOCK) once for the whole burst. */
     response = SD_SendCmd(SD_CMD_WRITE_MULT_BLOCK, addr, 0xFF, SD_ANSWER_R1_EXPECTED);
     if (response != SD_R1_NO_ERROR) {
         SD_IO_CSState(1);
         SD_IO_WriteByte(SD_DUMMY_BYTE);
-        return PFM3_SD_WriteBlocks(pData, WriteAddr, NumOfBlocks, Timeout, useDMA);
+        return retr;
     }
 
     while (NumOfBlocks--) {
@@ -747,6 +781,60 @@ stop:
     SD_IO_CSState(1);
     SD_IO_WriteByte(SD_DUMMY_BYTE);
     return retr;
+}
+
+/**
+ * @brief  Writes multiple blocks, split into CMD25 bursts of at most
+ *         SD_MULTI_BURST_MAX_BLOCKS blocks. Falls back to single-block writes
+ *         (one CMD24 per block) if a burst fails.
+ * @param  pData: Pointer to the buffer holding the data to transmit
+ * @param  WriteAddr: Address from where data is to be written. Counted in blocks.
+ * @param  NumOfBlocks: Number of SD blocks to write (must be > 1)
+ * @param  Timeout: Compatibility with BSP implementation (unused)
+ * @retval SD status
+ */
+int32_t PFM3_SD_WriteBlocksMulti(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+    uint32_t response;
+    uint16_t BlockSize = 512;
+
+    /* Set the block length once after init (1 command instead of one per call). */
+    if (!blockLenSet) {
+        response = SD_SendCmd(SD_CMD_SET_BLOCKLEN, BlockSize, 0xFF, SD_ANSWER_R1_EXPECTED);
+        SD_IO_CSState(1);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        if (response != SD_R1_NO_ERROR) {
+            /* Can't even set block length: single-block writes only. */
+            for (uint32_t b = 0; b < NumOfBlocks; b++) {
+                if (PFM3_SD_WriteBlocks((uint32_t*)((uint8_t*)pData + b * BlockSize), WriteAddr + b, 1, Timeout, useDMA) !=
+                    BSP_ERROR_NONE) {
+                    return BSP_ERROR_PERIPH_FAILURE;
+                }
+            }
+            return BSP_ERROR_NONE;
+        }
+        blockLenSet = 1;
+    }
+
+    uint32_t done = 0;
+    while (done < NumOfBlocks) {
+        uint32_t chunk = NumOfBlocks - done;
+        if (chunk > SD_MULTI_BURST_MAX_BLOCKS) {
+            chunk = SD_MULTI_BURST_MAX_BLOCKS;
+        }
+        uint32_t* chunkPtr = (uint32_t*)((uint8_t*)pData + done * BlockSize);
+        if (PFM3_SD_WriteBurst(chunkPtr, WriteAddr + done, chunk, useDMA) != BSP_ERROR_NONE) {
+            /* Fall back to single-block writes for this chunk. */
+            for (uint32_t b = 0; b < chunk; b++) {
+                if (PFM3_SD_WriteBlocks((uint32_t*)((uint8_t*)chunkPtr + b * BlockSize), WriteAddr + done + b, 1, Timeout, useDMA) !=
+                    BSP_ERROR_NONE) {
+                    return BSP_ERROR_PERIPH_FAILURE;
+                }
+            }
+        }
+        done += chunk;
+    }
+
+    return BSP_ERROR_NONE;
 }
 /**
  * @brief  Erases the specified memory area of the given SD card.
