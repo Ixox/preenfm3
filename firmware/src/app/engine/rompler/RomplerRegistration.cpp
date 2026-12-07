@@ -23,8 +23,9 @@ static EditorEngine* romplerEditorFactory() {
 }
 
 static const PresetMagicInfo romplerMagics[] = {
+    {ROMPLER_PRESET_MAGIC_V2, SYNTH_ENGINE_ROMP, "ROMQ"},
     {ROMPLER_PRESET_MAGIC, SYNTH_ENGINE_ROMP, "ROMP"},
 };
 
-extern const EngineDescriptor romplerEngineDescriptor = {SYNTH_ENGINE_ROMP,     "ROMP",   romplerMagics, 1,      romplerEngineFor, nullptr,
+extern const EngineDescriptor romplerEngineDescriptor = {SYNTH_ENGINE_ROMP,     "ROMP",   romplerMagics, 2,      romplerEngineFor, nullptr,
                                                          romplerEditorFactory, nullptr, nullptr,       nullptr};

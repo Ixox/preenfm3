@@ -1130,7 +1130,7 @@ void Timbre::setPresetNameChar(int index, char c) {
     SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
 }
 
-void Timbre::setPresetName(const char* name) {
+void Timbre::setPresetName(const char* name, bool notify) {
     int length = 0;
     while (length < 12 && name[length] != 0) {
         length++;
@@ -1140,6 +1140,9 @@ void Timbre::setPresetName(const char* name) {
         sharedParams().presetName[k] = c;
     }
     SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
+    if (notify && synthState_ != nullptr) {
+        synthState_->propagateNewPresetName(timbreNumber_);
+    }
 }
 
 // Name a fresh preset "New <engine>" with a 4-character engine code.
@@ -1158,7 +1161,7 @@ void Timbre::setNewPresetName() {
         length--;
     }
     name[length] = 0;
-    setPresetName(name);
+    setPresetName(name, false);
 }
 
 uint32_t Timbre::getStorageMagic() const {

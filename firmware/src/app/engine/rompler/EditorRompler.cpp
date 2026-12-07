@@ -343,6 +343,10 @@ void EditorRompler::displayParamValueImpl(int encoder, bool changed) {
     }
 
     const RomplerParams* params = (const RomplerParams*)timbre()->getPatchMemory();
+    if (slot.id == 4) {
+        printFixed(tft_, params->loopMode == ROMPLER_LOOP_FORWARD ? "On" : "Off", 5);
+        return;
+    }
     int value = 0;
     if (slot.id == 0) {
         value = params->rootNote;
@@ -352,8 +356,6 @@ void EditorRompler::displayParamValueImpl(int encoder, bool changed) {
         value = params->attack;
     } else if (slot.id == 3) {
         value = params->release;
-    } else if (slot.id == 4) {
-        value = params->loopMode;
     } else if (slot.id == 5) {
         value = params->start * 100 / 127; // show as %
     } else if (slot.id == 6) {
@@ -384,7 +386,8 @@ void EditorRompler::encoderTurned(int encoder, int ticks) {
         if (count <= 0) {
             return;
         }
-        int cur = romplerCurrentSample();
+        const int previous = romplerCurrentSample();
+        int cur = previous;
         if (cur < 0) {
             cur = 0; // first selection
         } else {
@@ -394,6 +397,11 @@ void EditorRompler::encoderTurned(int encoder, int ticks) {
                 cur = 0;
             } else if (cur >= count) {
                 cur = count - 1;
+            }
+            if (cur == previous) {
+                // Already on the first/last entry: nothing to do, and reloading
+                // the same file would reset the markers and redraw for nothing.
+                return;
             }
         }
         if (romplerLoadSample(cur)) {
@@ -515,8 +523,8 @@ void EditorRompler::buttonPressed(int button) {
 
 void EditorRompler::slowTick() {
     // Runs in the SysTick ISR: no SD I/O or blocking work here. Only queue TFT
-    // actions. Show the peak stream pressure of the last window, then reset it.
-    int pct = romplerPressurePeak();
+    // actions. Show the worst SD read cost of the last window, then reset it.
+    int pct = romplerLoadPeak();
 
     TFT_COLOR color = COLOR_GREEN;
     if (pct >= 90) {
@@ -530,15 +538,13 @@ void EditorRompler::slowTick() {
     buf[n++] = 'S';
     buf[n++] = 'D';
     buf[n++] = ' ';
-    buf[n++] = 'P';
-    buf[n++] = 'r';
-    buf[n++] = 'e';
-    buf[n++] = 's';
-    buf[n++] = 's';
-    buf[n++] = 'u';
-    buf[n++] = 'r';
-    buf[n++] = 'e';
+    buf[n++] = 'L';
+    buf[n++] = 'o';
+    buf[n++] = 'a';
+    buf[n++] = 'd';
     buf[n++] = ':';
+    buf[n++] = ' ';
+    buf[n++] = ' ';
     buf[n++] = ' ';
     if (pct >= 100) {
         buf[n++] = '1';
@@ -552,7 +558,6 @@ void EditorRompler::slowTick() {
     }
     buf[n++] = '%';
     buf[n++] = ' ';
-    buf[n++] = ' ';
     buf[n] = 0;
 
     tft_->setCursorInPixel(60, 240);
@@ -561,7 +566,7 @@ void EditorRompler::slowTick() {
     tft_->printSmallChars(buf);
 
     // Reset the peak after it has been displayed (next slowTick starts fresh).
-    romplerPressureReset();
+    romplerLoadReset();
 }
 
 void EditorRompler::mainLoopTask() {

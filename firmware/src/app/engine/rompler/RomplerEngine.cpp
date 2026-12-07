@@ -333,6 +333,8 @@ uint8_t RomplerEngine::voicesNextBlock() {
             if (i0 >= endFrame) {
                 i0 = endFrame - 1;
             }
+            // Interpolation reconstructs the value at a position, so it always
+            // reads the frame pair [i0, i0 + 1].
             if (i1 >= endFrame) {
                 i1 = loop ? startFrame : (endFrame - 1);
             }
@@ -365,7 +367,11 @@ uint8_t RomplerEngine::voicesNextBlock() {
         // Let the main loop know where the audio head is so it can refill.
         if (rv.stream >= 0) {
             sample.voice[rv.stream].playFrame = (uint32_t)rv.phase;
-            romplerObserveHead(rv.stream, (uint32_t)rv.phase);
+            // Loop region: the refill buffers the next 2*H frames, cyclically
+            // across the loop end, so the wrap reuses what is resident.
+            sample.voice[rv.stream].loopStart = (uint32_t)playStart;
+            sample.voice[rv.stream].loopEnd = (uint32_t)playEnd;
+            sample.voice[rv.stream].loopActive = loop;
         }
 
         if (finished) {
@@ -502,11 +508,11 @@ void RomplerEngine::patchMemoryChanged() {
 }
 
 uint32_t RomplerEngine::getStorageMagic() const {
-    return ROMPLER_PRESET_MAGIC;
+    return ROMPLER_PRESET_MAGIC_V2;
 }
 
 int RomplerEngine::getStorageNameOffset(uint32_t magic) const {
-    return magic == ROMPLER_PRESET_MAGIC ? (int)sizeof(RomplerParams) : -1;
+    return (magic == ROMPLER_PRESET_MAGIC || magic == ROMPLER_PRESET_MAGIC_V2) ? (int)sizeof(RomplerParams) : -1;
 }
 
 const char* RomplerEngine::getStorageDefaultName() const {
@@ -516,30 +522,70 @@ const char* RomplerEngine::getStorageDefaultName() const {
 uint32_t RomplerEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const TimbreSharedParams& shared) {
     const uint32_t nameOffset = sizeof(RomplerParams);
     const uint32_t sharedOffset = nameOffset + 16;
-    if (maxSize < sharedOffset + sizeof(TimbreSharedParams)) {
+    const uint32_t sampleOffset = sharedOffset + sizeof(TimbreSharedParams);
+    const uint32_t total = sampleOffset + kSampleNameSize;
+    if (maxSize < total) {
         return 0;
     }
     memcpy(out, &params_, sizeof(RomplerParams));
     memcpy(out + nameOffset, shared.presetName, 13);
     memcpy(out + sharedOffset, &shared, sizeof(TimbreSharedParams));
-    return sharedOffset + sizeof(TimbreSharedParams);
+
+    // Reference the sample by base name, so a preset finds it again on reload
+    // even though the browser list is rebuilt from the card each boot.
+    const char* loaded = romplerLoadedSampleName();
+    char* dst = (char*)(out + sampleOffset);
+    uint32_t k = 0;
+    while (k + 1 < kSampleNameSize && loaded[k] != 0) {
+        dst[k] = loaded[k];
+        k++;
+    }
+    while (k < kSampleNameSize) {
+        dst[k++] = 0;
+    }
+    return total;
 }
 
 bool RomplerEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) {
-    if (magic != ROMPLER_PRESET_MAGIC) {
+    if (magic != ROMPLER_PRESET_MAGIC && magic != ROMPLER_PRESET_MAGIC_V2) {
         return false;
     }
 
     const uint32_t nameOffset = sizeof(RomplerParams);
     const uint32_t sharedOffset = nameOffset + 16;
-    if (size < sharedOffset + sizeof(TimbreSharedParams)) {
+    const uint32_t sampleOffset = sharedOffset + sizeof(TimbreSharedParams);
+    if (size < sampleOffset) {
         return false;
     }
 
     memcpy(&params_, in, sizeof(RomplerParams));
+    // Presets saved before ping-pong was removed may carry loopMode 2: treat any
+    // non-zero value as a plain forward loop rather than a dangling enum.
+    if (params_.loopMode > ROMPLER_LOOP_FORWARD) {
+        params_.loopMode = ROMPLER_LOOP_FORWARD;
+    }
     TimbreSharedParams shared;
     memcpy(&shared, in + sharedOffset, sizeof(shared));
     timbre_->setSharedParams(shared);
+
+    // Resolve the sample this preset was saved with. Main loop only: this may
+    // scan the card. A preset from the older magic carries no name, and a name
+    // that no longer exists clears the sample, so the engine stays silent and
+    // the browser shows "-----".
+    bool wantSample = (magic == ROMPLER_PRESET_MAGIC_V2) && size >= sampleOffset + kSampleNameSize;
+    int index = -1;
+    if (wantSample) {
+        char wanted[kSampleNameSize];
+        memcpy(wanted, in + sampleOffset, kSampleNameSize);
+        wanted[kSampleNameSize - 1] = 0;
+        if (wanted[0] != 0) {
+            index = romplerFindSampleByName(wanted);
+        }
+    }
+    if (index < 0 || !romplerLoadSample(index)) {
+        romplerClearCurrent();
+    }
+
     afterNewParamsLoad();
     return true;
 }

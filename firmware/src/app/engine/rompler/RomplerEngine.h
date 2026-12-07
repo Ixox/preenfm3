@@ -14,7 +14,11 @@
 #include "RomplerSample.h"
 #include "SynthEngine.h"
 
-constexpr uint32_t ROMPLER_PRESET_MAGIC = 0x524F4D50; // "ROMP"
+constexpr uint32_t ROMPLER_PRESET_MAGIC = 0x524F4D50;    // "ROMP", no sample name
+constexpr uint32_t ROMPLER_PRESET_MAGIC_V2 = 0x524F4D51; // "ROMQ", with sample name
+
+// Bytes reserved for the sample base name in a V2 preset ("KICK.WAV" + NUL).
+constexpr uint32_t kSampleNameSize = 13;
 
 /*
  * ROM sample-playback engine.

@@ -75,7 +75,7 @@ void romplerClearSample() {
     s.bitsPerSample = 0;
     s.loaded = false;
     s.streaming = false;
-    s.pressureMaxPercent = 0;
+    s.loadMaxPercent = 0;
     for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
         s.voice[v].fillHalf = -1;
         s.voice[v].active = false;
@@ -84,6 +84,9 @@ void romplerClearSample() {
         s.voice[v].halfStart[1] = 0;
         s.voice[v].halfValid[0] = 0;
         s.voice[v].halfValid[1] = 0;
+        s.voice[v].loopStart = 0;
+        s.voice[v].loopEnd = 0;
+        s.voice[v].loopActive = false;
     }
 }
 
@@ -182,7 +185,7 @@ bool romplerLoadWav(const char* path) {
     // Stop any playback/streaming before touching the buffers.
     s.loaded = false;
     s.streaming = false;
-    s.pressureMaxPercent = 0;
+    s.loadMaxPercent = 0;
     for (int v = 0; v < ROMPLER_MAX_VOICES; v++) {
         s.voice[v].fillHalf = -1;
         s.voice[v].active = false;
@@ -372,21 +375,142 @@ void romplerVoiceReset(int v, uint32_t startFrame) {
     vs.halfValid[1] = 0;
     vs.fillHalf = -1;
     vs.seekPending = true;
+    vs.loopStart = 0;
+    vs.loopEnd = 0;
+    vs.loopActive = false;
 }
 
 // Raise the peak pressure (%) for this window. `full` is the maximum lookahead
-// that is legitimately possible here (normally ROMPLER_STREAM_HALF, less near
-// the end of the sample where there is simply no more data to buffer).
-// 0 = fully buffered, 100 = starving.
-static inline void raisePressure(RomplerSample& s, uint32_t lookahead, uint32_t full) {
+// Raise the SD read-cost peak: `offset` is where the head was, in frames, when
+// the read finished, measured from the start of the buffer it was reading. 0 %
+// means the head had just entered the buffer (the read was instant), 100 % means
+// the head had already left it.
+static inline void raiseLoad(RomplerSample& s, uint32_t offset, uint32_t full) {
     if (full == 0) {
         return;
     }
-    uint32_t la = lookahead < full ? lookahead : full;
-    uint32_t pct = 100u - (la * 100u) / full;
-    if (pct > s.pressureMaxPercent) {
-        s.pressureMaxPercent = (uint8_t)pct;
+    uint32_t o = offset < full ? offset : full;
+    uint32_t pct = (o * 100u) / full;
+    if (pct > s.loadMaxPercent) {
+        s.loadMaxPercent = (uint8_t)pct;
     }
+}
+
+// --- Buffered-range model ---------------------------------------------------
+//
+// Three read-only caches hold sample frames: the shared preload window and the
+// voice's two stream halves. Each is just a frame range. What the head needs is
+// the next 2*H frames *in travel order*, which for a loop is cyclic (forward)
+// or reflected (ping-pong). A buffer is reassigned only when it holds none of
+// those frames, so wrapping and turning around reuse what is already resident.
+
+// The next 2*H frames never need more than two ranges: one before the turn or
+// wrap, one after.
+struct PlayRange {
+    uint32_t start; // first frame, inclusive
+    uint32_t end;   // last frame + 1
+};
+
+static const uint32_t kStreamWindow = 2 * ROMPLER_STREAM_HALF;
+
+// Ranges covering the next kStreamWindow frames in travel order.
+static int buildNeededRanges(const RomplerSample& s, const RomplerVoiceState& vs, PlayRange* out) {
+    const uint32_t head = vs.playFrame;
+    const uint32_t loopStart = vs.loopStart;
+    const uint32_t loopEnd = vs.loopEnd;
+    const bool looping = vs.loopActive && loopEnd > loopStart + 1 && loopStart < s.frames;
+
+    if (!looping) {
+        if (head >= s.frames) {
+            return 0;
+        }
+        uint32_t end = head + kStreamWindow;
+        if (end > s.frames) {
+            end = s.frames;
+        }
+        out[0] = PlayRange{head, end};
+        return 1;
+    }
+
+    const uint32_t loopLen = loopEnd - loopStart;
+    if (loopLen <= kStreamWindow) {
+        // The whole loop is the working set: the head cannot leave it.
+        out[0] = PlayRange{loopStart, loopEnd};
+        return 1;
+    }
+
+    // Long loop: the window sits next to the head, wrapping at loopEnd. The two
+    // ranges never overlap, so no frame is ever needed twice.
+    uint32_t toEnd = loopEnd - head;
+    if (toEnd >= kStreamWindow) {
+        out[0] = PlayRange{head, head + kStreamWindow};
+        return 1;
+    }
+    out[0] = PlayRange{head, loopEnd};
+    const uint32_t rest = kStreamWindow - toEnd;
+    uint32_t wrapEnd = loopStart + rest;
+    if (wrapEnd > loopEnd) {
+        wrapEnd = loopEnd;
+    }
+    out[1] = PlayRange{loopStart, wrapEnd};
+    return 2;
+}
+
+// End of the buffer interval covering `frame`, or 0 when nothing holds it.
+static uint32_t coveredEnd(const RomplerSample& s, const RomplerVoiceState& vs, uint32_t frame) {
+    uint32_t best = 0;
+    if (frame >= s.preloadStart && frame < s.preloadStart + s.preloadFrames) {
+        best = s.preloadStart + s.preloadFrames;
+    }
+    for (int h = 0; h < 2; ++h) {
+        if (frame >= vs.halfStart[h] && frame < vs.halfStart[h] + vs.halfValid[h]) {
+            uint32_t e = vs.halfStart[h] + vs.halfValid[h];
+            if (e > best) {
+                best = e;
+            }
+        }
+    }
+    return best;
+}
+
+// How much of the window is resident, and where the first hole is.
+struct NeededGap {
+    uint32_t gapStart; // first frame the head will need and does not have
+    uint32_t gapLen;   // length of that missing run (0 = nothing missing)
+    uint32_t covered;  // frames present before the hole
+    uint32_t total;    // frames in the window (clipped at the end of the file)
+};
+
+// Walk the window forward, jumping buffer to buffer. Only two ranges and three
+// buffers, and a forward loop's two ranges never overlap, so this stays tiny and
+// is safe to call from the audio ISR.
+static NeededGap measureNeeded(const RomplerSample& s, const RomplerVoiceState& vs) {
+    NeededGap result = NeededGap{0, 0, 0, 0};
+    PlayRange ranges[2];
+    const int count = buildNeededRanges(s, vs, ranges);
+
+    for (int i = 0; i < count; ++i) {
+        const PlayRange& r = ranges[i];
+        if (r.end <= r.start) {
+            continue;
+        }
+        result.total += r.end - r.start;
+        uint32_t f = r.start;
+        while (f < r.end) {
+            uint32_t e = coveredEnd(s, vs, f);
+            if (e == 0) {
+                result.gapStart = f;
+                result.gapLen = r.end - f;
+                return result;
+            }
+            if (e > r.end) {
+                e = r.end;
+            }
+            result.covered += e - f;
+            f = e;
+        }
+    }
+    return result;
 }
 
 bool romplerReadFrame(int v, uint32_t frame, int16_t& out) {
@@ -404,67 +528,58 @@ bool romplerReadFrame(int v, uint32_t frame, int16_t& out) {
     const RomplerVoiceState& vs = s.voice[v];
     int h = halfForFrame(vs, frame);
     if (h < 0) {
-        // Not buffered yet: real dropout, unless a deliberate seek is in
-        // progress (don't let the gauge read it as starvation).
-        if (!vs.seekPending) {
-            raisePressure(s, 0, ROMPLER_STREAM_HALF);
+        if (vs.seekPending) {
+            // The half was re-anchored under the head and is still being filled:
+            // the refill moving the window, not the card being slow. It costs a
+            // sample or two and is masked by the envelope, so it must not raise
+            // the load alarm.
+            return false;
         }
+        // A frame the head asked for is missing with no re-anchor in progress:
+        // a genuine underrun.
+        raiseLoad(s, ROMPLER_STREAM_HALF, ROMPLER_STREAM_HALF);
         return false;
     }
     out = romplerStream[(v * 2 + h) * ROMPLER_STREAM_HALF + (frame - vs.halfStart[h])];
     return true;
 }
 
-void romplerObserveHead(int v, uint32_t head) {
-    if (v < 0 || v >= ROMPLER_MAX_VOICES) {
-        return;
-    }
-    RomplerSample& s = romplerSampleInstance;
-    // Only meaningful while streaming. Inside the resident preload window there
-    // is no pressure.
-    uint32_t preloadEnd = s.preloadStart + s.preloadFrames;
-    if (!s.streaming || (head >= s.preloadStart && head < preloadEnd)) {
-        return;
-    }
-    // Past the end of the data: nothing more to buffer, so this is not
-    // pressure. (The one-shot has simply finished.)
-    if (head >= s.frames) {
-        return;
-    }
-    // A half is only expected to be "full" up to the end of the sample. Scale
-    // the reference by what can still be buffered, so approaching the end of
-    // the file does not read as starvation.
-    uint32_t remaining = s.frames - head;
-    uint32_t full = remaining < ROMPLER_STREAM_HALF ? remaining : ROMPLER_STREAM_HALF;
-    RomplerVoiceState& vs = s.voice[v];
+int romplerLoadPeak() {
+    return (int)romplerSampleInstance.loadMaxPercent;
+}
+
+void romplerLoadReset() {
+    romplerSampleInstance.loadMaxPercent = 0;
+}
+
+
+// How far the head has travelled into the buffer it is currently reading. Used
+// to timestamp a completed read: the more of the buffer already played, the more
+// playback time that read cost.
+static uint32_t headOffsetInBuffer(const RomplerSample& s, const RomplerVoiceState& vs) {
+    const uint32_t head = vs.playFrame;
     int h = halfForFrame(vs, head);
-    if (h < 0) {
-        // A deliberate seek (start/end edit, restart) is re-anchoring the
-        // window; not starvation, so don't measure it.
-        if (vs.seekPending) {
-            return;
-        }
-        // Head is past the filled part of its half (or outside any half): the
-        // stream is starving right now.
-        raisePressure(s, 0, full);
-        return;
+    if (h >= 0) {
+        return head - vs.halfStart[h];
     }
-    // Contiguous valid frames ahead: the rest of the current half, plus the
-    // following half when it is anchored right after and filled.
-    uint32_t lookahead = vs.halfStart[h] + vs.halfValid[h] - head;
-    int other = 1 - h;
-    if (vs.halfStart[other] == vs.halfStart[h] + ROMPLER_STREAM_HALF) {
-        lookahead += vs.halfValid[other];
+    if (head >= s.preloadStart && head < s.preloadStart + s.preloadFrames) {
+        return head - s.preloadStart;
     }
-    raisePressure(s, lookahead, full);
+    // Head outside every buffer (seek, or it already left the half): as late as
+    // it gets.
+    return ROMPLER_STREAM_HALF;
 }
 
-int romplerPressurePeak() {
-    return (int)romplerSampleInstance.pressureMaxPercent;
-}
-
-void romplerPressureReset() {
-    romplerSampleInstance.pressureMaxPercent = 0;
+// Anchor of the buffer that follows the head's half, in travel order. This is
+// what keeps the two halves adjacent, so the window they form is exactly the
+// next 2*H frames the head will read.
+static uint32_t travelSuccessor(const RomplerVoiceState& vs, int h) {
+    const uint32_t next = vs.halfStart[h] + ROMPLER_STREAM_HALF;
+    if (!vs.loopActive || vs.loopEnd <= vs.loopStart || next <= vs.loopEnd) {
+        return next;
+    }
+    // The next half would run past the loop end: the head wraps to loopStart.
+    return vs.loopStart;
 }
 
 // Refill one voice's inactive half from the shared file handle. `budgetBytes`
@@ -472,78 +587,75 @@ void romplerPressureReset() {
 // read. Returns the number of source frames filled.
 static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
     RomplerVoiceState& vs = s.voice[v];
-    const uint32_t head = vs.playFrame;
 
-    // Pick the half the audio needs now (or the first stream half if the head is
-    // still in the preload cache).
-    int needHalf;
-    int h = halfForFrame(vs, head);
-    if (h >= 0) {
-        needHalf = h;
-        // Ensure the following half is anchored right after this one.
-        int other = 1 - needHalf;
-        uint32_t expected = vs.halfStart[needHalf] + ROMPLER_STREAM_HALF;
-        if (vs.halfStart[other] != expected) {
-            vs.halfStart[other] = expected;
-            vs.halfValid[other] = 0;
-            if (vs.fillHalf == other) {
-                vs.fillHalf = -1;
-            }
-        }
-    } else if (head >= s.preloadStart && head < s.preloadStart + s.preloadFrames) {
-        // Head in the preload window: keep the first stream half anchored
-        // right after the window.
-        uint32_t preloadEnd = s.preloadStart + s.preloadFrames;
-        if (vs.halfStart[0] != preloadEnd) {
-            vs.halfStart[0] = preloadEnd;
-            vs.halfStart[1] = preloadEnd + ROMPLER_STREAM_HALF;
-            vs.halfValid[0] = 0;
-            vs.halfValid[1] = 0;
-            vs.fillHalf = -1;
-        }
-        needHalf = 0;
-    } else {
-        // Head jumped (seek / loop wrap) outside the window: re-anchor at head.
-        vs.halfStart[0] = head;
-        vs.halfStart[1] = head + ROMPLER_STREAM_HALF;
-        vs.halfValid[0] = 0;
-        vs.halfValid[1] = 0;
+    // Everything the head will need is already resident: no SD access at all.
+    // This is the short-loop case, and the "the buffer we come from is reused on
+    // the way back" case of ping-pong.
+    NeededGap gap = measureNeeded(s, vs);
+    if (gap.gapLen == 0) {
         vs.fillHalf = -1;
-        needHalf = 0;
-    }
-
-    // Choose a half to fill: the needed one first, then the lookahead half.
-    int other = 1 - needHalf;
-    int target = -1;
-    for (int pass = 0; pass < 2 && target < 0; pass++) {
-        int cand = (pass == 0) ? needHalf : other;
-        uint32_t start = vs.halfStart[cand];
-        uint32_t end = start + ROMPLER_STREAM_HALF;
-        if (end > s.frames) {
-            end = s.frames;
-        }
-        if (start >= s.frames) {
-            continue;
-        }
-        if (vs.halfValid[cand] < (end - start)) {
-            target = cand;
-        }
-    }
-    if (target < 0) {
-        vs.fillHalf = -1;
+        vs.seekPending = false;
         return 0;
     }
 
-    // Fill the target in one go, capped by the remaining per-iteration budget.
+    const uint32_t loopLen = vs.loopEnd > vs.loopStart ? vs.loopEnd - vs.loopStart : 0;
+    const bool resident = vs.loopActive && loopLen >= 2 && loopLen <= kStreamWindow;
+
+    int h = halfForFrame(vs, vs.playFrame);
+    int target;
+    if (resident) {
+        // Whole loop in the two halves: pin them once, then never move them.
+        if (vs.halfStart[0] != vs.loopStart || vs.halfStart[1] != vs.loopStart + ROMPLER_STREAM_HALF) {
+            vs.halfStart[0] = vs.loopStart;
+            vs.halfStart[1] = vs.loopStart + ROMPLER_STREAM_HALF;
+            vs.halfValid[0] = 0;
+            vs.halfValid[1] = 0;
+            vs.fillHalf = -1;
+            vs.seekPending = true;
+            h = halfForFrame(vs, vs.playFrame);
+        }
+        target = (h >= 0) ? 1 - h : 0;
+        if (vs.halfValid[target] > 0) {
+            target = 1 - target;
+        }
+    } else if (h >= 0) {
+        target = 1 - h;
+        // Keep the halves adjacent in travel order. Moving the far half is our
+        // own doing, so the refill is not counted as starvation.
+        uint32_t next = travelSuccessor(vs, h);
+        if (vs.halfStart[target] != next) {
+            vs.halfStart[target] = next;
+            vs.halfValid[target] = 0;
+            vs.fillHalf = -1;
+            vs.seekPending = true;
+        }
+    } else {
+        // Head outside both halves (restart, start/end edit): re-anchor here.
+        vs.halfStart[0] = vs.playFrame;
+        vs.halfStart[1] = travelSuccessor(vs, 0);
+        vs.halfValid[0] = 0;
+        vs.halfValid[1] = 0;
+        vs.fillHalf = -1;
+        vs.seekPending = true;
+        target = 0;
+    }
+
     uint32_t start = vs.halfStart[target];
     uint32_t end = start + ROMPLER_STREAM_HALF;
     if (end > s.frames) {
         end = s.frames;
     }
+    if (start >= s.frames) {
+        vs.fillHalf = -1;
+        return 0;
+    }
     uint32_t already = vs.halfValid[target];
+    if (already >= end - start) {
+        vs.fillHalf = -1;
+        return 0;
+    }
     uint32_t want = end - (start + already);
     uint32_t bytesPerFrame = s.channels * (s.bitsPerSample / 8);
-    // Budget is in bytes; convert to a frame cap (never read past the budget).
     uint32_t budgetFrames = bytesPerFrame > 0 ? budgetBytes / bytesPerFrame : 0;
     if (want > budgetFrames) {
         want = budgetFrames;
@@ -558,37 +670,28 @@ static uint32_t streamVoice(RomplerSample& s, int v, uint32_t& budgetBytes) {
     vs.fillHalf = (int8_t)target;
     budgetBytes -= got * bytesPerFrame;
 
-    // The seek is satisfied once the half holding the play head is complete.
+    // A half is complete once it holds every frame up to its end. That is the
+    // moment the read cost is known: how far the head had travelled into the
+    // buffer it is playing while this one was being fetched.
+    if (vs.halfValid[target] >= (uint16_t)(end - start)) {
+        raiseLoad(s, headOffsetInBuffer(s, vs), ROMPLER_STREAM_HALF);
+    }
+
+    // The window is whole again once the hole is filled.
     if (vs.seekPending) {
-        int hn = halfForFrame(vs, vs.playFrame);
-        if (hn >= 0) {
-            uint32_t e = vs.halfStart[hn] + ROMPLER_STREAM_HALF;
-            if (e > s.frames) {
-                e = s.frames;
-            }
-            if (vs.halfValid[hn] >= (uint16_t)(e - vs.halfStart[hn])) {
-                vs.seekPending = false;
-            }
-        } else if (vs.playFrame >= s.frames || (vs.playFrame >= s.preloadStart && vs.playFrame < s.preloadStart + s.preloadFrames)) {
+        NeededGap after = measureNeeded(s, vs);
+        if (after.gapLen == 0) {
             vs.seekPending = false;
         }
     }
     return got;
 }
 
-// Contiguous valid frames ahead of a voice's play head (current half remainder
-// plus the following half when anchored and filled). 0 = starving.
+// Frames the head can read before it starves; used to order refills.
 static uint32_t voiceLookahead(const RomplerVoiceState& vs) {
-    int h = halfForFrame(vs, vs.playFrame);
-    if (h < 0) {
-        return 0;
-    }
-    uint32_t lookahead = vs.halfStart[h] + vs.halfValid[h] - vs.playFrame;
-    int other = 1 - h;
-    if (vs.halfStart[other] == vs.halfStart[h] + ROMPLER_STREAM_HALF) {
-        lookahead += vs.halfValid[other];
-    }
-    return lookahead;
+    const RomplerSample& s = romplerSampleInstance;
+    NeededGap gap = measureNeeded(s, vs);
+    return gap.covered;
 }
 
 void romplerStreamTask() {
@@ -805,15 +908,9 @@ bool romplerLoadSample(int index) {
     return false;
 }
 
-bool romplerLoadedPathIs(const char* relPath) {
-    if (relPath == nullptr || romplerSamplePath[0] == 0) {
-        return false;
-    }
-    // Compare base names only (ignore directory and volume prefix).
-    const char* a = pathBaseName(romplerSamplePath);
-    const char* b = pathBaseName(relPath);
-    // FatFs returns upper-case 8.3 names while a pushed path keeps the host's
-    // case: compare case-insensitively.
+// FatFs returns upper-case 8.3 names while a pushed path or a stored preset name
+// keeps the host's case: compare case-insensitively.
+static bool sameNameNoCase(const char* a, const char* b) {
     while (*a != 0 && *b != 0) {
         char ca = *a;
         char cb = *b;
@@ -830,6 +927,37 @@ bool romplerLoadedPathIs(const char* relPath) {
         ++b;
     }
     return *a == 0 && *b == 0;
+}
+
+bool romplerLoadedPathIs(const char* relPath) {
+    if (relPath == nullptr || romplerSamplePath[0] == 0) {
+        return false;
+    }
+    // Compare base names only (ignore directory and volume prefix).
+    return sameNameNoCase(pathBaseName(romplerSamplePath), pathBaseName(relPath));
+}
+
+const char* romplerLoadedSampleName() {
+    if (romplerSamplePath[0] == 0) {
+        return "";
+    }
+    return pathBaseName(romplerSamplePath);
+}
+
+int romplerFindSampleByName(const char* name) {
+    if (name == nullptr || name[0] == 0) {
+        return -1;
+    }
+    int count = romplerSampleCount();
+    if (count == 0) {
+        count = romplerScanSamples();
+    }
+    for (int i = 0; i < count; i++) {
+        if (sameNameNoCase(romplerSampleNames[i], name)) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 bool romplerReloadCurrent() {

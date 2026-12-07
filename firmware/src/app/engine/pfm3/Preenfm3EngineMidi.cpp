@@ -261,9 +261,6 @@ bool Preenfm3Engine::applyPresetNameChar(uint8_t index, float value) {
         character = 126;
     }
     timbre_->setPresetNameChar(index, (char)character);
-    if (index == 12 - 1) {
-        synthState_->propagateNewPresetName(timbreNumber_);
-    }
     return true;
 }
 
@@ -349,9 +346,6 @@ bool Preenfm3Engine::midiNrpnData(uint16_t param, uint16_t value) {
                 setPfm3ValueFromMidi(flat, floatValue);
             } else if (commonBlockOf(id) == (uint8_t)CommonBlock::PresetName) {
                 timbre_->setPresetNameChar(commonFieldOf(id), (char)floatValue);
-                if (commonFieldOf(id) == 11) {
-                    synthState_->propagateNewPresetName(timbreNumber_);
-                }
             } else if (commonBlockOf(id) == (uint8_t)CommonBlock::Arp2) {
                 return applyCommonParam(id, floatValue);
             } else {

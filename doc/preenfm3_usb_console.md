@@ -405,6 +405,10 @@ Examples:
 `OK` and `ERR` are the command terminators. `E` lines can interleave with
 command responses; a host must dispatch them separately.
 
+`N` lines announce a state change (preset loaded, engine changed, preset
+renamed); a host must dispatch them separately too, before looking at a pending
+command response. See [State notifications](#state-notifications).
+
 A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 [Cancelling a transfer](#cancelling-a-transfer).
 
@@ -583,6 +587,44 @@ To install the image through the bootloader instead, write the body as
 `0:/FIRMWARE.BIN` and the `C` value as text (`1A2B3C4D`) into
 `0:/FIRMWARE.CRC`, then send `firmware flash`.
 
+### State notifications
+
+```text
+N <kind> <timbre>\n
+```
+
+| Kind | Fires when |
+|---|---|
+| `load` | a preset was loaded into the timbre (preset load, new preset, DX7 patch, or a mixer load for every timbre) |
+| `engine` | the engine of the timbre was changed from the Mixer |
+| `name` | the preset name was committed |
+
+`<timbre>` is 1-based. There is no payload: the host refetches what it needs.
+
+```text
+N load 1
+N engine 2
+N name 3
+```
+
+What the host should do:
+
+- `load` — re-run `d <timbre>` (engine and common parameters all changed) and
+  refresh the timbre name from `d 10`.
+- `engine` — re-run `d <timbre>`. If the new engine is not PFM3, drop the
+  cached parameters for that timbre: no `E` events will follow for it.
+- `name` — re-run `d 10`.
+
+**A preset load does not emit a burst of `E` events.** The engine blob is
+copied straight into the engine, so none of the parameter-change callbacks run.
+The `load` notification is the only signal; a host that ignores it keeps stale
+values indefinitely. Pending `E` events for the loaded timbre are dropped at
+the same time, so a host never sees a mix of old and new values.
+
+`N` lines are unsolicited and can interleave with command responses, like `E`
+lines. A host must dispatch them separately, and before checking whether a
+pending command has completed.
+
 ### Events
 
 ```text
@@ -602,6 +644,11 @@ events whose timbre it is not displaying. `<ord>` is an engine ordinal
 
 Events are coalesced per `(timbre, ordinal)`: if a parameter changes several
 times before the consumer runs, only the latest value is sent.
+
+Events are only produced for PFM3 timbres, and only for changes made through a
+parameter setter. A preset load replaces the whole engine blob without going
+through those setters, so it produces no events at all — see
+[State notifications](#state-notifications).
 
 ### Binary dump
 
@@ -817,6 +864,7 @@ preenfm3 console 7
 - pc  compressed screenshot
 - send 0x18 (CAN) to cancel a pull/dump/ls/shot
 E <timbre> <ord> <step>  event stream
+N <kind> <timbre>  state change (load/engine/name)
 OK
 ```
 
@@ -1023,8 +1071,10 @@ A VST or standalone editor can open the CDC ACM port as a normal serial port
 3. fill the editor from the records;
 4. send `s [timbre] <ord> <step>` for edits;
 5. apply `E <timbre> <ord> <step>` events, ignoring timbres not displayed;
-6. use `g [timbre] <ord>` for a single read;
-7. to abort a long `pull`/`dump`/screenshot, write the single byte `0x18` and
+6. dispatch `N <kind> <timbre>` lines and re-dump the affected timbre (see
+   [State notifications](#state-notifications));
+7. use `g [timbre] <ord>` for a single read;
+8. to abort a long `pull`/`dump`/screenshot, write the single byte `0x18` and
    keep reading until `ERR cancelled` — do not reconnect.
 
 This link is separate from USB MIDI, so it does not consume MIDI channels,

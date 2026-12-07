@@ -64,7 +64,9 @@ public:
     CommonParamId getSharedParamId(SharedParamId param) const;
     bool decodeSharedControlChange(uint8_t cc, uint8_t value, SharedParamId& param, float& scaledValue) const;
     void setPresetNameChar(int index, char c);
-    void setPresetName(const char* name);
+    // `notify` is false for internally generated names (engine change, new
+    // preset), so the console only reports user-visible renames.
+    void setPresetName(const char* name, bool notify = true);
     void setNewPresetName();
     void engineParamChanged(int paramId, int context, float oldValue, float newValue);
     uint32_t getStorageMagic() const;

@@ -94,7 +94,7 @@ public:
 
 private:
     void refreshMixerRowGlobalOptions(int page, int row);
-    void displayMixerValueInteger(int timbre, int x, int value);
+    void displayMixerValueInteger(int timbre, int value);
     TftDisplay* tft_;
     SynthState* synthState_;
     uint8_t valueChangedCounter_[NUMBER_OF_TIMBRES];

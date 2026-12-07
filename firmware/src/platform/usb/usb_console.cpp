@@ -225,6 +225,11 @@ bool rleDone;
 
 __attribute__((section(".ram_d1"))) volatile uint32_t paramMap[kMapWords];
 volatile bool paramsDirty;
+// State notifications (N lines). Set from the listener, which may run in the
+// audio ISR: only bits, never formatting or USB calls.
+volatile uint8_t notifyLoadMask;
+volatile uint8_t notifyEngineMask;
+volatile uint8_t notifyNameMask;
 bool dumpActive;
 uint16_t dumpOrdinal;
 int8_t dumpTimbre;
@@ -304,10 +309,13 @@ public:
         (void)timbre;
     }
     void newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, float newValue) override {
-        (void)valueType;
-        (void)timbre;
         (void)oldValue;
         (void)newValue;
+        // Only the engine change is interesting to a host: it invalidates the
+        // whole parameter set for that timbre.
+        if (valueType == MIXER_VALUE_ENGINE && timbre < NUMBER_OF_TIMBRES) {
+            notifyEngineMask |= (uint8_t)(1u << timbre);
+        }
     }
     void newMixerEdit(int oldButton, int newButton) override {
         (void)oldButton;
@@ -317,9 +325,17 @@ public:
         (void)timbre;
     }
     void afterNewParamsLoad(int timbre) override {
-        (void)timbre;
+        if (timbre >= 0 && timbre < NUMBER_OF_TIMBRES) {
+            notifyLoadMask |= (uint8_t)(1u << timbre);
+        }
     }
     void afterNewMixerLoad() override {
+        notifyLoadMask = 0x3F;
+    }
+    void newPresetName(int timbre) override {
+        if (timbre >= 0 && timbre < NUMBER_OF_TIMBRES) {
+            notifyNameMask |= (uint8_t)(1u << timbre);
+        }
     }
     void playNote(int timbre, char note, char velocity) override {
         (void)timbre;
@@ -625,6 +641,7 @@ static const char kHelp[] = "preenfm3 console 7\n"
                             "- pc  compressed screenshot\n"
                             "- send 0x18 (CAN) to cancel a pull/dump/ls/shot\n"
                             "E <timbre> <ord> <step>  event stream\n"
+                            "N <kind> <timbre>  state change (load/engine/name)\n"
                             "OK\n";
 
 void cmdHelp() {
@@ -2337,6 +2354,75 @@ void buildDumpBatch() {
     }
 }
 
+// Clear every dirty parameter bit for `timbre`: the load replaced all values,
+// and the host is about to re-dump, so the pending E lines would be noise.
+void clearTimbreParams(uint16_t timbre) {
+    uint32_t firstBit = (uint32_t)timbre * kMaxParamSlots;
+    uint32_t lastBit = firstBit + kMaxParamSlots;
+    for (uint32_t w = firstBit >> 5; w <= (lastBit - 1) >> 5 && w < kMapWords; ++w) {
+        __atomic_store_n(&paramMap[w], 0, __ATOMIC_RELAXED);
+    }
+}
+
+// One `N <kind> <timbre>` line per pending state change. No payload: the host
+// refetches whatever it needs (dump <timbre> for load/engine, dump 10 for name).
+void buildNotifyBatch() {
+    if (!tud_cdc_connected()) {
+        notifyLoadMask = 0;
+        notifyEngineMask = 0;
+        notifyNameMask = 0;
+        return;
+    }
+    uint8_t loads = notifyLoadMask;
+    uint8_t engines = notifyEngineMask;
+    uint8_t names = notifyNameMask;
+    if (loads == 0 && engines == 0 && names == 0) {
+        return;
+    }
+    notifyLoadMask = 0;
+    notifyEngineMask = 0;
+    notifyNameMask = 0;
+
+    writer.reset();
+    bool queued = false;
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        uint8_t bit = (uint8_t)(1u << t);
+        const char* kind = nullptr;
+        if (loads & bit) {
+            kind = "load";
+            clearTimbreParams(t);
+        } else if (engines & bit) {
+            kind = "engine";
+            clearTimbreParams(t);
+        } else if (names & bit) {
+            kind = "name";
+        }
+        if (kind == nullptr) {
+            continue;
+        }
+        if (writer.remaining() < 16) {
+            // Out of room: leave the rest for the next pass.
+            if (loads & bit) {
+                notifyLoadMask |= bit;
+            } else if (engines & bit) {
+                notifyEngineMask |= bit;
+            } else {
+                notifyNameMask |= bit;
+            }
+            break;
+        }
+        writer.str("N ");
+        writer.str(kind);
+        writer.ch(' ');
+        writer.u32((uint32_t)(t + 1));
+        writer.ch('\n');
+        queued = true;
+    }
+    if (queued) {
+        sendWriter();
+    }
+}
+
 void buildEventBatch() {
     if (!tud_cdc_connected()) {
         paramsDirty = false;
@@ -2506,6 +2592,9 @@ extern "C" void usbConsoleTask(void) {
             paramsDirty = false;
             pushRemaining = 0;
             discardInput = false;
+            notifyLoadMask = 0;
+            notifyEngineMask = 0;
+            notifyNameMask = 0;
         }
     } else if (!wasConnected) {
         wasConnected = true;
@@ -2515,6 +2604,10 @@ extern "C" void usbConsoleTask(void) {
             __atomic_store_n(&paramMap[w], 0, __ATOMIC_RELAXED);
         }
         paramsDirty = false;
+        // Changes made while nobody was reading are not replayed.
+        notifyLoadMask = 0;
+        notifyEngineMask = 0;
+        notifyNameMask = 0;
     }
 
     // A CAN / Ctrl-C byte cancels a device-to-host stream. Peek first so a
@@ -2609,6 +2702,10 @@ extern "C" void usbConsoleTask(void) {
 
     if (dumpActive) {
         buildDumpBatch();
+        return;
+    }
+    if (notifyLoadMask != 0 || notifyEngineMask != 0 || notifyNameMask != 0) {
+        buildNotifyBatch();
         return;
     }
     if (paramsDirty) {

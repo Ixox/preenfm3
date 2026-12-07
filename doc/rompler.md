@@ -210,7 +210,8 @@ Registration:
 
 - One line in [EngineList.def](../firmware/src/app/engine/EngineList.def):
   `X(ROM, rompler, RomplerEngine, 6, rompler)` (stable id **6**).
-- Descriptor magic `0x524F4D50` ("ROMP"); `displayName` `"ROMP"`.
+- Descriptor magics `0x524F4D51` ("ROMQ", current) and `0x524F4D50` ("ROMP",
+  legacy, no sample name); `displayName` `"ROMP"`.
 - `friend class RomplerEngine;` in
   [Timbre.h](../firmware/src/app/synth/Timbre.h) and
   [Voice.h](../firmware/src/app/synth/Voice.h).
@@ -250,8 +251,8 @@ Files: `RomplerSample.h/.cpp` (shared single-instance sample + WAV loader).
   so the audio ISR never reads a half-written buffer.
 - **Playback:** read increment =
   `(sampleRate / PREENFM_FREQUENCY) * 2^((note-root)/12)` source frames per
-  output frame; linear interpolation; loop or one-shot (`loopMode`). Silent when
-  no sample is loaded.
+  output frame; linear interpolation; one-shot or forward loop (`loopMode`).
+  Silent when no sample is loaded.
 - **Parameters:** root note, level, attack, release, loop mode. The editor splits
   them across **Sample → Load / Env / Loop** sub-pages.
 - **Loading trigger:** the sample browser UI (Phase 4). The old
@@ -285,6 +286,44 @@ Layout in `RomplerSample` (all in `.ram_d1`, 36 KiB total):
   Each half records its absolute `halfStart` and `halfValid` frame count. The
   audio ISR reads the half covering the voice's play head; the main loop fills
   the other (and re-anchors the window when the head jumps, e.g. loop wrap).
+- **Buffered-range model.** Three read-only caches hold frames: the shared
+  preload window and the voice's two halves. Each is just a frame range. What the
+  head needs is the next `2*H` frames, cyclic across `loopEnd` for a loop, and a
+  buffer is only reassigned when it holds none of them. The ISR publishes the
+  loop region (`loopStart`, `loopEnd`) and `loopActive`; the main loop does the
+  rest.
+- **Resident loop.** When the whole loop region fits in the two halves (up to
+  4096 frames), they are pinned to it once and filled: the head never leaves the
+  window, so wrapping costs no SD access and reports 0 % load.
+- **Wrap successor.** For a longer loop the two halves are kept adjacent, and the
+  far one is anchored to the frames after the head's half, or to `loopStart`
+  when that would run past `loopEnd`. The wrap therefore reuses what is
+  resident instead of refetching it.
+- **SD load.** `SD Load:` shows the worst cost of a completed read in the last
+  display window, as a percentage of one stream half. It is sampled at the one
+  moment where the cost is defined: when a half becomes complete, the head
+  offset inside the buffer it is playing is recorded, so
+
+  ```
+  load% = 100 * (head offset when the half completed) / 2048
+  ```
+
+  Mono 16-bit, one voice, one half = 2048 samples = two 1024-sample SD reads:
+
+  | Display | Head offset at completion | Margin left |
+  |---|---|---|
+  | `0 %` | 0 (nothing read, or an instant read) | 2048 samples |
+  | `25 %` | 512 | 1536 samples |
+  | `50 %` | 1024 | 1024 samples |
+  | `80 %` | 1638 | 410 samples |
+  | `100 %` | 2048 — the head had left the half, or read an unbuffered frame | 0 |
+
+  So `0 %` means *no half completed in the window* (a resident short loop after
+  its initial fill), not "the card is idle at a perfect speed". A real dropout —
+  `romplerReadFrame()` failing — forces 100 % directly.
+
+  It is a read-latency measure, not a bandwidth one: the number is large when a
+  refill finished late, whatever the transfer size.
 
 Playback (`RomplerEngine::voicesNextBlock`, ISR): each voice reads absolute
 frame `i` via `romplerReadFrame(v, ...)` (preload, then that voice's double
@@ -328,30 +367,40 @@ the audio path. `FIL`/header scratch also live in `.ram_d2c`.
 one-shot and loop both stop/continue correctly. Files larger than the preload
 stream from SD for their whole length (e.g. `long.wav`, 30 s).
 
-### Stream pressure gauge
+### SD load gauge
 
-`romplerObserveHead(v, head)` is called once per voice per block from
-`RomplerEngine::voicesNextBlock()` (audio ISR). It measures the contiguous valid
-frames ahead of the play head (the rest of the current half plus the following
-half when anchored and filled) and raises a peak pressure value:
+The number is sampled at the one moment where a read's cost is defined: when a
+stream half becomes complete, `streamVoice()` records how far the head has
+travelled into the buffer it is playing.
 
 ```
-pressure = 100 - min(lookahead, ROMPLER_STREAM_HALF) * 100 / ROMPLER_STREAM_HALF
+load% = 100 * (head offset in its buffer when the half completed) / 2048
 ```
 
-It is skipped while the head is still in the resident preload (nothing can
-underrun there). A frame that is not buffered in `romplerReadFrame()` also
-raises the peak to 100% (real dropout).
+Mono 16-bit, one voice, one half = 2048 samples = two 1024-sample SD reads:
 
-`EditorRompler::slowTick()` shows the **peak** of the last 256 ms window as a
-single percentage at (20, 240) in small chars (`SD 42%`), then resets it.
-**0%** = a full half (~43 ms) buffered (or nothing playing), **100%** = a voice
-ran dry. Colour: green < 50, yellow < 90, red ≥ 90. Fully-preloaded samples
-read 0%.
+| Display | Head offset at completion | Margin left |
+|---|---|---|
+| `0 %` | 0 — no half completed in the window | 2048 samples |
+| `25 %` | 512 | 1536 samples |
+| `50 %` | 1024 | 1024 samples |
+| `80 %` | 1638 | 410 samples |
+| `100 %` | 2048 — the head had left the half, or read an unbuffered frame | 0 |
 
-A healthy 4-note chord on `long.wav` stays low/green; a rising or red value
-means the 2048-frame halves (and 8 KiB/iteration fill budget) are too small for
-the current main-loop load.
+`0 %` therefore means *nothing was read from the card in this window* (a fully
+preloaded sample after its first fill), not "the card was perfectly fast". A
+genuine underrun — `romplerReadFrame()` failing with no re-anchor in progress —
+forces 100 % directly. A frame missing *while* a half is being re-anchored is the
+refill moving the window under the head: it costs a sample or two, is masked by
+the envelope, and does not raise the alarm.
+
+`EditorRompler::slowTick()` shows the **peak** of the last window as a single
+percentage at (60, 240) in small chars (`SD Load: 12%`), then resets it. Colour:
+green < 50, yellow < 90, red ≥ 90.
+
+A healthy loop stays in the low single digits; a rising or red value means the
+2048-frame halves (and 8 KiB/iteration fill budget) are too small for the
+current main-loop load.
 
 ### Phase 4 — Editor ✅ (done)
 
@@ -379,11 +428,15 @@ menu has three sub-pages, each with its own bottom buttons.
 |---|---|
 | E1 | **Start** (0–100 %) |
 | E2 | **End** (0–100 %) |
-| E3 | Loop (one-shot / forward) |
+| E3 | Loop: `Off` (one-shot) / `On` (forward loop) |
 
 Start/End are stored 0..127 (fraction of the file) and shown as %. They clamp
 immediately: playback start/loop-wrap uses `start`, one-shot/loop stop uses
 `end`; moving either while a note plays re-clamps the read phase.
+
+`loopMode` is `ROMPLER_LOOP_ONESHOT` (0, shown `Off`) or `ROMPLER_LOOP_FORWARD`
+(1, shown `On`). There is no ping-pong mode: a preset saved by an older build
+with `loopMode = 2` is clamped to a forward loop when it is loaded.
 
 The browser scans `0:/samples` once with `f_opendir`/`f_readdir` (case-insensitive
 `.wav` extension, up to `ROMPLER_MAX_FILES` = 32 files), caches the names, and
@@ -430,7 +483,26 @@ does not go through the engine-parameter path.
 - `getStorageBlob()` / `loadStorageBlob()` with a fixed-size file name plus the
   parameters, and include `TimbreSharedParams` (restore with
   `Timbre::setSharedParams()`), per [add_new_engine.md](add_new_engine.md).
-- `getStorageMagic()` returns the descriptor magic.
+- `getStorageMagic()` returns `ROMPLER_PRESET_MAGIC_V2`.
+
+Blob layout (`maxSize` = `ALIGNED_PATCH_SIZE - 5` = 1019 bytes):
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 7 | `RomplerParams` |
+| 7 | 16 | `presetName` (13 chars, padded) |
+| 23 | 136 | `TimbreSharedParams` |
+| 159 | 13 | sample base name (`KICK.WAV`, NUL padded) — V2 only |
+
+The sample is referenced **by base name**, not by index: the browser list is
+rebuilt from the card on every boot, so an index would not survive. On load the
+name is matched case-insensitively against the scanned list; when it is missing
+the sample is cleared, the engine stays silent and the browser shows `-----`.
+The magic distinguishes the layouts — `0x524F4D51` ("ROMQ") carries the name,
+`0x524F4D50` ("ROMP") is the earlier blob and loads with no sample.
+
+`loadStorageBlob()` therefore touches FatFs. Every caller is on the main loop
+(preset load from the menu or from `processAsyncActions()`); it must stay there.
 
 **Exit:** save/reload a preset and a mixer slot; the sample name and params are
 restored.

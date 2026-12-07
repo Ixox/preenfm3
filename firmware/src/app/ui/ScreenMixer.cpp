@@ -49,9 +49,9 @@ struct MixerTheme {
     TFT_COLOR buttonBackground = COLOR_GREEN_VERY_DARK;
     TFT_COLOR buttonBackgroundInactive = COLOR_GREEN_DARK;
     TFT_COLOR buttonText = COLOR_YELLOW;
-    TFT_COLOR buttonTextInactive = COLOR_GRAY_LIGHT;
-    TFT_COLOR buttonIndicatorActive = COLOR_WHITE;
-    TFT_COLOR buttonIndicatorInactive = COLOR_GRAY;
+    TFT_COLOR buttonTextInactive = COLOR_WHITE;
+    TFT_COLOR buttonIndicatorActive = COLOR_YELLOW;
+    TFT_COLOR buttonIndicatorInactive = COLOR_GRAY_DARK;
 
     TFT_COLOR globalOptionText = COLOR_GRAY_LIGHT;
 };
@@ -437,14 +437,37 @@ void* ScreenMixer::getValuePointer(int valueType, int encoder) {
     return valueP;
 }
 
-void ScreenMixer::displayMixerValueInteger(int timbre, int x, int value) {
-    tft_->setCursorInPixel(18 * Font_Large.stepX + 4, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
-    if (value >= 0 && value < 100 && timbre < 18) {
-        tft_->print(' ');
+// Every mixer value is right-aligned on this pixel column, whatever its type.
+static const int MIXER_VALUE_RIGHT = 238;
+
+// Characters written by TftDisplay::print(int): sign and digits.
+static int intChars(int value) {
+    int n = (value < 0) ? 2 : 1;
+    if (value < 0) {
+        value = -value;
     }
-    if (value > -10 && value < 10) {
-        tft_->print(' ');
+    while (value >= 10) {
+        value /= 10;
+        ++n;
     }
+    return n;
+}
+
+// Characters written by TftDisplay::print(float): a leading space or '-', then
+// 4 characters below 10, 5 characters from 10 up, and one more digit per
+// extra power of 10.
+static int floatChars(float value) {
+    int n = 5;  // sign + digits + '.' + decimals, for magnitudes below 100
+    float v = value < 0.0f ? -value : value;
+    while (v >= 100.0f) {
+        v /= 10.0f;
+        ++n;
+    }
+    return n;
+}
+
+void ScreenMixer::displayMixerValueInteger(int timbre, int value) {
+    tft_->setCursorInPixel(MIXER_VALUE_RIGHT - intChars(value) * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
     tft_->print(value);
 }
 
@@ -470,7 +493,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
         // Instrument 1 / MIDI MPE special case
         if (unlikely(synthState_->mixerState_.MPE_inst1_ > 0 && timbre == 0 && mixerValueType == MIXER_VALUE_MIDI_CHANNEL)) {
             int numberOfVoice = 1 + synthState_->mixerState_.instrumentState_[0].numberOfVoices;
-            tft_->setCursorInPixel(238 - (numberOfVoice >= 10 ? 4 : 3) * 11, Y_MIXER);
+            tft_->setCursorInPixel(MIXER_VALUE_RIGHT - (numberOfVoice >= 10 ? 4 : 3) * Font_Large.stepX, Y_MIXER);
 
             // RED if not poly play mode
             if (synthState_->getTimbre(timbre)->getPlayMode() == 1) {
@@ -500,7 +523,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
         }
         const char* label = SynthEngineFactory::getEngineDisplayName(type);
         const int len = getLength(label);
-        tft_->setCursorInPixel(238 - len * 11, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - len * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print(label, 7);
         return;
     }
@@ -509,14 +532,14 @@ void ScreenMixer::displayMixerValue(int timbre) {
     if (!synthState_->mixerState_.instrumentState_[timbre].scalaEnable &&
         (mixerValueType == MIXER_VALUE_SCALA_MAPPING || mixerValueType == MIXER_VALUE_SCALA_SCALE)) {
         tft_->setCharColor(mixerTheme.timbreMuted);
-        tft_->setCursorInPixel(18 * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - 3 * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print("N/A");
         return;
     }
 
     switch (buttonStateParam->displayType) {
     case DISPLAY_TYPE_SCALA_SCALE: {
-        // displayMixerValueInteger(timbre, 18, (*((uint8_t*)valueP)));
+        // displayMixerValueInteger(timbre, (*((uint8_t*)valueP)));
         const char* scalaName = synthState_->getStorage()->getScalaFile()->getFile((*((uint8_t*)valueP)))->name;
         // memorize scala name
         // memcpy(synthState->mixerState.instrumentState[timbre].scalaScale, scalaName, 12); ??
@@ -524,7 +547,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
         for (dotIndex = 0; dotIndex < 7 && scalaName[dotIndex] != '.'; dotIndex++)
             ;
 
-        tft_->setCursorInPixel(238 - dotIndex * Font_Small.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE + 4);
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - dotIndex * Font_Small.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE + 4);
         tft_->printSmallChars(scalaName, dotIndex);
         break;
     }
@@ -537,7 +560,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
             if ((out % 3) != 0) {
                 // Mono, no panning
                 tft_->setCharColor(mixerTheme.timbreMuted);
-                tft_->setCursorInPixel(20 * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+                tft_->setCursorInPixel(MIXER_VALUE_RIGHT - Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
                 tft_->print('-');
                 return;
             }
@@ -548,19 +571,19 @@ void ScreenMixer::displayMixerValue(int timbre) {
             }
         }
 
-        displayMixerValueInteger(timbre, 18, (*((int8_t*)valueP)));
+        displayMixerValueInteger(timbre, (*((int8_t*)valueP)));
         break;
     case DISPLAY_TYPE_STRINGS: {
         const char* label = buttonStateParam->valueName[(int)(*((uint8_t*)valueP))];
         int len = getLength(label);
 
-        tft_->setCursorInPixel(238 - len * 11, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - len * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print(label, 7);
         break;
     }
     case DISPLAY_TYPE_FLOAT: {
         float toDisplay = *((float*)valueP);
-        tft_->setCursorInPixel((toDisplay >= 100.0f ? 15 : 16) * Font_Large.stepX + 4, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
+        tft_->setCursorInPixel(MIXER_VALUE_RIGHT - floatChars(toDisplay) * Font_Large.stepX, Y_MIXER + timbre * HEIGHT_MIXER_LINE);
         tft_->print(toDisplay);
         break;
     }

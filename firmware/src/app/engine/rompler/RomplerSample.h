@@ -48,6 +48,12 @@ struct RomplerVoiceState {
     // re-anchored. Pressure is not measured until the needed half is filled,
     // so a deliberate seek does not read as starvation.
     volatile bool seekPending;
+    // Loop region and mode, published by the engine. The refill treats the loop
+    // as a working set: the next 2*H frames in *travel order* are what must be
+    // resident, and a buffer is only reassigned when it holds none of them.
+    volatile uint32_t loopStart;
+    volatile uint32_t loopEnd;
+    volatile bool loopActive; // forward loop is on
 };
 
 struct RomplerSample {
@@ -76,9 +82,12 @@ struct RomplerSample {
     // Per-voice streaming state.
     RomplerVoiceState voice[ROMPLER_MAX_VOICES];
 
-    // Peak stream pressure (%) since the last reset. 0 = free, 100 = underrun.
-    // Written from the audio ISR, read/reset from slowTick().
-    volatile uint8_t pressureMaxPercent;
+    // Peak SD read cost since the last reset, as a percentage of one stream
+    // half: the head offset (in frames) when the last half completed, so 25 %
+    // means a refill took a quarter of a buffer of playback time. 0 = no half
+    // completed in the window; 100 = the head had left the half, or read a
+    // frame that was not buffered.
+    volatile uint8_t loadMaxPercent;
 
     // --- Waveform overview (built lazily, in columns) ---
     int8_t overviewMin[ROMPLER_OVERVIEW_COLS];
@@ -95,7 +104,7 @@ RomplerSample& romplerSample();
 // (uses FatFs). Returns false on error.
 bool romplerLoadWav(const char* path);
 
-// Release the current sample (engine falls back to its built-in sine).
+// Release the current sample: the engine is silent until a new one is loaded.
 void romplerClearSample();
 
 // --- Per-voice streaming context ---
@@ -126,14 +135,11 @@ void romplerStreamTask();
 // buffer). Returns false if the frame is not currently buffered (underrun).
 bool romplerReadFrame(int v, uint32_t frame, int16_t& out);
 
-// Called once per audio block per voice (ISR) to update the pressure peak.
-void romplerObserveHead(int v, uint32_t head);
+// Peak SD read cost (0..100) since the last romplerLoadReset().
+int romplerLoadPeak();
 
-// Peak stream pressure (0..100) since the last romplerPressureReset().
-int romplerPressurePeak();
-
-// Clear the pressure peak (called from slowTick after it is displayed).
-void romplerPressureReset();
+// Clear the read-cost peak (called from slowTick after it is displayed).
+void romplerLoadReset();
 
 // Last load result for diagnostics: 0 = OK, >0 = failure stage, <0 = -FRESULT.
 int romplerLastLoadError();
@@ -166,6 +172,14 @@ bool romplerLoadSample(int index);
 // True if the loaded sample's path matches `relPath` (relative to the volume
 // root, e.g. "samples/kick.wav"). Main loop only.
 bool romplerLoadedPathIs(const char* relPath);
+
+// Index of the scanned sample whose base name matches `name`, compared
+// case-insensitively, or -1. Main loop only (may scan 0:/samples).
+int romplerFindSampleByName(const char* name);
+
+// Base name of the currently loaded sample (e.g. "KICK.WAV"), or "" when none.
+// Used to store the sample reference inside a preset.
+const char* romplerLoadedSampleName();
 
 // Reload the currently loaded sample from disk (re-reads header + buffers).
 // Main loop only.
