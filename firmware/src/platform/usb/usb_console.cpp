@@ -14,6 +14,7 @@
 #include "synth/SynthParamListener.h"
 #include "synth/SynthState.h"
 #include "synth/Timbre.h"
+#include "synth/waves.h"
 #include "tusb.h"
 #include "version.h"
 
@@ -42,7 +43,7 @@ const char kShotRleHeader[] = "SHOT 240 320 rgb565rle\n";
 
 enum OutState { OUT_IDLE, OUT_TEXT, OUT_SHOT_HEADER, OUT_SHOT_BODY, OUT_SHOT_RLE, OUT_RLE_TEXT, OUT_SHOT_OK };
 
-enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV };
+enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV, DUMP_BUILTIN };
 enum DumpStage : uint8_t {
     DUMP_STAGE_PARAMS,
     DUMP_STAGE_TEXT,
@@ -68,6 +69,17 @@ __attribute__((unused)) const char kErrPushSize[] = "ERR push size\n";
 __attribute__((unused)) const char kErrPushTimeout[] = "ERR push timeout\n";
 __attribute__((unused)) const char kErrTarget[] = "ERR target\n";
 __attribute__((unused)) const char kErrSd[] = "ERR sd\n";
+__attribute__((unused)) const char kErrCannotSave[] = "ERR cannot save\n";
+
+constexpr bool isBuiltinTarget(uint32_t t) {
+    return t >= 41 && t <= 46;
+}
+constexpr int builtinCapacity(int index) {
+    return index < 3 ? 2048 : 1024;
+}
+constexpr bool isPowerOfTwo(uint32_t n) {
+    return n != 0 && (n & (n - 1)) == 0;
+}
 
 class Writer {
 public:
@@ -482,6 +494,12 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
         out->index = (uint8_t)(value - 31);
         return DumpTargetParse::OK;
     }
+    if (value >= 41 && value <= 46) {
+        out->kind = DUMP_BUILTIN;
+        out->target = (uint8_t)value;
+        out->index = (uint8_t)(value - 41);
+        return DumpTargetParse::OK;
+    }
     return DumpTargetParse::INVALID;
 }
 
@@ -496,6 +514,7 @@ void cmdHelp() {
     writer.str("- param get [timbre] <ord>  (shortcut: g)\n");
     writer.str("- push <target> <bytes>\n");
     writer.str("- write <target>\n");
+    writer.str("- 41..46  built-in waves (dump/push only, power-of-two size)\n");
     writer.str("- ps / shot  raw screenshot\n");
     writer.str("- pc  compressed screenshot\n");
     writer.str("E <timbre> <ord> <step>  event stream\n");
@@ -639,6 +658,9 @@ void startUserDump(uint8_t target) {
     } else if (target >= 31 && target <= 34) {
         count = 64;
         dumpKind = DUMP_ENV;
+    } else if (target >= 41 && target <= 46) {
+        count = (uint16_t)(waveTables[target - 41].max + 1);
+        dumpKind = DUMP_BUILTIN;
     } else {
         sendStr(kErrDumpTarget);
         return;
@@ -653,7 +675,7 @@ void startUserDump(uint8_t target) {
     writer.u32((uint32_t)target);
     writer.ch(' ');
     writer.u32((uint32_t)count);
-    writer.str(dumpKind == DUMP_WAVE ? " wave\n" : " env\n");
+    writer.str((dumpKind == DUMP_ENV) ? " env\n" : " wave\n");
     sendWriter();
 }
 
@@ -665,7 +687,7 @@ void cmdDump(const char* arg) {
             startPresetDump((int)target.index);
         } else if (target.kind == DUMP_TEXT) {
             startTextDump(target.target);
-        } else if (target.kind == DUMP_WAVE || target.kind == DUMP_ENV) {
+        } else if (target.kind == DUMP_WAVE || target.kind == DUMP_ENV || target.kind == DUMP_BUILTIN) {
             startUserDump(target.target);
         } else {
             sendStr(kErrDumpTarget);
@@ -677,6 +699,15 @@ void cmdDump(const char* arg) {
     default:
         sendStr(kErrDumpTarget);
         return;
+    }
+}
+
+void finalizeBuiltinWaveform(int index, int sampleCount) {
+    waveTables[index].max = sampleCount - 1;
+    waveTables[index].precomputedValue = (float)sampleCount * waveTables[index].useFreq * PREENFM_FREQUENCY_INVERSED;
+    waveTables[index].phaseMul = 1.f / (float)sampleCount;
+    if (index == 0) {
+        sinTableSize = (uint16_t)sampleCount;
     }
 }
 
@@ -705,6 +736,15 @@ void cmdPush(const char* arg) {
         }
         kind = DUMP_ENV;
         sampleCount = 64;
+    } else if (isBuiltinTarget(target)) {
+        const int index = (int)(target - 41);
+        const uint32_t samples = (bytes - 4) / 4;
+        if (bytes < 4 + 8 * 4 || ((bytes - 4) & 3) != 0 || samples > (uint32_t)builtinCapacity(index) || !isPowerOfTwo(samples)) {
+            sendStr(kErrPushSize);
+            return;
+        }
+        kind = DUMP_BUILTIN;
+        sampleCount = (uint16_t)samples;
     } else {
         sendStr(kErrPushTarget);
         return;
@@ -730,7 +770,7 @@ void cmdPush(const char* arg) {
     writer.u32(target);
     writer.ch(' ');
     writer.u32(bytes);
-    writer.str(kind == DUMP_WAVE ? " wave\n" : " env\n");
+    writer.str(kind == DUMP_ENV ? " env\n" : " wave\n");
     sendWriter();
 }
 
@@ -744,6 +784,11 @@ void cmdWrite(const char* arg) {
     uint32_t target = 0;
     if (!parseUintToken(p, &target) || *p != 0) {
         sendStr(kErrTarget);
+        return;
+    }
+
+    if (isBuiltinTarget(target)) {
+        sendStr(kErrCannotSave);
         return;
     }
 
@@ -1475,11 +1520,13 @@ void buildUserDumpBatch() {
     if (!dumpActive) {
         return;
     }
-    int index = (dumpKind == DUMP_WAVE) ? (dumpTarget - 21) : (dumpTarget - 31);
+    int index = (dumpKind == DUMP_WAVE) ? (dumpTarget - 21) : ((dumpKind == DUMP_ENV) ? (dumpTarget - 31) : (dumpTarget - 41));
     writer.reset();
     bool queued = false;
     if (dumpStage == DUMP_STAGE_USER_NAME) {
-        const char* name = (dumpKind == DUMP_WAVE) ? oscShapeNames[8 + index] : envCurveNames[3 + index];
+        const char* name = (dumpKind == DUMP_WAVE)  ? oscShapeNames[8 + index]
+                           : (dumpKind == DUMP_ENV) ? envCurveNames[3 + index]
+                                                    : oscShapeNames[index];
         for (int i = 0; i < 4; ++i) {
             char c = (name != nullptr) ? name[i] : ' ';
             writer.ch(c == 0 ? ' ' : c);
@@ -1489,7 +1536,9 @@ void buildUserDumpBatch() {
     }
     if (dumpStage == DUMP_STAGE_USER_BODY) {
         while (dumpOrdinal < dumpCount && writer.remaining() >= 4) {
-            float value = (dumpKind == DUMP_WAVE) ? userWaveform[index][dumpOrdinal] : userEnvCurves[index][dumpOrdinal];
+            float value = (dumpKind == DUMP_WAVE)  ? userWaveform[index][dumpOrdinal]
+                          : (dumpKind == DUMP_ENV) ? userEnvCurves[index][dumpOrdinal]
+                                                   : waveTables[index].table[dumpOrdinal];
             writer.f32le(value);
             ++dumpOrdinal;
             queued = true;
@@ -1513,7 +1562,7 @@ void buildDumpBatch() {
         buildTextDumpBatch();
         return;
     }
-    if (dumpKind == DUMP_WAVE || dumpKind == DUMP_ENV) {
+    if (dumpKind == DUMP_WAVE || dumpKind == DUMP_ENV || dumpKind == DUMP_BUILTIN) {
         buildUserDumpBatch();
         return;
     }
@@ -1679,12 +1728,23 @@ void processPush() {
                                 ((uint32_t)pushFloatBytes[3] << 24);
                 float value;
                 memcpy(&value, &bits, sizeof(value));
-                int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushTarget - 31);
+                int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21)
+                            : (pushKind == DUMP_ENV) ? (pushTarget - 31)
+                                                     : (pushTarget - 41);
                 if (pushSampleIndex < pushSampleCount) {
                     if (pushKind == DUMP_WAVE) {
                         synthState.getStorage()->getUserWaveform()->setUserWaveformSample(index, pushSampleIndex, value);
-                    } else {
+                    } else if (pushKind == DUMP_ENV) {
                         synthState.getStorage()->getUserEnvCurve()->setUserEnvCurveSample(index, pushSampleIndex, value);
+                    } else {
+                        if (value != value) {
+                            value = 0.0f;
+                        } else if (value < -1.0f) {
+                            value = -1.0f;
+                        } else if (value > 1.0f) {
+                            value = 1.0f;
+                        }
+                        ((float*)waveTables[index].table)[pushSampleIndex] = value;
                     }
                 }
                 ++pushSampleIndex;
@@ -1698,12 +1758,17 @@ void processPush() {
     }
 
     if (pushRemaining == 0) {
-        int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushTarget - 31);
+        int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21)
+                    : (pushKind == DUMP_ENV) ? (pushTarget - 31)
+                                             : (pushTarget - 41);
         if (pushSampleIndex == pushSampleCount) {
             if (pushKind == DUMP_WAVE) {
                 synthState.getStorage()->getUserWaveform()->finalizeUserWaveform(index, (const char*)pushName, pushSampleCount);
-            } else {
+            } else if (pushKind == DUMP_ENV) {
                 synthState.getStorage()->getUserEnvCurve()->finalizeUserEnvCurve(index, (const char*)pushName);
+            } else {
+                pfm3SetBuiltinShapeName(index, (const char*)pushName);
+                finalizeBuiltinWaveform(index, pushSampleCount);
             }
             synthState.notifyDisplayNeedsRefresh();
             sendStr("OK\n");
