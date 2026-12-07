@@ -107,6 +107,13 @@ bool EditorParamPage::copyArpUserPattern() {
     return true;
 }
 
+void EditorParamPage::notifyCommonChanged(CommonParamId cid, float oldValue) {
+    float newValue = commonGetParam(synthState_->getTimbre(currentTimbre())->sharedParams(), cid);
+    if (oldValue != newValue) {
+        synthState_->propagateNewEngineParamValue(currentTimbre(), (int)cid, CONTEXT_COMMON, oldValue, newValue);
+    }
+}
+
 bool EditorParamPage::pasteArpUserPattern() {
     Pfm3Preset* preset = pfm3Preset();
     const int pattern = (int)preset->engineArp2.pattern;
@@ -120,6 +127,11 @@ bool EditorParamPage::pasteArpUserPattern() {
         return false;
     }
     Timbre* timbre = synthState_->getTimbre(currentTimbre());
+
+    const TimbreSharedParams& shared = timbre->sharedParams();
+    arp_pattern_t oldWord = shared.engineArpUserPatterns.patterns[userIndex];
+    ArpAdvancedParams oldAdv = shared.arpAdvanced;
+
     timbre->setArpUserPattern(userIndex, arpPatternBuffer_);
 
     ArpAdvancedParams adv = timbre->sharedParams().arpAdvanced;
@@ -128,6 +140,19 @@ bool EditorParamPage::pasteArpUserPattern() {
     }
     arpAdvancedSetUserLength(adv, userIndex, arpPatternLengthBuffer_);
     timbre->setArpAdvanced(adv);
+
+    uint16_t oldMask = ARP_PATTERN_GETMASK(oldWord);
+    uint16_t oldAccent = ARP_PATTERN_GETACCENT(oldWord);
+    for (int k = 0; k < 16; k++) {
+        const bool on = ((oldMask >> k) & 0x1u) != 0;
+        const bool acc = ((oldAccent >> k) & 0x1u) != 0;
+        float oldState = (float)(on ? (acc ? 2 : 1) : 0);
+        notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)userIndex, (uint8_t)(k * 2)), oldState);
+        float oldMode = (float)arpAdvancedGetStepMode(oldAdv, userIndex, k);
+        notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)userIndex, (uint8_t)(k * 2 + 1)), oldMode);
+    }
+    float oldLength = (float)arpAdvancedGetUserLength(oldAdv, userIndex);
+    notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, (uint8_t)(4 + userIndex)), oldLength);
 
     for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
         displayParamValue(e, COLOR_WHITE);
@@ -299,20 +324,26 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
 
     if (slot.context == (uint8_t)EditorCustomContext::ArpAdvanced) {
         ArpAdvancedParams adv = timbre->sharedParams().arpAdvanced;
+        CommonParamId cid;
         switch (slot.id) {
         case 0:
+            cid = commonParam(CommonBlock::Arp2, 0, 9);
             arpAdvancedSetSwing(adv, arpAdvancedGetSwing(adv) + dir);
             break;
         case 1:
+            cid = commonParam(CommonBlock::Arp2, 0, 10);
             arpAdvancedSetGroove(adv, arpAdvancedGetGroove(adv) + dir);
             break;
         case 2:
+            cid = commonParam(CommonBlock::Arp2, 0, 11);
             arpAdvancedSetHumanize(adv, arpAdvancedGetHumanize(adv) + dir);
             break;
         default:
             return;
         }
+        float oldValue = commonGetParam(timbre->sharedParams(), cid);
         timbre->setArpAdvanced(adv);
+        notifyCommonChanged(cid, oldValue);
         displayParamValue(encoder, COLOR_YELLOW);
         return;
     }
@@ -347,6 +378,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         const bool on = ((mask >> sel) & 0x1u) != 0;
         const bool acc = ((accent >> sel) & 0x1u) != 0;
         int state = on ? (acc ? 2 : 1) : 0;
+        const int oldState = state;
         state += dir;
         if (state < 0) {
             state = 0;
@@ -366,6 +398,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         ARP_PATTERN_SETMASK(word, mask);
         ARP_PATTERN_SETACCENT(word, accent);
         timbre->setArpUserPattern(user, word);
+        notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)user, (uint8_t)(sel * 2)), (float)oldState);
         update.stepMask = (uint16_t)(1u << (int)patternSelect_);
         displayParamValue(2, COLOR_WHITE);
         displayParamValue(3, COLOR_YELLOW);
@@ -377,7 +410,8 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         }
         const int user = index - ARPEGGIATOR_PRESET_PATTERN_COUNT;
         ArpAdvancedParams adv = timbre->sharedParams().arpAdvanced;
-        int mode = arpAdvancedGetStepMode(adv, user, (int)patternSelect_) + dir;
+        const int oldMode = arpAdvancedGetStepMode(adv, user, (int)patternSelect_);
+        int mode = oldMode + dir;
         if (mode < 0) {
             mode = 0;
         } else if (mode >= ARP_STEP_MODE_COUNT) {
@@ -385,6 +419,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         }
         arpAdvancedSetStepMode(adv, user, (int)patternSelect_, mode);
         timbre->setArpAdvanced(adv);
+        notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)user, (uint8_t)((int)patternSelect_ * 2 + 1)), (float)oldMode);
         update.modeMask = (uint16_t)(1u << (int)patternSelect_);
         displayParamValue(2, COLOR_WHITE);
         displayParamValue(3, COLOR_WHITE);
@@ -394,7 +429,8 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
     case 3: {
         ArpAdvancedParams adv = timbre->sharedParams().arpAdvanced;
         if (factory) {
-            int seed = arpAdvancedGetEuclideanSeed(adv) + dir;
+            const int oldSeed = arpAdvancedGetEuclideanSeed(adv);
+            int seed = oldSeed + dir;
             if (seed < 0) {
                 seed = 0;
             } else if (seed > 15) {
@@ -402,6 +438,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             }
             arpAdvancedSetEuclideanSeed(adv, seed);
             timbre->setArpAdvanced(adv);
+            notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, 8), (float)oldSeed);
             update.full = true;
             displayParamValue(2, COLOR_WHITE);
             displayParamValue(3, COLOR_WHITE);
@@ -417,6 +454,7 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             }
             arpAdvancedSetUserLength(adv, user, length);
             timbre->setArpAdvanced(adv);
+            notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, (uint8_t)(4 + user)), (float)oldLength);
             update.lengthMask = (uint16_t)((1u << (oldLength - 1)) | (1u << (length - 1)));
             displayParamValue(2, COLOR_WHITE);
         }
@@ -548,6 +586,33 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
             queueArpStepsBg();
         }
         return;
+    }
+    if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::Arp2) {
+        // Arp2 custom fields (user lengths, seed, swing, groove, humanize) are
+        // edited through Custom slots, not Param slots. Redraw the slot that
+        // shows the changed field, e.g. after a console/MIDI set.
+        const uint8_t field = commonFieldOf((CommonParamId)paramId);
+        if (field >= 4) {
+            for (int enc = 0; enc < NUMBER_OF_ENCODERS; enc++) {
+                const EditorSlot slot = slotForEncoder(enc);
+                if (slot.kind != EditorSlotKind::Custom) {
+                    continue;
+                }
+                bool matches = false;
+                if (slot.context == (uint8_t)EditorCustomContext::ArpAdvanced) {
+                    // Fields 9..11 = swing, groove, humanize -> slot ids 0..2.
+                    matches = (field == (uint8_t)(9 + slot.id));
+                } else if (slot.context == (uint8_t)EditorCustomContext::ArpPattern && slot.id == 3) {
+                    // Slot 3 shows seed (fields 8, factory) or user length (4..7).
+                    matches = (field >= 4 && field <= 8);
+                }
+                if (matches) {
+                    displayParamValue(enc, COLOR_YELLOW);
+                    valueChangedCounter_[enc] = 4;
+                }
+            }
+            return;
+        }
     }
     int encoder = -1;
     for (int enc = 0; enc < NUMBER_OF_ENCODERS; enc++) {

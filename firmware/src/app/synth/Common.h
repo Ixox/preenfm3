@@ -22,9 +22,13 @@
 #include <string.h>
 
 // Logo images. Comment out to compile the logo out and use a text/placeholder.
+// -DPFM3_NO_IMAGES compiles all logos out (used by the small firmware build).
+#ifndef PFM3_NO_IMAGES
 #define IMAGE_PFM3
 #define IMAGE_909
 #define IMAGE_DX7
+#define IMAGE_303
+#endif
 
 // #define DEBUG 1
 

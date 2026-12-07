@@ -9,15 +9,17 @@
 
 #include "EditorTb303.h"
 
+#ifdef IMAGE_303
 #include "AcidLogo.h"
+#endif
 #include "ScreenEditor.h"
 #include "SynthState.h"
 #include "Tb303Params.h"
 #include "Timbre.h"
 
 static const char* tb303ParamNames[TB303_PARAM_COUNT] = {
-    "Cutoff", "Reso",   "EnvMd", "Decay",  "Accent", "Volum", "Wave",  "Tuning", "Devil",
-    "NDecay", "ADec", "FbHpf",  "Attack", "Slide",  "Model",  "Drive", "Mix",    "OvSmp",
+    "Cutoff", "Reso", "EnvMd", "Decay",  "Accent", "Volum", "Wave",  "Tuning", "Devil",
+    "NDecay", "ADec", "FbHpf", "Attack", "Slide",  "Model", "Drive", "Mix",    "OvSmp",
 };
 
 // Fixed Y of the main-page "303" label (to the right of the centred logo).
@@ -317,8 +319,14 @@ void EditorTb303::buttonPressed(int button) {
 }
 
 void EditorTb303::displayEditorTitle() {
+#ifdef IMAGE_303
     // 70x70 asset centred in the free title band (like the preenFM3 logo).
     tft_->drawLogoAt(&acidLogo, (TFT_WIDTH - acidLogo.width) / 2, 55);
+#else
+    const int length = sizeof("303") - 1;
+    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
+    tft_->print("303", COLOR_YELLOW, getTheme().backgroundColor);
+#endif
 }
 
 // Static "303" label on the main page, to the right of the centred logo, at a

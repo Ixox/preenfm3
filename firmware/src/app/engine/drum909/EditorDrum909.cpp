@@ -193,7 +193,7 @@ EditorDrum909::EditorDrum909() {
     // Logo starts at 17,145 and is 206x120
     theme_.oscilloX = 17 + 50;
     theme_.oscilloY = 145 + 37;
-    theme_.oscilloW = 111;
+    theme_.oscilloW = 112;
     theme_.oscilloH = 48;
 
     theme_.meterVertical = true;

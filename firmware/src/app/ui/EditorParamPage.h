@@ -70,6 +70,7 @@ protected:
     bool pasteArpUserPattern();
     void queueArpStepsBg();
     void queueArpStepsBg(const ArpBgUpdate& update);
+    void notifyCommonChanged(CommonParamId cid, float oldValue);
     struct Pfm3Preset* pfm3Preset() const;
     void encoderTurnedFlat(int flatIndex, int ticks);
     void encoderTurnedCustomAction(EditorActionId action, int ticks);

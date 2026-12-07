@@ -50,6 +50,8 @@ add_custom_target(test-asan
 
 find_program(ZIP_EXECUTABLE zip)
 
+if(NOT PRE_ENFM3_SMALL)
+
 set(RELEASE_DIR "${CMAKE_BINARY_DIR}/pfm3_firmware_${FIRMWARE_VERSION_FILE}")
 set(RELEASE_ZIP "${CMAKE_BINARY_DIR}/pfm3_firmware_${FIRMWARE_VERSION_FILE}.zip")
 set(FW_BIN "p3_${FIRMWARE_VERSION_FILE}.bin")
@@ -103,4 +105,26 @@ add_custom_target(pfm3_release ALL
     ${RELEASE_ZIP_COMMANDS}
     DEPENDS preenfm3_firmware preenfm3_bootloader
     COMMENT "Creating ${RELEASE_DIR}"
+)
+
+endif() # NOT PRE_ENFM3_SMALL
+
+# ---------------------------------------------------------------------------
+# Small firmware: no logos, -Os, no loop unrolling. Configures a separate build
+# tree so the engine CMakeLists (which attach sources directly to
+# preenfm3_firmware) do not need to change.
+#   cmake --build build --target small
+#   -> build/small/firmware/p3_<version>_small.bin
+# ---------------------------------------------------------------------------
+
+add_custom_target(small
+    COMMAND ${CMAKE_COMMAND}
+        -S "${CMAKE_SOURCE_DIR}"
+        -B "${CMAKE_BINARY_DIR}/small"
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_SOURCE_DIR}/cmake/arm-none-eabi.cmake"
+        -DPRE_ENFM3_SMALL=ON
+    COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/small"
+        --target preenfm3_firmware --parallel
+    COMMENT "Building small firmware (no logos, -Os)"
+    USES_TERMINAL
 )

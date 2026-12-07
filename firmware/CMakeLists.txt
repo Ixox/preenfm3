@@ -60,7 +60,20 @@ target_compile_definitions(preenfm3_firmware PRIVATE
 set(PRE_ENFM3_FW_OPTIMIZATION "" CACHE STRING
     "Override firmware optimization flags (semicolon-separated, e.g. -O2;-fno-strict-aliasing)")
 
-if(PRE_ENFM3_FW_OPTIMIZATION)
+option(PRE_ENFM3_SMALL "Build a size-optimised firmware without logos" OFF)
+
+if(PRE_ENFM3_SMALL)
+    # Size-optimised build: no logos, no loop unrolling. -g is kept because it
+    # does not change the generated .bin.
+    target_compile_options(preenfm3_firmware PRIVATE
+        -Os
+        -g
+        -fno-strict-aliasing
+        -fno-tree-vectorize
+        -fno-unroll-loops
+    )
+    target_compile_definitions(preenfm3_firmware PRIVATE PFM3_NO_IMAGES)
+elseif(PRE_ENFM3_FW_OPTIMIZATION)
     target_compile_options(preenfm3_firmware PRIVATE ${PRE_ENFM3_FW_OPTIMIZATION})
 elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(preenfm3_firmware PRIVATE DEBUG)
@@ -125,7 +138,9 @@ string(REPLACE "." "_" FIRMWARE_VERSION_FILE "${FIRMWARE_VERSION}")
 set(FIRMWARE_VERSION_FILE "${FIRMWARE_VERSION_FILE}" PARENT_SCOPE)
 message(STATUS "preenFM3 firmware version: ${FIRMWARE_VERSION}")
 
-if(PRE_ENFM3_FW_VARIANT)
+if(PRE_ENFM3_SMALL)
+    set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_small.bin")
+elseif(PRE_ENFM3_FW_VARIANT)
     set(FIRMWARE_BIN_NAME "p3_${PRE_ENFM3_FW_VARIANT}.bin")
 else()
     set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}.bin")
