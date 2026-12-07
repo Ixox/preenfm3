@@ -33,8 +33,6 @@
 #define SEQ_HEADER_Y       0   // header bar origin y
 #define SEQ_HEADER_TITLE_X 2   // "SEQ " text x
 #define SEQ_HEADER_TITLE_Y 2   // "SEQ " text y
-#define SEQ_MEMORY_X       210 // memory % text x
-#define SEQ_MEMORY_Y       6   // memory % text y
 #define SEQ_CLOCK_RIGHT    236 // clock text right edge
 #define SEQ_CLOCK_Y        25  // clock + bar:beat text y
 #define SEQ_FRAME_LEFT     2   // body frame left border x
@@ -59,52 +57,46 @@
 #define SEQ_BEAT_TEXT_Y    25  // "4:1" text y
 
 // --- Track page ---
-#define SEQ_TRACK_TOP          100 // first row y (below the patt header)
+#define SEQ_TRACK_TOP          88  // first row y (below the pattern line)
 #define SEQ_TRACK_PATT_X       8   // "patt" label x (left aligned)
 #define SEQ_TRACK_PATT_Y       60  // "patt" label x (left aligned)
-#define SEQ_TRACK_HEADER_Y     82  // column header y ("Seq"/"Live"/"Mix")
-#define SEQ_TRACK_ROW_PITCH    26  // row spacing
-#define SEQ_TRACK_ROW_H        25  // row clear height
-#define SEQ_TRACK_ROW_CLEAR_DY -3  // row clear y offset
+#define SEQ_TRACK_ROW_PITCH    28  // row spacing
+// The clear band is one full row: it starts at the meter top (which sticks out
+// above the row) and stops 1 px before the next row's meter.
+#define SEQ_TRACK_ROW_H        SEQ_TRACK_ROW_PITCH
+#define SEQ_TRACK_ROW_CLEAR_DY SEQ_TRACK_METER_Y_OFF
 #define SEQ_TRACK_NUM_X        4   // row number x
 #define SEQ_TRACK_NAME_X       22  // timbre name x
 #define SEQ_TRACK_NAME_DY      2   // text y offset in row
-#define SEQ_TRACK_SEQNUM_X     96  // track sequence number x
-#define SEQ_TRACK_FLAGS_X      144 // record glyph + live len x
-#define SEQ_TRACK_FLAG_STEP    8   // flag spacing (Font_Small.stepX)
-#define SEQ_TRACK_LLEN_X       192 // M/S flags x (former L<n> slot)
+#define SEQ_TRACK_SEQNUM_X     132 // track sequence number x
+#define SEQ_TRACK_FLAGS_X      180 // record glyph x
+#define SEQ_TRACK_LLEN_X       200 // mute flag x
 #define SEQ_TRACK_METER_X      220 // meter rect x
-#define SEQ_TRACK_METER_Y_OFF  -3  // meter y offset
-#define SEQ_TRACK_METER_W      12  // meter width
-#define SEQ_TRACK_METER_H      22  // meter height
+#define SEQ_TRACK_METER_Y_OFF  -10 // meter y offset
+#define SEQ_TRACK_METER_W      8  // meter width
+#define SEQ_TRACK_METER_H      24  // meter height
 
 // --- Steps page ---
-#define SEQ_STEPS_INST_X     2                                // instrument number x
-#define SEQ_STEPS_NAME_X     18                               // timbre name x
+#define SEQ_STEPS_INST_X     8                                // instrument number x
+#define SEQ_STEPS_NAME_X     28                               // timbre name x
 #define SEQ_STEPS_HEADER_Y   80                               // header text y
-#define SEQ_STEPS_SEQLABEL_X 166                              // "seq" label x
-#define SEQ_STEPS_SEQLABEL_Y 84                               // "seq" label y
-#define SEQ_STEPS_SEQNUM_X   196                              // seq number x
-#define SEQ_STEPS_SEQNUM_Y   80                               // seq number y
-#define SEQ_GRID_X           28                               // grid left
+#define SEQ_STEPS_SEQ_X      166                              // "Seq-03" (large) x
+#define SEQ_STEPS_SEQ_Y      76                               // "Seq-03" (large) y
+#define SEQ_GRID_X           22                               // grid left
 #define SEQ_GRID_W           194                              // grid width
-#define SEQ_GRID_TOP         107                              // grid top
-#define SEQ_GRID_BOTTOM      227                              // grid bottom
+#define SEQ_GRID_TOP         108                              // grid top
+#define SEQ_GRID_BOTTOM      228                              // grid bottom
 #define SEQ_GRID_H           (SEQ_GRID_BOTTOM - SEQ_GRID_TOP) // grid height
 #define SEQ_GRID_GAP         10                               // row gap (cursor band)
 #define SEQ_CURSOR_H         4                                // cursor height
-#define SEQ_CURSOR_Y_OFF     3                                // cursor y offset below baseline
+#define SEQ_CURSOR_Y_OFF     1                                // cursor y offset below baseline
 #define SEQ_TICK_Y_OFF       1                                // (unused; ticks drawn above baseline)
 #define SEQ_TICK_H           3                                // beat tick height (above baseline)
-#define SEQ_PLAYHEAD_W       2                                // playhead marker width (px)
-#define SEQ_ENDLINE_Y        228                              // end line y (unused)
-#define SEQ_READOUT_Y        235                              // readout row y
-#define SEQ_READOUT_F1_X     24                               // readout field1 label x
-#define SEQ_READOUT_F1_VX    44                               // readout field1 value x
-#define SEQ_READOUT_F2_X     92                               // readout field2 label x
-#define SEQ_READOUT_F2_VX    112                              // readout field2 value x
-#define SEQ_READOUT_F3_X     152                              // readout field3 label x
-#define SEQ_READOUT_F3_VX    172                              // readout field3 value x
+#define SEQ_READOUT_LABEL_Y  230                              // parameter name row y
+#define SEQ_READOUT_VALUE_Y  242                              // value row y
+#define SEQ_READOUT_F1_X     22                               // field1 column x (name and value)
+#define SEQ_READOUT_F2_X     82                               // field2 column x
+#define SEQ_READOUT_F3_X     158                              // field3 column x
 
 // --- Edit pages (Groove / Seq / Patt) ---
 // No page title: the top block header is the first line. A block is a header

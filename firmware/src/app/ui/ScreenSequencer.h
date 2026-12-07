@@ -24,6 +24,7 @@
 class SynthState;
 class TftDisplay;
 class Sequencer;
+union StepSeqValue;
 
 enum SeqPage {
     SEQ_PAGE_TRACK = 0,
@@ -89,18 +90,6 @@ public:
         }
     }
 
-    void refreshActivated() {
-        if (visible() && seqPage_ == SEQ_PAGE_TRACK) {
-            refresh(14, 9);
-        }
-    }
-
-    void refreshMemory() {
-        if (visible()) {
-            refresh(18, 18);
-        }
-    }
-
     void refreshClock() {
         if (visible()) {
             refresh(17, 17);
@@ -117,7 +106,6 @@ public:
 
     bool canDirectDraw();
     void refreshEditedSteps(int firstStep, int lastStep);
-    void refreshStepGate(int firstStep, int lastStep);
     void refreshStepBlock(int firstStep, int lastStep);
     void refreshStepReadout();
 
@@ -127,7 +115,6 @@ public:
 
     void twoButtonsPressed(int button1, int button2);
     void sequencerStepTic();
-    void refreshPlayhead();
 
     SeqPage getSeqPage() {
         return seqPage_;
@@ -147,6 +134,13 @@ private:
     void drawSeqPage(int instrument);
     void drawPatternPage(int instrument);
     void drawHelpPage();
+    void drawPatternLine();
+    void drawGrooveValue(int instrument, int encoder);
+    void drawSeqValue(int instrument, int encoder);
+    void drawSeqDefaultsValue(int encoder);
+    void drawPatternMappingValue(int inst);
+    void drawPatternNameValue();
+    void rewindToStart();
     bool refreshSequence(int instrument);
     void drawBottomButton(int index);
     void drawPlayButton();
@@ -154,12 +148,26 @@ private:
     SeqPage editPageForState(uint8_t state) const;
     bool editPageHasAltMode(SeqPage page) const;
     void applyTrackAction(int track, int ticks);
-    void drawPlayheadColumn(int col);
-    void restorePlayheadColumn(int col);
+    void drawCursorColumn(int step);
+    void eraseCursorColumn(int step);
+    void syncCursorToPlayhead();
     int stepBlockHeight(int barH, int velocity);
-    void drawStepBlock(int x, int baseline, int width, int blockH, bool chord, bool mayDrop, int gate, int cellW);
-    void drawStepGate(int step);
+    void drawStepBlock(int x, int baseline, int width, int blockH, bool chord, bool mayDrop, int gateLineX, int gateLineW);
     void drawStepBlockAt(int step);
+    // Geometry of the tie run containing `step` (bounds/empty checks included).
+    struct StepRunGeometry {
+        StepSeqValue* sequence;
+        int start;
+        int end;
+        int rowTop;
+        int baseline;
+        int x;
+        int width;
+        int resolution;
+        int cellW;
+        int barH;
+    };
+    bool stepRunGeometry(int step, StepRunGeometry& g);
     void displayPopup(int color, const char* text, uint8_t length);
     void drawStepReadout();
     void drawRowFrame(int instrument, int row);
@@ -174,7 +182,7 @@ private:
     int* endRefreshStatusP_;
     SeqPage seqPage_;
     SeqPage helpPage_;
-    uint8_t trackState_;  // Track tab state: 0=SEQ, 1=MUTE, 2=SOLO
+    uint8_t trackState_;  // Track tab state: 0=INST, 1=SEQ, 2=MUTE
     uint8_t stepState_;   // Steps tab state: 0=Note/Velo/Gate, 1=Prob/Micro/Ratchet
     uint8_t editState_;   // Edit tab state: 0=Groove, 1=Patt, 2=Seq
     uint8_t grooveBottom_; // Groove page focus: 0=clock/groove, 1=metronome
@@ -182,7 +190,6 @@ private:
     int stepCursor_;
     int stepSize_;
     int stepRedrawSequenceIndex_;
-    int playheadStep_;
 };
 
 #endif

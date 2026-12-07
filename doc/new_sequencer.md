@@ -47,97 +47,30 @@ Consequences:
 Arbitrary step lengths (polymeters) are a later phase and need per-instrument
 running counters; they are **out of scope** for Phase 1.
 
-## Two sequencers today: keep both?
+## One sequencer: the step grid
 
-The firmware already contains **two independent sequencers**, both per
-instrument and both saved in the same bank record.
+The firmware used to keep **two** note stores per instrument: the step grid and
+a tick-accurate "live take" action pool (`SeqMidiAction actions[3072]`, 24 576 B
+in `.ram_d3`, plus its own loop length and a second playback layer). The live
+take is **gone**: it doubled the data model, the playback path, the UI and the
+bank size, and its 24 KB now hold more sequences.
 
 ### `stepNotes` — the step grid
 
-`StepSeqValue stepNotes[20][128]` (20 480 B, `.ram_d3`), defined at
+`StepSeqValue stepNotes[32][128]` (32 768 B, `.ram_d3`), defined at
 [Sequencer.h:56](../firmware/src/app/midi/Sequencer.h#L56):
 
 | byte | meaning |
 |---|---|
-| `values[0]` | gate 0..100 + bit 7 = tie continuation (`STEP_TIE_BIT`) |
+| `values[0]` | gate 1..100 (% of one step, length) + bit 7 = tie continuation (`STEP_TIE_BIT`) |
 | `values[1]` | probability 0..100 (0 = 100 %) |
 | `values[2]` | velocity |
 | `values[3..5]` | up to 3 notes |
 
 - Quantised to steps, supports **chords** and **ties**.
-- 20 sequences; each instrument picks one via `instrumentStepSeq_[t]`.
-- Edited on the STEPS page; also filled by step recording
-  (`insertNote()` when the STEPS page is visible, then `stepRecordNotes()`).
-
-### `actions` — the live recorder
-
-`SeqMidiAction actions[2048]` (16 384 B, `.ram_d3`), defined at
-[Sequencer.h:42](../firmware/src/app/midi/Sequencer.h#L42):
-
-| field | meaning |
-|---|---|
-| `when` | tick position (2 bits measure + 2 bits beat + 8 bits) |
-| `nextIndex` | linked-list pointer to the next event |
-| `actionType` | `NONE` / `NOTE` / `CC` / `CLEAR` |
-| `param1` | note number |
-| `param2` | velocity |
-
-- One **linked list per instrument** (`actions[instrument * 2]` is the head).
-- Tick-accurate: records exactly what was played, no quantisation.
-- Filled by `Synth::noteOn()` → `insertNote()` while recording
-  ([Sequencer.cpp:545](../firmware/src/app/midi/Sequencer.cpp#L545)).
-- Only `SEQ_ACTION_NOTE` is ever written today; `CC`/`CLEAR` are unused.
-
-### Comparison
-
-| | `actions` | `stepNotes` |
-|---|---|---|
-| Kind | event list, tick-accurate | step grid, quantised |
-| Layout | linked list, 8 B/event, 2048 shared | 12 × 256 × 8 B |
-| Per instrument | own chain | picks one of 20 sequences |
-| Notes per entry | 1 | up to 6 (3 soon) |
-| Chords / ties | no | yes (`unique`) |
-| Length | per instrument (new) | per sequence |
-| Editing | play + record | STEPS page |
-| UI today | `SEQ_MODE_NORMAL` | `SEQ_MODE_STEP` |
-
-### Is having both a good design?
-
-**Yes in principle** — they serve two real, different needs: programmed parts
-(drums, bass) on the grid, and unquantised performance capture in `actions`.
-Most grooveboxes offer both (Elektron, Deluge, MPC). Because they are
-per-instrument, "909 on the grid + live lead on another track" already works.
-
-**Decision: keep both (option A).** The current implementation is two
-half-features; the problems and how each is addressed:
-
-1. **They share the loop length** (both use `instrumentTimerMask_[instrument]`),
-   so a 1-bar grid loop and a 4-bar live take cannot coexist on one instrument.
-   *Fix:* give `actions` its own per-instrument length
-   (`actionsBars_[NUMBER_OF_TIMBRES]`, 1/2/4) and its own cached mask. UI: the
-   **Track page `LIVE` state** sets it per track (see
-   [Track page](#track-page-button-1)).
-2. **They stack silently.** *Fix:* make the layers **visible** — the TRACK row
-   shows `S` (step sequence active) and `L` (live take active) next to `R`/`M`.
-   Mixing both is a feature (layering), but it must be observable. Removing a
-   layer already has a primitive: `Sequencer::clear(instrument)` empties the
-   live take and `stepClearAll()` the grid, so no new "layer enable" state is
-   needed.
-3. **`actions` is one global event pool.** *Kept on purpose*: a single pool is
-   simpler than per-instrument budgets. Dropping 64/bar pays for growing it from
-   2048 to **3072** events (see [RAM budget](#ram-budget)), ~6 minutes of dense
-   playing. The only caveat remains that a very busy instrument can exhaust it
-   for the others, which the memory indicator already surfaces.
-4. **Two UIs** were the reason for the Seq/Step mode split. *Fix:* the page-tab
-   redesign removes the split; recording becomes a per-instrument property
-   (`R` on the TRACK page), not a screen mode.
-5. **No bridge between them.** *Not required for A.* A "quantise this live take
-   into the grid" action is a nice-to-have, deferred to an optional phase.
-6. **`unused` padding byte.** *No action.* `SeqMidiAction` is
-   `uint16 when + uint16 nextIndex + 3 × uint8` = 7 bytes, which the compiler
-   pads back to 8 for alignment, so removing the field saves nothing. Packing
-   the struct would save 2 KB of 16 KB at the cost of unaligned accesses — not
-   worth it.
+- 32 sequences; each instrument picks one via `instrumentStepSeq_[t]`.
+- Filled either by **step recording** (stopped) or **live recording** (running),
+  both on the STEPS page, or edited there with the encoders.
 
 ## Data model
 
@@ -195,28 +128,9 @@ uint8_t sequenceResolution_[NUMBER_OF_STEP_SEQUENCES];  // 16 or 32 (0 -> defaul
 resolution changes (see [Playback](#playback)). This keeps the hot loop
 branch-free (still an array lookup + `&`).
 
-### Live-take length (the `actions` layer)
-
-The `actions` layer (live recording) gets its **own** length, so it no longer
-shares the step sequence's loop. Per instrument, in bars ∈ `{1, 2, 4}`
-(default 4):
-
-```cpp
-uint8_t  actionsBars_[NUMBER_OF_TIMBRES];        // 0 -> default 4
-uint16_t actionsTimerMask_[NUMBER_OF_TIMBRES];   // derived cache, bars*1024-1
-```
-
-Both masks are recomputed in `recomputeInstrumentTimers()`. Playback uses
-`instrumentTimerMask_[i]` for the step grid and `actionsTimerMask_[i]` for the
-live take, so a 1-bar grid loop can run under a 4-bar live take on the same
-instrument.
-
-Live recording has no resolution of its own: it is stored tick-accurate, so
-only its loop length matters.
-
 ### Sequence slots
 
-There are **20 sequences**, and **any sequence can be assigned to any
+There are **32 sequences**, and **any sequence can be assigned to any
 instrument**. `instrumentStepSeq_[t]` holds the sequence index (`0..19`) used by
 instrument `t`; nothing ties sequence numbers to instruments.
 
@@ -227,7 +141,7 @@ instrument `t`; nothing ties sequence numbers to instruments.
   unused. Two instruments may even share one sequence (a "unison" pattern),
   which is harmless and sometimes useful.
 - Copy/paste operates on the instrument's current sequence.
-- `stepSeqActivated_[20]` grows with the count; it is 1 byte per sequence.
+- `stepSeqActivated_[32]` grows with the count; it is 1 byte per sequence.
 
 Because the assignment is free, a **pattern** is a saved copy of the whole
 6-instrument assignment (see [PATTERN page](#pattern-page-button-5)).
@@ -239,13 +153,13 @@ Because the assignment is free, a **pattern** is a saved copy of the whole
 enough) to free bytes for expression:
 
 ```
-values[0]  gate         0..100   (bit 7 = tie continuation, STEP_TIE_BIT)
+values[0]  gate         1..100 % of one step (bit 7 = tie continuation, STEP_TIE_BIT)
 values[1]  probability  0..127   (0 = 100%, otherwise 1..100 scaled)
 values[2]  velocity     1..127
 values[3]  note 1
 values[4]  note 2
 values[5]  note 3
-values[6]  micro-timing (reserved, later phase)
+values[6]  micro-timing 0..99 % of one step
 values[7]  ratchet      (reserved, later phase)
 ```
 
@@ -336,8 +250,9 @@ bool     instrumentGatePending_[NUMBER_OF_TIMBRES];
 ```
 
 When a step starts a note, compute
-`gateTicks = ticksPerStep - (gate * ticksPerStep / 100)` (gate 0 = full step, so
-no early off) and set `instrumentGateOffTimer_[i] = stepStartTick + gateTicks`.
+`gateTicks = gate * ticksPerStep / 100` (gate = sounding length in % of a step;
+a stored 0 means "no early off", i.e. full) and set
+`instrumentGateOffTimer_[i] = stepStartTick + gateTicks`.
 In the tick loop, before processing the next step, if
 `currentTick >= instrumentGateOffTimer_[i] && instrumentGatePending_[i]`, send
 the note-offs and clear the flag.
@@ -349,8 +264,10 @@ A step is a **tie continuation** when bit 7 of `values[0]` is set *and* its
 instead of being retriggered. `stepRecordNotes()` sets the bit on every step of
 a multi-step entry except the first; editing a step (`changeCurrentNote()`)
 clears it so the edited note attacks. Gate is independent of the tie: the gate
-byte's low 7 bits carry the percentage, so gate 0 with no tie bit is a full-step
-note.
+byte's low 7 bits carry the length, so gate 0 with no tie bit is a full-step
+note. The gate belongs to the **last** step of the run (the release is armed
+there, from that step's start); the previous steps keep gate 0 so they never
+cut the held note, and `changeCurrentGate()` enforces that.
 
 ### Probability
 
@@ -402,10 +319,10 @@ bottom buttons are:
 
 | Button | Content |
 |---|---|
-| 1 | **Track** — multi-state `SEQ / MUTE / SOLO` (indicator below) |
+| 1 | **Track** — multi-state `INST / SEQ / MUTE` (indicator below) |
 | 2 | **SEQ** — sequence editor, multi-state `N/V/G` ↔ `P/M/R` (indicator below) |
 | 3 | **Edit** — multi-state `Groove / Patt / Seq` (indicator below) |
-| 4 | **Play** — bordered button, big-font char 129, red when running / grey when stopped; short press = play/stop, long press = stop + rewind |
+| 4 | **Play** — bordered button, big-font char 129 (green when running / grey when stopped); when the current instrument is armed it also shows char 130, 4 px to the right, grey when idle and **red** while recording and playing ("green play + red record"); short press = play/stop, long press = stop + rewind (on the STEPS page the cursor goes back to step 1 with it) |
 | 5 | dynamic bordered button: **REC toggle** on the Track page (char 130, red when armed / grey off), **delete** on the SEQ page (char 131, red), **mode switch** on the Pattern and Groove pages (char 132, white when the top block is active, yellow when the bottom block is active) |
 | 6 | **Help** — bordered button |
 
@@ -415,6 +332,14 @@ of the three edit pages (`Groove`, `Patt`, `Seq`) via its state. Each of those
 pages has the same shape: a **top block** and a **bottom block**, each with a
 header line, and two rows of `label` + `value` cells.
 
+Turning an encoder redraws **only the value line it changes** (direct draw via
+`redrawCellValue()` / `redrawCellInt()`), not the page: `drawGrooveValue()`,
+`drawSeqValue()`, `drawPatternNameValue()` and `drawPatternMappingValue()`.
+`canDirectDraw()` guards the direct draw; the full `refresh(16, 7)` is only used
+when a refresh is already in flight, and when the whole page content changes
+(pattern select/paste). Copy actions redraw nothing — their cells always read
+`Turn`.
+
 `MENU` goes to the synth menu (there is no intermediate level).
 
 The multi-state tabs use a small indicator below the button: **yellow** for the
@@ -423,31 +348,38 @@ tab is a per-tab change in `drawBottomButton()` plus its encoder handler.
 
 ### TRACK page (button 1) — multi-state tab
 
-Instrument list, one row per timbre, with status. The Track tab is a **4-state
-button** with an indicator below it: `SEQ / LIVE / MUTE / SOLO` (default `SEQ`).
+Instrument list, one row per timbre, with status. The Track tab is a **3-state
+button** with an indicator below it: `INST / SEQ / MUTE` (default `INST`).
 Pressing the Track tab while it is already active cycles the state **forward**;
-holding Track and pressing SEQ cycles it **backward**. The state decides what
-encoders 1..6 do to tracks 1..6:
+holding Track and pressing SEQ cycles it **backward**.
 
-- `SEQ`: assign the track's sequence, 1..20 (turn right/left to step). This is
-  the **only** place the instrument→sequence association is edited from, and it
-  writes through to the current pattern.
-- `LIVE`: cycle the live-take length `1 → 2 → 4 → 1` (`actionsBars_`). In this
-  state the `-<n>` after the record glyph is highlighted.
-- `MUTE` / `SOLO`: turn right = on, turn left = off.
+- `INST` — the encoders act on the **current instrument**:
+  - E1: change the current pattern (wrap 1..16). Selecting a pattern loads its
+    instrument→sequence mapping into all instruments, cutting every note first
+    (`loadCurrentPatternIntoLive()` → `stopArpegiator()` + `allNoteOff()`), so no
+    note hangs.
+  - E4: sequence of the current timbre, 1..32.
+  - E5: record arm of the current instrument (right = on, left = off).
+  - E6: mute of the current instrument.
+  - E2 / E3 unused.
+- `SEQ` — E1..E6 assign the sequence of track 1..6 (1..32), writing through to
+  the current pattern.
+- `MUTE` — E1..E6 mute/unmute track 1..6.
 
-Live **recording is not a tab state** any more. It is toggled by the dynamic
+Live **recording is not a tab state**. It is also toggled by the dynamic
 **button 5** (big-font char 130): red when the current instrument is armed,
 grey when off. Recording is **exclusive** (at most one instrument armed) and
 **follows the current instrument**: switching instruments moves the arm to the
 new one. Incoming MIDI notes are recorded into the **current instrument**
-regardless of their channel.
+regardless of their channel. On the STEPS page, an armed instrument records
+**live into the step grid at the playhead while the transport runs**; with the
+transport stopped, notes are step-recorded at the cursor instead.
 
 The row is highlighted for the current track; `Prev/Next` select it.
 
-A **`pattern:`** indicator at the top of the page shows the current pattern
-number and name (`pattern: 01 Main`), **left-aligned** and all in small chars.
-The instrument rows start below it.
+The **`P-<nn> <name>`** indicator at the top of the page shows the current
+pattern, drawn by `drawPatternLine()` at `SEQ_TRACK_PATT_X/Y` (the same call and
+position the STEPS page uses).
 
 ```
 ┌────────────────────────────────────────┐
@@ -456,39 +388,42 @@ The instrument rows start below it.
 │ 4:1                            Int 120 │
 │ ▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐ │
 │                                        │
-│ pattern: 01 Main                       │
-│                         Seq Live Mix   │
-│ 1 Bass       03-4  R-4    MS     ▐     │
-│ 2 Lead       07-2  R-2    M-     ▐     │
-│ 3 Pad        01-4  -      --     ▐     │
-│ 4 909        12-1  -      --     ▐     │
-│ 5 --         05-1  -      M-     ▐     │
-│ 6 --         05-1  -      M-     ▐     │
+│ P-01 Main                              │
+│ 1 Bassline    03-4  R    M       ▐     │
+│ 2 Lead        07-2  R    -       ▐     │
+│ 3 Pad         01-4  -    -             │
+│ 4 909         12-1  -    -       ▐     │
+│ 5 Empty       05-1  -    M             │
+│ 6 Empty       05-1  -    M             │
 │                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
 │ [ Play   ] [        ] [ Help   ]       │
 └────────────────────────────────────────┘
 ```
 
-- `SEQ` state: E1..E6 set each track's sequence (1..20), writing through to the
-  current pattern.
-- `LIVE` state: E1..E6 cycle the live-take length (1/2/4); the `-<n>` after the
-  record glyph highlights.
-- `MUTE` state: E1..E6 mute/unmute per track.
-- `SOLO` state: E1..E6 solo/unsolo per track (any solo mutes the others).
-- Button 5 (char 130): toggle recording for the current instrument.
-- Each row shows: timbre name (first **5** chars, then char 126 if longer),
-  **`<seq>-<bars>`** (e.g. `03-4` = sequence 3, 4 bars), then the **record
-  glyph + live-take length** (`R-4`, red when armed), then the **`M`/`S`** flags,
-  then the vertical meter.
-- The sequence **number** takes the active-flag colour while the Track tab is in
-  `SEQ` mode (where the encoders edit it), and **dark gray** otherwise. The
-  trailing `-<bars>` length always stays **dark gray**.
-- `M` = muted (white when on), `S` = soloed (yellow when on); when off, the
-  letter of the currently-selected state is highlighted `GRAY`, the other is
-  `GRAY_DARK`.
-- The record glyph's `-<n>` is the live-take length (`actionsBars_`); the
-  `<seq>-<n>` bars is the step-sequence length.
+- Button 5 (char 130): toggle recording for the current instrument (live
+  recording while running, step recording at the cursor while stopped).
+- Each row shows: the **full preset name** (up to 12 chars), **`<seq>-<bars>`**
+  (e.g. `03-4` = sequence 3, 4 bars), the **record glyph** (`R`, red when
+  armed), the **`M`** flag, then the vertical meter. There are **no column
+  headers**: the layout is self-evident.
+- A **muted instrument hides its meter** (`getMeterGeometry()` returns false), so
+  the bar area stays empty until it is unmuted. The row clear band is one full
+  row pitch (`SEQ_TRACK_ROW_H = SEQ_TRACK_ROW_PITCH`, starting at
+  `SEQ_TRACK_METER_Y_OFF`), so it covers the meter — which sticks out above the
+  row — without clipping the next row's meter, and a single-row refresh leaves
+  no ghost.
+- Fields the encoders act on in the current state use `TRACK_EDITABLE`
+  (`COLOR_GRAY`), the others `TRACK_IDLE` (`COLOR_GRAY_DARK`):
+  - **seq number**: white (`TEXT`) when editable — all rows in `SEQ` state, the
+    current row in `INST` state — `TRACK_IDLE` otherwise;
+  - **`R`**: red (`ALERT`) when armed, `TRACK_EDITABLE` on the current row in
+    `INST` state, `TRACK_IDLE` otherwise;
+  - **`M`**: **yellow (`ACCENT`) whenever the track is muted**, `TRACK_EDITABLE`
+    when it can be toggled (all rows in `MUTE` state, the current row in `INST`
+    state), `TRACK_IDLE` otherwise;
+  - the trailing `-<bars>` length is always `TRACK_IDLE`.
+- There is **no solo**: mute is the only per-track play control.
 
 ### SEQ page (button 2)
 
@@ -559,38 +494,56 @@ grid refresh (status 21..10).
 
 #### Adding notes
 
-There are two ways to put notes into a step, and both must be kept:
+Recording only happens while the STEPS page is active. The transport state picks
+the mode:
 
-1. **Step recording from MIDI** (the current behaviour). While the STEPS page is
-   active, playing the keyboard records into the step(s) under the cursor:
+| transport | mode | target |
+|---|---|---|
+| running | **live** | the step under the playhead |
+| stopped | **step** | the step(s) under the cursor |
 
-   ```
-   MIDI note-on  -> Synth::noteOn      -> Sequencer::insertNote(v>0)   accumulate
-   MIDI note-off -> Synth::noteOff     -> Sequencer::insertNote(v=0)   last one:
-                                          ScreenSequencer::newNoteEntered()
-                                            -> stepRecordNotes()  write steps
-                                            -> stepCursor_ += stepSize_  advance
-   ```
+**Live recording** (`Sequencer::liveNoteOn/liveNoteOff/closeLiveChord`) is a
+monophonic-to-3-note chord recorder that writes when the **last key is
+released**:
 
-   Chord support: up to 3 notes are accumulated before the last note-off writes
-   them together (`tmpStepValue_`, capped at 3 after the note reduction).
-   `stepRecordNotes()` writes the same value into every step covered by the
-   cursor, so a cursor of 4 records a 4-step-long note (tie). This is exactly how
-   the current page records, see
-   [`Sequencer::insertNote()`](../firmware/src/app/midi/Sequencer.cpp#L515) and
-   [`ScreenSequencer::newNoteEntered()`](../firmware/src/app/ui/ScreenSequencer.cpp#L807).
+- Note-ons only build the chord in memory (start step, start offset, velocity,
+  up to 3 notes). Nothing appears on the grid while the keys are held.
+- A note-on in a later step closes the previous chord at the start of that step
+  and opens a new one; notes in the same step are added to the chord (max 3).
+- Releasing a note clears its bit in the chord; when the last one is released the
+  chord is written: the **attack step** (velocity, chord notes, `values[6]` =
+  start offset in % of a step, gate 0 = full), then a **tie run** up to the
+  release step with `STEP_TIE_BIT`, and the **gate** on the last step — the
+  sounding length in % of one step (the held duration `endOffset - startOffset`
+  when the release is inside the attack step), so the note stops exactly where
+  the key was released.
+- Playback honours a gate on a **tie** step, so a multi-step chord stops where
+  the keys were released.
+- The armed instrument (REC on the Track page) is required; the chord is
+  recorded into the current instrument's sequence.
+- A **muted** instrument still records (live and step), but the incoming note is
+  not played: `newMidiNote()` skips `noteOnFromSequencer()` when `isMuted()`, so
+  you can write a part silently.
 
-   Notes are always written into the **instrument shown** on the page
-   (`stepCurrentInstrument_`), regardless of which MIDI channel they came from.
+**Step recording** (`newMidiNote` → `tmpStepValue_` →
+`ScreenSequencer::newNoteEntered()` → `stepRecordNotes()`):
 
-2. **Encoder edit** — E4 transposes the note of the cursor step(s)
-   (`changeCurrentNote`). On an empty step it creates a note, so a sequence can
-   be built entirely without a keyboard. E5 sets velocity, E6 sets gate.
+- Up to 3 notes are accumulated and written when the last one is released.
+- The velocity is the played one unless `Velo K` is not `Keyb` (SEQ page); the
+  ratchet, start, gate and probability come from the SEQ page defaults.
+- `stepRecordNotes()` writes the same value into every step covered by the
+  cursor, so a cursor of 4 records a 4-step-long note (tie). The cursor never
+  crosses a bar, so a recorded note always fits in its bar. The gate sits on the
+  last step of the run (the attack holds).
 
-Both paths must keep working after the redesign. The routing lives in the
-screen, not in `Sequencer`: `ScreenSequencer::isStepRecording()` is true only
-while the sequencer screen is visible **and** the STEPS page is active, so a
-note can never be written into the grid from another page or another screen.
+**Encoder edit** — E4 transposes the note of the cursor step(s)
+(`changeCurrentNote`). On an empty step it creates a note, so a sequence can be
+built entirely without a keyboard. All six note parameters (E4/E5/E6 in the two
+Steps states) are only editable on the **first step of a run**: a tie step does
+nothing. On an empty step only E4 (state 1) works, and it creates a note there
+using the [SEQ page](#seq-page-button-4) defaults (`Velo M` + the four
+expression defaults).
+
 The partial chord is flushed by `Sequencer::cleanCurrentState()`, called on every
 tab change and on every synth-mode change.
 
@@ -613,11 +566,13 @@ range and a 4-bar one with 20 px.
   spanning the run, as today.
 - **Probability < 100 %**: draw the block in `COLOR_GRAY_LIGHT` instead of blue
   so "may not play" is visible at a glance.
-- **Gate**: a **1 px `COLOR_ORANGE` line 2 px above the top of the block**, at
-  **all resolutions**, whose width is the *sounding* length
-  (`blockW - gate*blockW/100`). Gate is a **percentage 0..100**: 0 (full) draws
-  the full block width, 100 draws the shortest marker (staccato). Editing
-  the gate redraws only that 1 px line plus the readout (no full-row refresh).
+- **Gate**: a **1 px `COLOR_ORANGE` line 3 px above the top of the block**, at
+  **all resolutions**, from the **note start to the release** (`gateLineRect()`):
+  it starts at `x + M%·cellW` (the `M` micro-timing offset) and ends `G%` of a
+  step later, in the last step of the run for a tied run. `G` is the **sounding
+  length in percent of one step** (1..100, 100 = the whole step); a stored 0
+  (data written before the unit change) is drawn as 100. Editing the gate
+  repaints the step's run (block + gate).
 
 #### Row vertical layout (per bar row)
 
@@ -626,43 +581,55 @@ Blocks grow up from the baseline; the gate line sits above the block:
 ```
  gate line .......... blockTop - 3     (1 px orange, width = sounding length)
  gap ................ 2 px
- block top .......... baseline - blockH - 1
- block bottom ....... baseline - 2
+ block top .......... baseline - blockH
+ block bottom ....... baseline - 1     (flush on the baseline)
  baseline ........... baseline         (1 px white)
- beat ticks ......... baseline + 1 .. +3   (1 px wide, at each beat)
- cursor ............. baseline + 3 .. +6   (CURSOR_H = 4)
+ beat ticks ......... baseline - 3 .. -1   (1 px wide, at each beat)
+ cursor ............. baseline + 1 .. +4   (CURSOR_H = 4)
 ```
 
-Block height reserves 4 px at the top of the row so the gate line always fits
-(`blockH = 1 + velocity * (barH - 5) / 127`).
+Block height reserves 3 px at the top of the row so the gate line always fits,
+and a quarter of the height is fixed so a very low velocity stays visible
+(`maxH = barH - 3`, `blockH = maxH/4 + velocity * (maxH - maxH/4) / 127`,
+i.e. 26 / 11 / 4 px minimum for 1 / 2 / 4 bars).
 
 Keeping ticks and cursor at fixed, separate offsets is what stops the tick size
 from changing as notes are edited or the cursor moves.
 
-#### Playhead
+#### Playhead = the cursor
 
-A **2 px wide `COLOR_RED` marker on the baseline / tick strip only** (from
-`baseline` down `TICK_H+1` px), at the current step column, drawn after the
-blocks. Keeping it on the thin baseline strip (not over the block area) means it
-can be erased by repainting just the baseline and its tick — no black smears
-behind it. It follows the playing bar: it moves right within a row and drops to
-the next row at the bar boundary. It is the only time-varying element on this
-page; it is redrawn alone (restore the old column strip, draw the new one) on
-each step change, never a full grid redraw.
+There is **no separate red playhead**. The yellow cursor is the position
+marker:
 
-The playhead is driven from the sequencer tick (`sequencerStepTic()` →
-`refreshPlayhead()`), using the current step index, so it follows playback and
-also works when the transport is stopped (it stays on the last step).
+- while the transport is **stopped**, it is the edit cursor (encoders move it);
+- while the transport **runs**, it follows the playhead: `sequencerStepTic()`
+  calls `syncCursorToPlayhead()`, which erases the old cursor strip and draws
+  the new one on each step change (plus the readout), never a full grid redraw.
+
+Pressing **Play** resets the cursor size to **1** and snaps the cursor to the
+current step; a bar jump (`SEQ`+`1..4`) and a scrub (`SEQ`+`E1/E2`) also move
+it.
+
+**While running the page is read-only**: the STEPS-page encoders, the delete
+button (short and long press) and the copy/paste long press all do nothing. The
+only thing that changes the grid is live recording of incoming notes.
 
 #### Cursor
 
 - **Cursor**: `CURSOR_H` (4 px) tall yellow bar low in the gap **below each
-  row's baseline** (`baseline + 5`, below the beat ticks), width
-  `stepSize * cellW - 1`, growing **forward** from `stepCursor_` (never
-  realigned back), starting at
-  `x(stepCursor)`, on the cursor's own row. It sits in the gap under the bars so
-  it never overlaps the velocity blocks. Moving the cursor redraws only the old
-  and new cursor rects.
+  row's baseline** (`baseline + 1`, flush under the beat ticks), width
+  `stepSize * cellW - 2` — the **same footprint as the note block**, so it sits
+  exactly under it, starting at `x(stepCursor)`, on the cursor's own row. It sits
+  in the gap under the bars so it never overlaps the velocity blocks. Moving the
+  cursor redraws only the old and new cursor rects. It is also the playhead (see
+  above).
+
+  A block **never crosses a bar**: `stepCursor_ % resolution` is always a
+  multiple of `stepSize_` (growing the size snaps the cursor down into the block
+  that contains it), so `cursor + size <= resolution` and the drawn cursor is
+  always the full selection. E1 moves by one block, so the cursor stays on the
+  block grid; the whole selection is what E4/E5/E6, `Del`, copy and step
+  recording act on.
 
 There is **no horizontal end line**: each bar already has its own row and
 baseline, which shows the loop layout.
@@ -700,30 +667,47 @@ baseline, which shows the loop layout.
 
 #### Header and bottom readout
 
-- Header line above the grid: `T<instrument> <timbre name>` on the left,
-  `Seq <n>` on the right (as today, cases 15).
+- Header line above the grid: `T<instrument> <timbre name>` on the left and
+  **`Seq-<nn>` in the large font** on the right.
+- The current pattern `P-<nn> <name>` is drawn by `drawPatternLine()` at the
+  **same position as on the Track page** (`SEQ_TRACK_PATT_X/Y`, i.e. above the
+  body, inside the frame), so both pages show it identically.
 - Bottom readout: **one row, three compact fields** (labels abbreviated so they
   fit). The Steps tab has **two states**; the readout and the E4/E5/E6 meaning
   change with the state (the tab shows a 2-segment indicator below it; pressing
   the active Steps tab cycles the state).
 
-  **State 1** (default) — `N:` note, `V:` velocity, `G:` gate:
-  ```
-  N: C3      V: 100     G: 8%
-  ```
-  - `N`: note name + octave of the first note (`values[3]`), blank if empty.
-  - `V`: `values[2]`.
-  - `G`: `values[0] & 0x7F` as a percentage (`0` → `tie`).
+  The readout is **two rows** in three columns: the parameter names in
+  `COLOR_YELLOW` (y = 230) and their value in `COLOR_WHITE` (y = 242), both
+  left-aligned on the same column x (22 / 82 / 158).
 
-  **State 2** — `P:` probability, `M:` micro-timing, `R:` ratchet:
+  **State 1** (default) — note, velocity, ratchet:
   ```
-  P: 50%     M: 12      R: 2
+  Note  Velocity   Ratchet
+  C-3   100        2
   ```
-  - `P`: `values[1]` (stored 0..100, 0 = 100 %).
-  - `M`: `values[6]` (micro-timing).
-  - `R`: `values[7]` (ratchet, 1 = off).
-  - Each field is padded with spaces so shorter values leave no stale
-    characters.
+
+  **State 2** — micro-timing, gate, probability:
+  ```
+  start> <end     Proba
+  12%    50%      50%
+  ```
+
+  - State 1 `Note`: note name + octave of the run's first note (`values[3]`),
+    blank if empty.
+  - State 1 `Velocity`: `values[2]` (run start).
+  - State 1 `Ratchet`: `values[7]` (1 = off, run start).
+  - State 2 `start>`: `values[6]` of the run start, **percent of one step**.
+  - State 2 `<end`: `values[0]` of the run's **last** step, **sounding length
+    in percent of one step** (0 drawn as 100).
+  - State 2 `Proba`: `values[1]` (stored 0..100, 0 = 100 %). Editing normalises
+    the stored 0 to 100 first, so the top of the range blocks instead of
+    wrapping to 1 %, and the value never goes back below 1 %.
+  - Names are padded to the column width and values to 4 characters, so a state
+    change or a shorter value leaves no stale glyph.
+  - **Every field is a property of the run that starts on the cursor step.** On
+    a tie step or an empty step the yellow names stay but all three values are
+    `-` in a darker grey, and E4/E5/E6 do nothing.
 
 #### Encoders and keys
 
@@ -732,19 +716,19 @@ not step actions. Step actions use the encoders and long presses:
 
 | Input | Action |
 |---|---|
-| E1 | move cursor (`stepSize` per tick, wraps within the sequence) |
-| E2 | cursor size (1, 2, 4, 8, 16, 32 — clamps to `resolution`) |
+| E1 | move cursor by one block (`stepSize` steps per tick, wraps within the sequence) |
+| E2 | cursor size (1, 2, 4, 8, 16, 32 — clamps to `resolution`, snaps the cursor into its block) |
 | E3 | sequence number 1..20 |
 | **state 1** E4 | note of the cursor step(s) (semitones) |
 | **state 1** E5 | velocity of the cursor step(s) |
-| **state 1** E6 | gate of the cursor step(s) (0 = full, then 1..100 %) |
-| **state 2** E4 | probability of the cursor step(s) (0 = 100 %) |
-| **state 2** E5 | micro-timing of the cursor step(s) (delay within the step) |
-| **state 2** E6 | ratchet of the cursor step(s) (1 = off, 2..4 hits) |
+| **state 1** E6 | ratchet of the cursor step(s) (1 = off, 2..4 hits) |
+| **state 2** E4 | micro-timing of the run (0..99 % of a step) |
+| **state 2** E5 | gate of the run (1..100 % of a step, stored on its last step) |
+| **state 2** E6 | probability of the cursor step(s) (0 = 100 %) |
 | `SEQUENCER` + E1 | scrub the playhead, one beat per detent |
 | `SEQUENCER` + E2 | scrub the playhead, 1/16 bar (64 ticks) per detent |
 | **press active SEQ tab** | cycle state 1 ↔ state 2 |
-| **button 5** | `Del` — delete the notes under the cursor step(s) (char 131); **long press** clears the whole sequence |
+| **button 5** | `Del` — delete the notes under the cursor step(s) (char 131); when there is nothing to delete the cursor moves forward one block (same as E1 turned right); **long press** clears the whole sequence |
 | Play button (4) short press | play / stop |
 | `SEQUENCER` long press | stop + rewind |
 | `Prev` / `Next instrument` | select the instrument shown |
@@ -783,10 +767,10 @@ sequence, on their own small `refresh(a, b)` calls while the grid is unchanged
 (cursor move = `refresh(13, 8)`, so the readout and cursor update together;
 statuses 11/10 are unused gaps).
 
-**Partial redraw for step edits.** Editing a step's note/velocity/probability
-redraws only the affected block(s) via `refreshStepBlock()`, gate redraws only
-its 1 px line via `refreshStepGate()`, and micro-timing/ratchet update only the
-readout via `refreshStepReadout()`. All three use a **guarded direct draw**
+**Partial redraw for step edits.** Editing a step's note, velocity, probability,
+gate or micro-timing redraws only the affected run via `refreshStepBlock()`
+(block + gate line); the ratchet updates only the readout via
+`refreshStepReadout()`. Both use a **guarded direct draw**
 (`canDirectDraw()`): they draw directly only when no state-machine refresh is in
 flight (`refreshStatus_ == 0`) and the TFT action ring is not busy
 (`pending <= 100`); otherwise they fall back to `refresh(16, 7)`. The guard is
@@ -830,8 +814,6 @@ the focused block's header and labels are yellow, the other block's are dimmed
   E4 note on the bar, E5 note on the other beats (0..127).
 - Btn5 (char 132) switches the focus: white when the top block is active,
   yellow when the bottom one is. Btn6 stays the Help page.
-- The live-take length is not here: it is set on the [Track page](#track-page-button-1)
-  in `LIVE` state (1/2/4 bars per instrument).
 
 #### Metronome
 
@@ -858,18 +840,54 @@ the focused block's header and labels are yellow, the other block's are dimmed
 │  Copy     Paste                        │
 │  Turn     Turn                         │
 │                                        │
+│              Default values            │
+│  Velo M   Velo K    Ratchet            │
+│  100      Keyb      1                  │
+│  Start>   <end      Proba              │
+│  0%       100%      100%               │
+│                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
 │ [ Play   ] [        ] [ Help   ]       │
 └────────────────────────────────────────┘
 ```
 
-- E1 sequence number (1..20, free assignment), E2 length in bars (1/2/4), E3
+**Two states, toggled by button 5** (char 132, same behaviour and colours as the
+Groove and Pattern pages): the focused block is drawn in `COLOR_YELLOW`, the
+other one dim.
+
+**State 0 — Sequence**
+
+- E1 sequence number (1..32, free assignment), E2 length in bars (1/2/4), E3
   resolution (16/32), **E4 copy, E5 paste**. There is no Clear and **no
   per-sequence name** (the old `Name` field was the single bank-level name and
   was removed as misleading).
 - Copy/paste is also available as **long press `Prev` / `Next instrument`**
   (whole sequence), and on the STEPS page that gesture copies only the notes
   under the cursor.
+
+**State 1 — Default values**
+
+Used when a note is entered in the step grid (`SeqNoteDefaults`, one global set
+saved with the sequence state):
+
+| Input | Field | Range | Default |
+|---|---|---|---|
+| E1 | `Velo M` | 1..127 | 100 |
+| E2 | `Velo K` | `Keyb` (= 0) or 1..127 | `Keyb` |
+| E3 | `Ratchet` | 1..4 | 1 |
+| E4 | `Start>` (micro-timing) | 0..99 % | 0 % |
+| E5 | `<end` (gate length) | 1..100 % | 100 % |
+| E6 | `Proba` | 1..100 % | 100 % |
+
+- `Velo M`: velocity of a note created with the note encoder (E4 on an empty
+  STEPS step).
+- `Velo K`: keyboard entry. `Keyb` keeps the velocity that was played; 1..127
+  ignores it and uses that value.
+- The other four are the defaults for **both** entry paths.
+- A multi-step creation puts the gate on the **last** step of the run and 0 on
+  the attack/continuations, so the note holds for its whole length.
+- **Live recording ignores all six**: it keeps the played velocity, the measured
+  start offset and release position, and its own ratchet/probability.
 
 ### PATTERN page (button 5)
 
@@ -919,9 +937,9 @@ static const char* const kPatternNames[] = {
 │                                        │
 │               Inst:Seq                 │
 │  I1       I2       I3                  │
-│  S05      S03      S08                 │
+│  Seq-05   Seq-03   Seq-08              │
 │  I4       I5       I6                  │
-│  S01      S01      S12                 │
+│  Seq-01   Seq-01   Seq-12              │
 │                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
 │ [ Play   ] [ icon ] [ Help   ]         │
@@ -993,8 +1011,14 @@ work while running or stopped:
 
 Both go through `Sequencer::setPosition()`: it rewrites the tick counter (and
 `millisTimer_` / `midiClockTimer_` for the internal / external clock), cuts any
-held notes, re-syncs the per-instrument step index and live-take cursor so the
+held notes, re-syncs the per-instrument step index so the
 skipped range is not replayed, and is a no-op during precount.
+
+`Sequencer::rewind()` arms `instrumentStepFirst_` so the step sitting on the
+playhead (step 0) fires on the first processed tick — without it the index is
+already 0 and the "index changed" test never triggers, which used to lose the
+first step of the very first pass. `setPosition()` clears the flag: a deliberate
+jump resumes without retriggering the step under the playhead.
 
 These combos are detected by the encoder driver
 ([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L205)): the two-button
@@ -1003,138 +1027,86 @@ encoder-while-held path emits `ENCODER_TURNED_WHILE_BUTTON_PRESSED`
 (`SynthState::encoderTurnedWhileButtonPressed()`). Both are marked "used" so the
 `SEQUENCER` key does not also toggle play/stop.
 
-On the STEPS page the playhead is a **live** 2 px red vertical line that follows
-playback and jumps (`ScreenSequencer::sequencerStepTic()` / `refreshPlayhead()`),
-redrawn alone on each step change (restore the old column, draw the new one).
+On the STEPS page the yellow cursor **is** the playhead (see
+[Playhead = the cursor](#playhead--the-cursor)); `sequencerStepTic()` moves it on
+each step change.
 
-A tab long press is **context-dependent**: on the `TRACK` page it toggles solo
-for track N (see [Solo](#solo)); on the `SEQ` page the `SEQ` tab clears the
-sequence. Deleting the cursor steps is done with button 5 on the SEQ page.
+A tab long press is **context-dependent**: on the `SEQ` page the `SEQ` tab stops
+and rewinds (with the cursor), on the `STEPS` page the delete button clears the
+whole sequence. Deleting the cursor steps is done with button 5 on the STEPS
+page.
 
 Long press is detected by the encoder driver at 350 ms
 ([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L205)) and is available
 on **all** buttons, including `Prev`/`Next` (buttons 7/8) and the bottom
 buttons 1–6. Encoder **push** is not used anywhere (some units lack it).
 
-### Solo
-
-Solo has no free encoder and no free bottom button (they are page tabs). Use
-**long press of a tab on the TRACK page**:
-
-- On the `TRACK` page, **long press tab N** toggles solo for track N.
-- Encoders E1–E6 on the TRACK page toggle mute for track 1–6.
-- Solo is exclusive-ish: any soloed track mutes the others (visual `S` marker);
-  clearing all solos restores the mute states.
-
-This keeps the six-tab layout and needs no extra button.
-
 ## RAM budget
 
-Two arrays live in `.ram_d3`
-([Sequencer.cpp:22-23](../firmware/src/app/midi/Sequencer.cpp#L22)):
+One array lives in `.ram_d3`
+([Sequencer.cpp:21](../firmware/src/app/midi/Sequencer.cpp#L21)):
 
 ```cpp
-__attribute__((section(".ram_d3"))) SeqMidiAction actions[SEQ_ACTION_SIZE];
 __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
 ```
 
-### What dropping 64/bar frees
-
-`stepNotes` is sized by the finest resolution. With 64/bar, 4 bars = 256 steps;
-with 32/bar, 4 bars = 128 steps. So the step array can shrink from `[12][256]`
-to `[20][128]` **and still gain 8 sequences**:
-
-| | steps/seq | sequences | `stepNotes` |
-|---|---|---|---|
-| today | 256 | 12 | 24 576 B |
-| new | **128** | **20** | **20 480 B** |
+The live-take pool (`SeqMidiAction actions[3072]`, 24 576 B) was removed.
 
 ### Allocation
 
-| Symbol | Today | New |
+| Symbol | Before | Now |
 |---|---|---|
-| `stepNotes` | 24 576 | **20 480** (`20 × 128 × 8`) |
-| `actions` | 16 384 (2048 ev.) | **24 576** (3072 ev.) |
+| `stepNotes` | 20 480 (`20 × 128 × 8`) | **32 768** (`32 × 128 × 8`) |
+| `actions` | 24 576 (3072 ev.) | **0** |
 | `pfm3Presets_` | 6 288 | 6 288 |
 | `backupTimbre_` | 1 032 | 1 032 |
-| **RAM_D3 total** | **48 280 (73 %)** | **52 376 (80 %)** |
+| **RAM_D3 total** | **52 376 (80 %)** | **40 088 (61 %)** |
 
-So: **20 sequences** (up from 12) **and** a live-recording pool 50 % larger
-(2048 → 3072 events), with RAM_D3 still at ~80 %, i.e. the same headroom
-philosophy as today.
-
-`actions` is 8 B/event, so each 1024 extra events costs 8 192 B:
-
-| Events | `actions` | RAM_D3 | Verdict |
-|---|---|---|---|
-| 2048 | 16 384 | 45 176 (69 %) | conservative |
-| **3072** | **24 576** | **52 376 (80 %)** | **chosen** |
-| 3584 | 28 672 | 56 472 (86 %) | tighter |
-| 4096 | 32 768 | 60 568 (92 %) | ceiling; little headroom |
-
-The budget check fails above 95 %, so 4096 is the hard maximum. 3072 was chosen
-to keep ~20 % free for future features.
-
-### Where 20 sequences come from
-
-Six instruments with 20 sequences is ~3 per instrument, which is why the
-[PATTERN](#pattern-page-button-5) layer becomes optional rather than essential:
-most arrangements fit in the sequence bank itself.
+One sequence costs 128 × 8 = 1 024 B, so the freed 24 576 B buy 12 more
+sequences (20 → 32) and still leave ~24 KB free.
 
 ### State blob
 
-The 1024 B state block currently uses ~80 B. The new fields add:
+The 1024 B state block uses ~250 B:
 
 | Field | Size |
 |---|---|
-| `sequenceBars_[20]` | 20 B |
-| `sequenceResolution_[20]` | 20 B |
-| `actionsBars_[6]` | 6 B |
+| `stepSeqActivated_[32]` | 32 B |
+| `sequenceBars_[32]` | 32 B |
+| `sequenceResolution_[32]` | 32 B |
 | `patterns_[16]` | 112 B |
-| **total v3** | **~238 B** |
-
-v4 appends the metronome settings (on, volume, instrument, note bar, note beat)
-for 5 B more, so **~243 B**. The 1 024 B state block is unchanged, which is why
-v4 needs no bank version bump: `loadSequenceDataVersion3()` still reads the same
-1 024 B and `setFullState()` dispatches on the inner state version.
+| metronome | 5 B |
+| note defaults (`SeqNoteDefaults`) | 6 B |
+| **total v5** | **~256 B** |
 
 Still well inside 1024 B.
 
 ## Storage
-
-Dropping 64/bar and growing the pool changes the **record size**, so the bank
-file format breaks. We handle that with a new **bank version** and a converter
-for old files, instead of making old banks unreadable.
 
 ### Bank file layout
 
 A bank is `0:/pfm3/<name>.seq` (`SequenceBank.cpp`), a 4-byte version followed by
 32 records of fixed stride.
 
-| | Old (bank v1/v2) | New (bank v3) |
-|---|---|---|
-| state block | 1 024 B | 1 024 B |
-| `actions` | 16 384 (2048 ev.) | **24 576** (3072 ev.) |
-| `stepNotes` | 24 576 (`[12][256]`) | **20 480** (`[20][128]`) |
-| **record stride** | **41 984 B** | **46 080 B** |
+| | Old (bank v1/v2) | Old dev (bank v3) | New (bank v4) |
+|---|---|---|---|
+| state block | 1 024 B | 1 024 B | 1 024 B |
+| `actions` | 16 384 (2048 ev.) | 24 576 (3072 ev.) | — |
+| `stepNotes` | 24 576 (`[12][256]`) | 20 480 (`[20][128]`) | **32 768** (`[32][128]`) |
+| **record stride** | **41 984 B** | **46 080 B** | **33 792 B** |
 
-`4 + stride * patchNumber` is the seek offset
-([SequenceBank.cpp:262](../firmware/src/app/storage/SequenceBank.cpp#L262)).
+A bank is therefore ~1.08 MB instead of ~1.47 MB.
 
 ### Version detection
 
-`SEQUENCE_BANK_VERSION3` is added to the enum
-([SequenceBank.h:26](../firmware/src/app/storage/SequenceBank.h#L26)) and becomes
-`SEQUENCE_BANK_CURRENT_VERSION`. The first 4 bytes of the file are already read
-into `bankVersion` on open
-([SequenceBank.cpp:117](../firmware/src/app/storage/SequenceBank.cpp#L117)), so
-detection is free:
+`SEQUENCE_BANK_VERSION4` is the current version. The versions kept are the ones
+that exist on `master` (v1/v2) plus the new v4; the dev-only v3 is dropped:
 
 ```cpp
 switch (bankVersion) {
 case SEQUENCE_BANK_VERSION1: loadSequenceDataVersion1(...); break;  // 6 seq  x 256
 case SEQUENCE_BANK_VERSION2: loadSequenceDataVersion2(...); break;  // 12 seq x 256
-case SEQUENCE_BANK_VERSION3: loadSequenceDataVersion3(...); break;  // 20 seq x 128
+case SEQUENCE_BANK_VERSION4: loadSequenceDataVersion4(...); break;  // 32 seq x 128
 }
 ```
 
@@ -1142,6 +1114,9 @@ case SEQUENCE_BANK_VERSION3: loadSequenceDataVersion3(...); break;  // 20 seq x 
 become read-only: they load (via the converter) but cannot be overwritten in
 place. Saving always writes the current version, and `createSequenceFile()`
 writes the new stride.
+
+The inner **state version** is 5 (v1/v2 loaders kept for old banks, v3/v4
+dropped).
 
 ### Converting old data (64/bar → 32/bar)
 
@@ -1188,50 +1163,50 @@ Because destination `s*1024 < source s*2048` for every `s`, an in-place
 compaction is also possible; chunked reading avoids a second large buffer
 either way.
 
-### State blob
+### State blob (v5)
 
-Bump the **inner** state version too (`SEQ_VERSION3`), because the state layout
-grows. Append in `getFullState()` / read in `loadStateVersion3()`:
+The state layout changed with the 32 sequences and the removed live take, so the
+inner version is **5** (v1/v2 loaders kept for old banks, v3/v4 dropped):
 
 ```cpp
-for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {   // 20 + 20 bytes
-    buffer[index++] = sequenceBars_[s];
-    buffer[index++] = sequenceResolution_[s];
+for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {   // 5 bytes each
+    buffer[index++] = instrumentTimerMask_[t] ...;
+    buffer[index++] = recording_[t];
+    buffer[index++] = muted_[t];
+    buffer[index++] = instrumentStepSeq_[t];
 }
-for (int t = 0; t < NUMBER_OF_TIMBRES; t++)            // 6 bytes
-    buffer[index++] = actionsBars_[t];
-for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {         // 112 bytes
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++)
-        buffer[index++] = patterns_[p].assignment[t];
-    buffer[index++] = patterns_[p].nameIndex;
-}
+for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) buffer[index++] = stepSeqActivated_[s];   // 32
+for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) buffer[index++] = sequenceBars_[s];        // 32
+for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) buffer[index++] = sequenceResolution_[s];  // 32
+buffer[index++] = swing_;
+buffer[index++] = precountBars_;
+for (int p = 0; p < NUMBER_OF_PATTERNS; p++) { ... }                                           // 112
+buffer[index++] = currentPattern_;
+... metronome (5 bytes)
 ```
 
-Total v3 state ≈ 238 B of the 1 024 B block.
+Total ≈ 250 B of the 1 024 B block.
 
-### Migration defaults (v1/v2 → v3)
+### Migration defaults (v1/v2 → v5)
 
 - For each instrument `t`, copy its old per-instrument bars into
-  `sequenceBars_[instrumentStepSeq_[t]]` **and** into `actionsBars_[t]` (both
-  layers shared one length before, so both keep it).
+  `sequenceBars_[instrumentStepSeq_[t]]`.
 - Every other sequence: 4 bars, resolution **32**.
 - `recomputeInstrumentTimers()`.
 - Zero `values[6]`/`values[7]` of every step (old notes 4–5) so they are not
-  misread as micro-timing/ratchet. `values[0]`/`[1]` stay as-is (0 → gate full,
-  probability 100 %).
-- Unused sequences (12–19) start empty.
+  misread as micro-timing/ratchet.
+- Unused sequences (12–31) start empty; the old live take is dropped.
 
 ## File-level changes
 
 | File | Change |
 |---|---|
-| [Sequencer.h](../firmware/src/app/midi/Sequencer.h) | `NUMBER_OF_STEP_SEQUENCES` 12→20, `MAX_STEPS` 128, `SEQ_ACTION_SIZE` 2048→3072, `sequenceBars_`, `sequenceResolution_`, `instrumentShift_`, `actionsBars_`, `actionsTimerMask_`, `SeqPattern patterns_[]`, gate/probability accessors, version 3 |
-| [Sequencer.cpp](../firmware/src/app/midi/Sequencer.cpp) | `recomputeInstrumentTimers()`, shift-based step index, separate `actions` mask, gate/probability, sequence + pattern copy/paste, v3 load |
-| [ScreenSequencer.h](../firmware/src/app/ui/ScreenSequencer.h) | page enum replaces mode enum, per-page state, long-press handlers |
-| [ScreenSequencer.cpp](../firmware/src/app/ui/ScreenSequencer.cpp) | page tabs, per-page refresh cases, adaptive grid, help page |
-| [SynthState.cpp](../firmware/src/app/synth/SynthState.cpp) | route `SEQUENCER` key short/long press, `Prev/Next` long press |
-| [SequenceBank.h](../firmware/src/app/storage/SequenceBank.h) | `SEQUENCE_BANK_VERSION3`, current version bump |
-| [SequenceBank.cpp](../firmware/src/app/storage/SequenceBank.cpp) | new record stride (46 080 B), `loadSequenceDataVersion3()`, v1/v2 converter (64→32 compaction, zero `values[6]`/`[7]`), `createSequenceFile()` writes the new size |
+| [Sequencer.h](../firmware/src/app/midi/Sequencer.h) | `NUMBER_OF_STEP_SEQUENCES` 20→32, live-take pool and `actionsBars_` removed, live chord recorder, `STEP_TIE_BIT`, state v5 |
+| [Sequencer.cpp](../firmware/src/app/midi/Sequencer.cpp) | live recording into the step grid, tie-step gate playback, v5 load, v3/v4 loaders dropped |
+| [ScreenSequencer.h](../firmware/src/app/ui/ScreenSequencer.h) | Track tab 3 states, memory indicator and `refreshActivated` removed |
+| [ScreenSequencer.cpp](../firmware/src/app/ui/ScreenSequencer.cpp) | Track page without the live column, live-record redraws, help text |
+| [SequenceBank.h](../firmware/src/app/storage/SequenceBank.h) | `SEQUENCE_BANK_VERSION4`, current version bump |
+| [SequenceBank.cpp](../firmware/src/app/storage/SequenceBank.cpp) | record stride 33 792 B, v4 loader, v1/v2 converter (skip the old actions), v3 dropped |
 
 ## Phases
 
@@ -1394,12 +1369,12 @@ Goal: per-step gate and probability, using `values[0]` / `values[1]`.
    `changeCurrentVelocity`.
 
 **`ScreenSequencer.cpp`**
-5. STEPS page E6 → gate; bottom readout shows `G:` (state 1).
+5. STEPS page state 2 E5 → gate; bottom readout shows `<end` (state 2).
 6. STEPS rendering: gate underline (width = sounding length, gate 0 = full so no
    cut); grey block when probability < 100 %.
-7. Probability is edited on the STEPS page **state 2** (E4), together with
+7. Probability is edited on the STEPS page **state 2** (E6), together with
    micro-timing (E5) and ratchet (E6); press the active Steps tab to switch
-   between state 1 (note/velocity/gate) and state 2.
+   between state 1 (note/velocity/ratchet) and state 2.
 
 **Implementation notes**
 
@@ -1458,7 +1433,7 @@ pattern alignment unchanged; precount still counts in.
 3. `changeCurrentMicroTiming` / `changeCurrentRatchet`.
 
 **`ScreenSequencer.cpp`**
-4. Expose both on the STEPS page **state 2**: E5 = micro-timing, E6 = ratchet
+4. Expose both on the STEPS page: state 2 E4 = micro-timing, state 1 E6 = ratchet
    (E4 = probability). Press the active Steps tab to switch state. The HELP page
    documents it.
 
@@ -1479,7 +1454,7 @@ pattern alignment unchanged; precount still counts in.
   the held note sustains; gate > 0 still cuts a tied note.
 - All hit state (`instrumentRatchet_`, `instrumentHitIndex_`,
   `instrumentStepPlay_`, `instrumentStepStartTimer_`) is cleared wherever the
-  step/gate state is cleared (reset, rewind, setPosition, mute, solo, sequence
+  step/gate state is cleared (reset, rewind, setPosition, mute, sequence
   change, clear, paste).
 
 **Verify:** micro-timing delays a step within its slot without changing the loop;
@@ -1537,23 +1512,17 @@ an empty but valid sequence; audition plays the cursor step.
 whole arrangement; names show the predefined labels; patterns survive a
 save/load cycle.
 
-### Phase 7 — Soloing and polish (optional)
+### Phase 7 — Polish (optional)
 
-1. Solo: long press a tab on the TRACK page toggles solo for that track; soloed
-   tracks mute the others; clearing restores mute states.
-2. HELP page: fill the encoder/key map for every page.
-3. Audition trigger refinement and any open points from
+1. HELP page: fill the encoder/key map for every page.
+2. Audition trigger refinement and any open points from
    [Open points](#open-points).
 
 **Implementation notes**
 
-- `solo_[6]` is **transient** (never saved): cleared in `reset()` and on every
-  `setFullState()`. `isInstrumentAudible(i) = !muted_[i] && (!anySoloed() ||
-  solo_[i])` is used by both playback layers. `toggleSolo()` cuts notes on
-  instruments that become inaudible.
-- TRACK row flags are `R`(rec) `M`(mute) `S`(solo) `L`(live active) followed by
-  the `S<n>`/`L<n>` lengths. Long press a bottom tab on the TRACK page toggles
-  solo for that track number.
+- There is **no solo**: `isInstrumentAudible(i) = !muted_[i]` and mute is the
+  only per-track play control.
+- TRACK row flags are `R`(rec) and `M`(mute).
 - HELP is a full page that shows the map for the **previously selected** page
   (`helpPage_`), so `PATT`/`HELP` themselves show their own map or the global
   transport keys.

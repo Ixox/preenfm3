@@ -24,10 +24,10 @@
 enum SEQUENCE_BANK_VERSION {
     SEQUENCE_BANK_VERSION1 = 1,
     SEQUENCE_BANK_VERSION2,
-    SEQUENCE_BANK_VERSION3,
+    SEQUENCE_BANK_VERSION4 = 4,
 };
 
-#define SEQUENCE_BANK_CURRENT_VERSION SEQUENCE_BANK_VERSION3
+#define SEQUENCE_BANK_CURRENT_VERSION SEQUENCE_BANK_VERSION4
 
 class Sequencer;
 
@@ -50,7 +50,7 @@ private:
     bool saveSequencerData(FIL* file);
     void loadSequenceDataVersion1(FIL* sequenceFile, int patchNumber);
     void loadSequenceDataVersion2(FIL* sequenceFile, int patchNumber);
-    void loadSequenceDataVersion3(FIL* sequenceFile, int patchNumber);
+    void loadSequenceDataVersion4(FIL* sequenceFile, int patchNumber);
     const char* getFolderName();
     bool isCorrectFile(char* name, int size);
     char sequenceName_[13];

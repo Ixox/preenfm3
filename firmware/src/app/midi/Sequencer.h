@@ -23,8 +23,7 @@
 class Synth;
 class ScreenSequencer;
 
-#define SEQ_ACTION_SIZE          3072
-#define NUMBER_OF_STEP_SEQUENCES 20
+#define NUMBER_OF_STEP_SEQUENCES 32
 #define MAX_STEPS                128
 #define NUMBER_OF_PATTERNS       16
 #define SEQ_NOTE_NO_OWNER        0xff
@@ -61,37 +60,52 @@ struct SeqMetronome {
     }
 };
 
-#define SEQ_ACTION_SIZE_INV   (1.0f / (float)SEQ_ACTION_SIZE)
-#define SEQ_LAST_ACTION_INDEX SEQ_LAST_ACTION_SIZE - 1
+// Default values applied to a note when it is entered in the step grid.
+struct SeqNoteDefaults {
+    uint8_t velocity;    // 1..127, notes created with the note encoder
+    uint8_t velocityKey; // 0 = use the keyboard velocity, else 1..127
+    uint8_t ratchet;     // 1..4
+    uint8_t start;       // micro-timing, 0..99 %
+    uint8_t end;         // gate length, 1..100 %
+    uint8_t proba;       // 1..100 %
+
+    void setVelocity(int v) {
+        velocity = (uint8_t)(v < 1 ? 1 : (v > 127 ? 127 : v));
+    }
+    void setVelocityKey(int v) {
+        velocityKey = (uint8_t)(v < 0 ? 0 : (v > 127 ? 127 : v));
+    }
+    void setRatchet(int v) {
+        ratchet = (uint8_t)(v < 1 ? 1 : (v > 4 ? 4 : v));
+    }
+    void setStart(int v) {
+        start = (uint8_t)(v < 0 ? 0 : (v > 99 ? 99 : v));
+    }
+    void setEnd(int v) {
+        end = (uint8_t)(v < 1 ? 1 : (v > 100 ? 100 : v));
+    }
+    void setProba(int v) {
+        proba = (uint8_t)(v < 1 ? 1 : (v > 100 ? 100 : v));
+    }
+};
 
 #define BITS_PER_BEAT 8
 #define MAX_PER_BEAT  (0xff)
 #define MAX_TIME      (0xfff)
 
-enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2, SEQ_VERSION3, SEQ_VERSION4 };
+enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2, SEQ_VERSION5 = 5 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION4
+#define SEQ_CURRENT_VERSION SEQ_VERSION5
 
 // Click length in milliseconds.
 #define METRONOME_GATE_MS 30
 
-enum SeqMidiActionType { SEQ_ACTION_NONE = 0, SEQ_ACTION_NOTE, SEQ_ACTION_CC, SEQ_ACTION_CLEAR };
-
-struct SeqMidiAction {
-    uint16_t when; // 2 bits measure + 2 bits beat + 8 bits
-    uint16_t nextIndex;
-    uint8_t actionType;
-    uint8_t param1;
-    uint8_t param2;
-    uint8_t unused; // It takes memory even if it does not exist
-};
-
 /**
- * values[0] = gate        0..100 (bit 7 = tie/continuation, see STEP_TIE_BIT)
+ * values[0] = gate        1..100 % of one step (0 = full), bit 7 = tie
  * values[1] = probability 0..127 (0 = 100%)
  * values[2] = velocity
  * values[3..5] = 3 notes
- * values[6] = micro-timing (reserved)
+ * values[6] = micro-timing 0..99 % of one step
  * values[7] = ratchet      (reserved)
  */
 union StepSeqValue {
@@ -132,6 +146,7 @@ public:
         lastBeat_ = 0xffff;
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             instrumentStepIndex_[i] = 0;
+            instrumentStepFirst_[i] = true;
             instrumentGatePending_[i] = false;
             instrumentStepSounded_[i] = false;
             instrumentRatchet_[i] = 0;
@@ -148,7 +163,6 @@ public:
     }
 
     void reset(bool synthNoteOff);
-    void clear(uint8_t instrument);
     void ticMillis();
 
     void onMidiContinue(int songPosition);
@@ -163,9 +177,11 @@ public:
     // the caller must redraw the whole grid instead of one block.
     bool changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
     bool changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
-    bool changeCurrentGate(int instrument, int stepCursor, int stepSize, int ticks);
+    // Gate and micro-timing belong to the run [start..end]: the gate is stored
+    // on `end` (the release step), the micro-timing on `start`.
+    bool changeCurrentGate(int instrument, int start, int end, int ticks);
     bool changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks);
-    bool changeCurrentMicroTiming(int instrument, int stepCursor, int stepSize, int ticks);
+    bool changeCurrentMicroTiming(int instrument, int start, int end, int ticks);
     bool changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
 
@@ -182,26 +198,8 @@ public:
     void toggleMuted(uint8_t instrument);
     void setTranspose(uint8_t instrument, int16_t newValue);
 
-    void toggleSolo(uint8_t instrument);
-    void setSoloed(uint8_t instrument, bool solo);
-    bool isSoloed(uint8_t instrument) {
-        return solo_[instrument];
-    }
-    bool anySoloed() {
-        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-            if (solo_[i]) {
-                return true;
-            }
-        }
-        return false;
-    }
-    void clearSolo() {
-        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-            solo_[i] = false;
-        }
-    }
     bool isInstrumentAudible(uint8_t instrument) {
-        return !muted_[instrument] && (!anySoloed() || solo_[instrument]);
+        return !muted_[instrument];
     }
 
     bool isRecording(uint8_t instrument) {
@@ -210,13 +208,6 @@ public:
     void setRecording(uint8_t instrument, bool record);
     void toggleRecording(uint8_t instrument);
     void followRecording(uint8_t instrument);
-    // Recompute whether this instrument has notes in the live action ring and
-    // return true when the flag changed (the screen then needs a redraw).
-    bool updateLiveActivated(uint8_t instrument);
-
-    bool isLiveActivated(uint8_t instrument) {
-        return liveActivated_[instrument];
-    }
 
     bool isStepSeqActivated(uint8_t instrument) {
         int seqNumber = instrumentStepSeq_[instrument];
@@ -236,6 +227,12 @@ public:
     SeqMetronome& metronome() {
         return metronome_;
     }
+    SeqNoteDefaults& noteDefaults() {
+        return noteDefaults_;
+    }
+    const SeqNoteDefaults& noteDefaults() const {
+        return noteDefaults_;
+    }
     uint8_t getPrecountBars() {
         return precountBars_;
     }
@@ -252,9 +249,6 @@ public:
     }
     uint8_t getTempo() {
         return tempo_;
-    }
-    uint8_t getMemory() {
-        return 100.0f * ((float)lastFreeAction_) * SEQ_ACTION_SIZE_INV;
     }
 
     uint8_t getNumberOfBars(int instrument) {
@@ -283,11 +277,6 @@ public:
     uint8_t getInstrumentShift(int instrument) {
         return instrumentShift_[instrument];
     }
-
-    uint8_t getActionsBars(int instrument) {
-        return actionsBars_[instrument] == 0 ? 4 : actionsBars_[instrument];
-    }
-    void setActionsBars(int instrument, uint8_t bars);
 
     void recomputeInstrumentTimers();
 
@@ -334,25 +323,27 @@ public:
         // Clean possibly not null value
         tmpStepValue_.full = 0l;
         stepNumberOfNotesOn_ = 0;
+        liveChordOpen_ = false;
+        liveChordCount_ = 0;
+        liveChordHeldMask_ = 0;
     }
 
 private:
     void processStepsBetween(int instrument, uint16_t startTimer, uint16_t endTimer);
-    void processActionsBetween(int instrument, uint16_t startTimer, uint16_t endTimer);
-    void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
     bool probabilityPasses(int sequence, int step, int instrument);
     void metronomeBeat();
     void metronomeGateCheck();
     void metronomeNoteOff();
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
-    void loadStateVersion3(uint8_t* buffer);
-    uint32_t loadStateVersion3Body(uint8_t* buffer);
-    void loadStateVersion4(uint8_t* buffer);
+    void loadStateVersion5(uint8_t* buffer);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
+    // Live recording into the step grid (STEPS page + running + armed).
+    void liveNoteOn(uint8_t instrument, uint8_t note, uint8_t velocity);
+    void liveNoteOff(uint8_t instrument, uint8_t note);
+    void closeLiveChord(uint8_t endStep, uint8_t endOffset);
     char sequenceName_[13];
-    uint16_t lastFreeAction_;
     Synth* synth_;
     ScreenSequencer* displaySequencer_;
 
@@ -372,6 +363,7 @@ private:
     uint8_t precountBars_; // 0/1/2/4 count-in bars
     uint16_t lastBeat_;
     SeqMetronome metronome_;
+    SeqNoteDefaults noteDefaults_;
     uint32_t ledTimer_;
 
     // Send midi tick and songPosition_ to synth
@@ -388,26 +380,21 @@ private:
     uint8_t noteOwner_[MIDI_NOTE_COUNT];
 
     // Per instrument
-    bool liveActivated_[NUMBER_OF_TIMBRES]; // notes in the live action ring
     // Per sequence
     bool stepSeqActivated_[NUMBER_OF_STEP_SEQUENCES]; // notes in the step grid
     uint8_t sequenceBars_[NUMBER_OF_STEP_SEQUENCES];       // 0 = default 4
     uint8_t sequenceResolution_[NUMBER_OF_STEP_SEQUENCES]; // 0 = default 16
-    uint16_t nextActionIndex_[NUMBER_OF_TIMBRES];
-    uint16_t previousActionIndex_[NUMBER_OF_TIMBRES];
-    bool nextActionTimerOutOfSync_[NUMBER_OF_TIMBRES];
     bool recording_[NUMBER_OF_TIMBRES];
     bool muted_[NUMBER_OF_TIMBRES];
-    bool solo_[NUMBER_OF_TIMBRES];
     int8_t transpose_[NUMBER_OF_TIMBRES];
     // uint16_t nextLastActionTimer[NUMBER_OF_TIMBRES];;
     uint16_t instrumentTimerMask_[NUMBER_OF_TIMBRES];
     uint16_t lastInstrument16bitTimer_[NUMBER_OF_TIMBRES];
     uint8_t instrumentShift_[NUMBER_OF_TIMBRES];
-    uint8_t actionsBars_[NUMBER_OF_TIMBRES]; // 0 = default 4
-    uint16_t actionsTimerMask_[NUMBER_OF_TIMBRES];
-    uint16_t lastActions16bitTimer_[NUMBER_OF_TIMBRES];
     uint8_t instrumentStepIndex_[NUMBER_OF_TIMBRES];
+    // Fire the step at the current timer even though the index did not change
+    // (the step under the playhead after a rewind). Cleared by setPosition().
+    bool instrumentStepFirst_[NUMBER_OF_TIMBRES];
     // Expression: gate + probability
     uint16_t instrumentGateOffTimer_[NUMBER_OF_TIMBRES];
     bool instrumentGatePending_[NUMBER_OF_TIMBRES];
@@ -424,6 +411,17 @@ private:
 
     // Tmp step seq to store current pressed midi keys
     StepSeqValue tmpStepValue_;
+
+    // Live chord being recorded into the step grid. It is written when the last
+    // key is released.
+    bool liveChordOpen_;
+    uint8_t liveChordCount_;     // notes in the chord (0..3)
+    uint8_t liveChordHeldMask_;  // bit n = liveChordNotes_[n] still held
+    uint8_t liveChordNotes_[3];  // chord notes
+    uint8_t liveChordVelocity_;  // first note's velocity
+    uint8_t liveChordStartStep_; // step where the chord started
+    uint8_t liveChordStartOffset_;
+    uint8_t liveChordInstrument_;
 
     // Notes clipboard (a copy of the cursor selection)
     StepSeqValue copyBuffer_[MAX_STEPS];
