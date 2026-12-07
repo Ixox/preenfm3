@@ -218,8 +218,9 @@ public:
         (void)oldValue;
         (void)newValue;
     }
-    // Tempo clock tick: refresh time-synced value feedback. Runs in the SysTick
-    // ISR, so it must not touch the SD card or other blocking I/O.
+    // Slow UI tick, every 250 ms from the main loop: countdowns for value /
+    // highlight flashes, and status repaints. Not a hard real-time deadline,
+    // but it still must not block (it runs between TFT drains).
     virtual void slowTick() = 0;
     // Main-loop (thread mode) work. Runs outside the ISR, so it may do SD I/O.
     virtual void mainLoopTask() {

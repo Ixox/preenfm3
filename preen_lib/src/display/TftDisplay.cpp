@@ -1626,7 +1626,7 @@ void TftDisplay::drawSimpleBorderButton(const char* label, uint16_t y, uint8_t d
         ;
 
     x = x - len * Font_Large.stepX / 2;
-    y = y + 1;
+    y = y + 3;
 
     setCharColor(color);
     setCursorInPixel(x, y);

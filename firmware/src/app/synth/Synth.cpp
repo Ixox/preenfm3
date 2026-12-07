@@ -396,6 +396,24 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
         // float sampleMultipler = (float) 0x7fffff;
         float sampleMultipler = panTable[(int)((1 - synthState_->mixerState_.instrumentState_[timbre].send) * 255)] * (float)0x7fffff;
 
+        // Per-timbre clipping: does this timbre's own block reach full scale on
+        // its own? The summed-buffer check below only knows which DAC output
+        // clipped, which is always output 1 in practice.
+        {
+            float peak = 0.0f;
+            const float* pk = sampleFromTimbre;
+            const float* pkEnd = pk + BLOCK_SIZE * 2;
+            while (pk < pkEnd) {
+                const float a = fabsf(*pk++);
+                if (a > peak) {
+                    peak = a;
+                }
+            }
+            if (peak * sampleMultipler > (float)0x7FFFFF) {
+                outputSaturated |= (uint8_t)(1u << timbre);
+            }
+        }
+
         switch (synthState_->mixerState_.instrumentState_[timbre].out) {
         // 0 => out1+out2, 1 => out1, 2=> out2
         // 3 => out3+out4, 4 => out3, 5=> out4
@@ -457,7 +475,9 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
     processPendingTransfers();
 
     /*
-     * Let's check the clipping
+     * Clamp the outputs. The saturation flag is not taken from here: the buffers
+     * are the three DAC outputs, so a bit would only say which output clipped.
+     * outputSaturated is filled per timbre above.
      */
     cb1 = buffer1;
     cb2 = buffer2;
@@ -466,33 +486,27 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
     while (cb1 < endcb1) {
         if (unlikely(*cb1 > 0x7FFFFF)) {
             *cb1 = 0x7FFFFF;
-            outputSaturated |= 0b001;
         }
         if (unlikely(*cb1 < -0x7FFFFF)) {
             *cb1 = -0x7FFFFF;
-            outputSaturated |= 0b001;
         }
         *cb1 <<= 8;
         cb1++;
 
         if (unlikely(*cb2 > 0x7FFFFF)) {
             *cb2 = 0x7FFFFF;
-            outputSaturated |= 0b010;
         }
         if (unlikely(*cb2 < -0x7FFFFF)) {
             *cb2 = -0x7FFFFF;
-            outputSaturated |= 0b010;
         }
         *cb2 <<= 8;
         cb2++;
 
         if (unlikely(*cb3 > 0x7FFFFF)) {
             *cb3 = 0x7FFFFF;
-            outputSaturated |= 0b100;
         }
         if (unlikely(*cb3 < -0x7FFFFF)) {
             *cb3 = -0x7FFFFF;
-            outputSaturated |= 0b100;
         }
         *cb3 <<= 8;
         cb3++;

@@ -91,6 +91,10 @@ public:
         endRefreshStatus_ = 0;
     }
 
+    // Clipping warning: a centred popup naming the timbre that clips. `timbre`
+    // is 0-based; the popup shows it 1-based like the rest of the UI.
+    void showClipping(int timbre);
+
 private:
     FirmwareTftDisplay* tft_;
     int refreshStatus_;
@@ -104,6 +108,11 @@ private:
     void forceAllMetterRedraw();
     // Midi info
     int noteOnCounter_[NUMBER_OF_TIMBRES];
+
+    // Clipping popup: slow ticks left before erasing, and the timbre it names
+    // (-1 = no popup on screen).
+    uint8_t clippingTicks_;
+    int clippingTimbre_;
 
     // One Display class per main page
     ScreenMixer* mixer_;

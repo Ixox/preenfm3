@@ -26,6 +26,7 @@
 #include "Timbre.h"
 #include "preenfm3.h"
 
+
 extern struct WaveTable waveTables[NUMBER_OF_WAVETABLES];
 
 int getLength(const char* str) {
@@ -57,6 +58,8 @@ void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
     }
     currentTimbre_ = 0;
     nextMeterTimbre_ = 0;
+    clippingTicks_ = 0;
+    clippingTimbre_ = -1;
 
     tft->clear();
 }
@@ -359,6 +362,45 @@ void ScreenCoordinator::noteOn(int timbre, bool show) {
     }
 }
 
+// Clipping warning, in the style of the copy/paste popup: a centred box naming
+// the timbre that clips. Re-armed on every clipped block, but only drawn when it
+// is not already showing that timbre, so a sustained clip costs nothing.
+void ScreenCoordinator::showClipping(int timbre) {
+    clippingTicks_ = 3; // 3 slow ticks (750 ms) after the last clipped block
+    if (clippingTimbre_ == timbre) {
+        return;
+    }
+    clippingTimbre_ = timbre;
+
+    // Just under the header bar (0..20): border 22..57, inner 24..55.
+    tft_->fillArea(60, 22, 120, 36, COLOR_RED);   // border
+    tft_->fillArea(62, 24, 116, 32, COLOR_BLACK); // inner
+    tft_->setCharBackgroundColor(COLOR_BLACK);
+
+    // "CLIPPING": 8 large chars, centred in the 116 px inner width.
+    tft_->setCharColor(COLOR_RED);
+    tft_->setCursorInPixel(80, 26);
+    tft_->print("CLIPPING");
+
+    // "Instrument n" in the small font, centred below.
+    char buf[16];
+    int n = 0;
+    const char* prefix = "Instrument ";
+    while (*prefix != 0) {
+        buf[n++] = *prefix++;
+    }
+    const int number = timbre + 1;
+    if (number >= 10) {
+        buf[n++] = (char)('0' + number / 10);
+    }
+    buf[n++] = (char)('0' + number % 10);
+    buf[n] = 0;
+
+    tft_->setCharColor(COLOR_WHITE);
+    tft_->setCursorInPixel((uint8_t)(60 + (120 - n * Font_Small.stepX) / 2), 42);
+    tft_->printSmallChars(buf);
+}
+
 void ScreenCoordinator::slowTick() {
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         if (noteOnCounter_[timbre] > 0) {
@@ -367,6 +409,13 @@ void ScreenCoordinator::slowTick() {
                 noteOn(timbre, false);
             }
         }
+    }
+
+    // Clipping popup: erase it with a full page redraw (step 20 repaints every
+    // screen), so no hardcoded background colour is needed.
+    if (clippingTicks_ > 0 && --clippingTicks_ == 0) {
+        clippingTimbre_ = -1;
+        refreshStatus_ = 20;
     }
 
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
@@ -418,17 +467,17 @@ void ScreenCoordinator::refreshOscilloBG() {
 }
 
 // Overide SynthParamListener
+// Note icons were drawn at a fixed spot that overlapped the parameter label band.
+// The MIDI input indicator is the per-timbre 'o' on the Mixer page (noteOn()).
 void ScreenCoordinator::playNote(int timbre, char note, char velocity) {
-    tft_->setCharBackgroundColor(COLOR_BLACK);
-    tft_->setCharColor(COLOR_YELLOW);
-    tft_->setCursorInPixel(227, 22);
-    tft_->print((char)128);
+    (void)timbre;
+    (void)note;
+    (void)velocity;
 }
 
 void ScreenCoordinator::stopNote(int timbre, char note) {
-    tft_->setCharBackgroundColor(COLOR_BLACK);
-    tft_->setCursorInPixel(227, 22);
-    tft_->print(' ');
+    (void)timbre;
+    (void)note;
 }
 
 void ScreenCoordinator::checkPresetModified(int timbre) {

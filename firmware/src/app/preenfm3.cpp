@@ -65,11 +65,9 @@ TftAlgo tftAlgo;
 Synth synth;
 Storage sdCard;
 Sequencer sequencer;
-// Set by the audio ISR when a timbre clips; the main loop displays CLIPPING.
-// One bit per timbre.
+// Set by the audio ISR when a timbre clips; the main loop shows the CLIPPING
+// popup naming it. One bit per timbre.
 uint8_t saturatedOutput = 0;
-uint8_t saturatedOutputMem = 0;
-bool saturatedOutputDisplayed = 0;
 int ili9341NumberOfErrorsOnScreen = 0;
 int ili9341NumberOfErrors = 0;
 
@@ -92,7 +90,7 @@ uint32_t tftCpt = 0;
 uint32_t oscilloMillis = 1;
 uint32_t cpuUsageMillis = 1;
 uint32_t meterMillis = 1;
-uint32_t saturatedOutputMillis = 0;
+uint32_t slowTickMillis = 1;
 
 uint32_t ledCpt = 0;
 ;
@@ -206,35 +204,29 @@ void preenfm3Loop() {
     // Always process actions if any from the encoders and button
     encoders.processActions();
 
+    // Slow UI/menu tick: countdowns (highlight and value flashes, temporary
+    // menu), the SD Load gauge and the recorder status. Purely cosmetic timing,
+    // so it runs here rather than in the 1 kHz ISR: no hard deadline, and it
+    // keeps the SD-load peak read/reset in a single context. No catch-up after a
+    // long stall (e.g. an f_write()), the missed ticks are simply dropped.
+    if (unlikely((currentMillis - slowTickMillis) >= 250)) {
+        slowTickMillis = currentMillis;
+        synthState.slowTick();
+        fmDisplay3.slowTick();
+    }
+
     if (!usbConsoleHoldScreen()) {
         bool tftHasJustBeenCleared = tft.hasJustBeenCleared();
 
         if (unlikely(saturatedOutput > 0)) {
-            saturatedOutputMillis = currentMillis + 500;
-            saturatedOutputMem = saturatedOutput;
-            saturatedOutput = 0;
-        }
-        if (unlikely(saturatedOutputMillis > currentMillis)) {
-            if (unlikely(!saturatedOutputDisplayed)) {
-                tft.fillArea(0, 20, 240, 20, COLOR_RED);
-
-                tft.setCharBackgroundColor(COLOR_RED);
-                tft.setCharColor(COLOR_BLACK);
-
-                tft.setCursor(6, 1);
-                tft.print("CLIPPING ");
-                for (int o = 0; o < 3; o++) {
-                    if ((saturatedOutputMem & (1 << o)) > 0) {
-                        tft.print(o + 1);
-                    }
+            // One bit per timbre: the popup names the first one that clipped.
+            for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+                if (saturatedOutput & (1u << t)) {
+                    fmDisplay3.showClipping(t);
+                    break;
                 }
-                saturatedOutputDisplayed = true;
             }
-        } else {
-            if (unlikely(saturatedOutputDisplayed)) {
-                tft.fillArea(0, 20, 240, 20, COLOR_BLACK);
-                saturatedOutputDisplayed = false;
-            }
+            saturatedOutput = 0;
         }
 
         if (unlikely(tftHasJustBeenCleared)) {
@@ -344,10 +336,13 @@ void preenfm3Loop() {
 //   preenfm3Tic()   SysTick ISR entry:
 //                     encoders        every 2 ms
 //                     sequencer       every 1 ms
+//                     status LED      every 256 ms
 //                     tft.ticTimer()  every 1 ms (power check every 500 ms,
-//                                     TFT_WAITCYCLE countdown only)
-//                     slowTick()      every 256 ms (UI/menu timing; a divider
-//                                     off this same 1 kHz tick)
+//                                     TFT_WAITCYCLE countdown only). The only
+//                                     part that waits for readyForTFT.
+//   preenfm3Loop()  thread mode:
+//                     slowTick()      every 250 ms (UI/menu timing: countdowns
+//                                     and status repaints, no hard deadline)
 //   tft.processActions()  main loop only: drains TFT actions and starts the
 //                         next dirty band. Never call from an ISR.
 // Historical note: the old TftDisplay::tic() was split into ticTimer()
@@ -360,12 +355,10 @@ void preenfm3Tic() {
     // while the main loop loads a preset makes the host slow its OUT stream.
     usbAudioTask();
 
-    if (unlikely(!readyForTFT)) {
-        return;
-    }
-
     tftCpt++;
 
+    // Encoders and the sequencer clock are hardware and timing, not TFT: they
+    // must run from the first tick, whether or not the display is ready yet.
     // check encoder/buttons status : 500 times per seconds
     if ((tftCpt & 0x1) == 0) {
         encoders.checkStatus(synthState.fullState_.midiConfigValue[MIDICONFIG_ENCODER],
@@ -375,16 +368,8 @@ void preenfm3Tic() {
     // In case of sequencer running on internal BPM
     sequencer.ticMillis();
 
-    // TFT DMA2D opertations
-    tft.ticTimer(synthState.fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1);
-
-    // Pfm3 Misc tics
-    switch (tftCpt & 0xff) {
-    case 0:
-        synthState.slowTick();
-        fmDisplay3.slowTick();
-        break;
-    case 1:
+    // Status LED: independent of the display.
+    if ((tftCpt & 0xff) == 1) {
         ledCpt++;
         if (unlikely(ledCpt == 1)) {
             PFM_SET_PIN(GPIOE, LED_TEST_Pin);
@@ -393,10 +378,15 @@ void preenfm3Tic() {
         } else if (unlikely(ledCpt == 10)) {
             ledCpt = 0;
         }
-        break;
-    default:
-        break;
     }
+
+    // Only the TFT work waits for the display to be initialised.
+    if (unlikely(!readyForTFT)) {
+        return;
+    }
+
+    // TFT DMA2D opertations
+    tft.ticTimer(synthState.fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1);
 }
 
 // Runs from the audio ISR only: drain the MIDI byte rings without blocking.
