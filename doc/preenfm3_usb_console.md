@@ -455,6 +455,7 @@ dump <target>\n
 | `10` | `D 10 6 text` | six `T <timbre> <engine> <preset>` lines |
 | `11` | `D 11 117 text` | `M` mixer/instrument lines |
 | `12` | `D 12 27 text` | `G` global lines |
+| `13` | `D 13 <count> text` | `V <timbre> <level_dB> <gr_dB>` meter lines (silent instruments dropped) |
 | `21..26` | `D <target> <count> wave` | `name[4]` + `count` float32 LE samples |
 | `31..34` | `D <target> <count> env` | `name[4]` + 64 float32 LE samples |
 | other | - | `ERR dump target` |

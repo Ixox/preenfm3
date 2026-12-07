@@ -123,6 +123,15 @@ public:
         ch((char)('0' + frac / 10));
         ch((char)('0' + frac % 10));
     }
+    // Signed one-decimal value (f1/f2 clamp negatives to 0, so they cannot be
+    // used for dB values).
+    void i1(float value) {
+        int32_t tenths = (int32_t)(value * 10.0f + (value < 0.0f ? -0.5f : 0.5f));
+        i32(tenths / 10);
+        ch('.');
+        uint32_t frac = (uint32_t)(tenths < 0 ? -(tenths % 10) : (tenths % 10));
+        ch((char)('0' + frac));
+    }
     void hex16(uint16_t value) {
         static const char digits[] = "0123456789ABCDEF";
         ch(digits[(value >> 12) & 0x0F]);
@@ -192,6 +201,8 @@ DumpKind dumpKind;
 uint16_t dumpCount;
 DumpStage dumpStage;
 uint8_t dumpTarget;
+uint8_t dumpMeterTimbres[NUMBER_OF_TIMBRES];
+uint8_t dumpMeterCount;
 uint8_t pushName[4];
 uint8_t pushFloatBytes[4];
 uint8_t pushFloatFill;
@@ -453,7 +464,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
     if (value >= 7 && value <= 9) {
         return DumpTargetParse::RESERVED;
     }
-    if (value == 10 || value == 11 || value == 12) {
+    if (value == 10 || value == 11 || value == 12 || value == 13) {
         out->kind = DUMP_TEXT;
         out->target = (uint8_t)value;
         out->index = 0;
@@ -588,6 +599,19 @@ void startTextDump(uint8_t target) {
         count = 14 + GLOBALFX_PARAMS_SIZE + NUMBER_OF_TIMBRES * 15;
     } else if (target == 12) {
         count = MIDICONFIG_SIZE + 12;
+    } else if (target == 13) {
+        // Only instruments whose meter is above the -60 dB floor.
+        dumpMeterCount = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            float level = synth.getCompInstrument(t).getCurrentVolume();
+            if (synthState.mixerState_.instrumentState_[t].numberOfVoices == 0) {
+                level = -(float)METER_DB_RANGE;
+            }
+            if (level > -(float)METER_DB_RANGE) {
+                dumpMeterTimbres[dumpMeterCount++] = (uint8_t)t;
+            }
+        }
+        count = dumpMeterCount;
     } else {
         sendStr(kErrDumpTarget);
         return;
@@ -1388,6 +1412,24 @@ void formatTextLine(Writer& line, uint8_t target, uint16_t index) {
             line.u32((uint32_t)(synthState.getCurrentTimbre() + 1));
             break;
         }
+        return;
+    }
+    if (target == 13) {
+        if (index >= dumpMeterCount) {
+            return;
+        }
+        const int t = dumpMeterTimbres[index];
+        float level = synth.getCompInstrument(t).getCurrentVolume();
+        if (synthState.mixerState_.instrumentState_[t].numberOfVoices == 0) {
+            level = -(float)METER_DB_RANGE;
+        }
+        float gr = synth.getCompInstrument(t).getCurrentGainReduction();
+        line.str("V ");
+        line.u32((uint32_t)(t + 1));
+        line.ch(' ');
+        line.i1(level);
+        line.ch(' ');
+        line.i1(gr);
         return;
     }
 }

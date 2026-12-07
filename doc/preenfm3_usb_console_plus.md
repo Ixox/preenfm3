@@ -86,6 +86,7 @@ or written from the console.
 | `10` | 6 timbres: preset name + engine name | all 6 | `dump` |
 | `11` | mixer values | global mixer | `dump` |
 | `12` | global values (MIDI config and globals) | global | `dump` |
+| `13` | instrument level meters (level + gain reduction, silent instruments dropped) | all 6 | `dump` |
 | `21..26` | user oscillator shape 1..6 | global | `dump`, `push`, `write` |
 | `31..34` | user envelope shape 1..4 | global | `dump`, `push`, `write` |
 
@@ -119,7 +120,7 @@ Kinds:
 | Kind | Targets | `count` | Body |
 |---|---|---|---|
 | `preset` | 1..6 | engine + common param count (409) | `<ordinal:u16><step:u16>` records |
-| `text` | 10, 11, 12 | number of text lines | `count` lines |
+| `text` | 10, 11, 12, 13 | number of text lines | `count` lines |
 | `wave` | 21..26 | sample count (32..1024) | 4 name bytes + `count * f32le` |
 | `env` | 31..34 | 64 | 4 name bytes + `64 * f32le` |
 
@@ -162,6 +163,57 @@ Common ordinals are contiguous from `PFM3_COMMON_BASE = 1000`; `ord - 1000` is
 the compact common index. Ordinals `245..999` are reserved for future engine
 parameters. `param set`/`param get` and `E` events cover both engine and common
 ordinals. `StepSeq` (`213..244`) is the LFO step sequencer, not the arpeggiator.
+
+#### Common ordinal detail
+
+`<step>` is the value encoded by `encodeStep()`: for a `float` param it is
+`(value - min) / step`; for enum/custom/int it is the raw value. Every ordinal
+below is usable with `param set`/`param get` and can appear in an `E` event.
+
+| Ordinal | Param / meaning | Format |
+|--:|---|---|
+| 1000 | Arp1 Clock | enum 0–2 |
+| 1001 | Arp1 BPM | int 10–240, step 1 |
+| 1002 | Arp1 Direction (`Dire`) | enum 0–21 (22 directions) |
+| 1003 | Arp1 Octave | int 1–3 |
+| 1004 | Arp2 Pattern (`Ptrn`) | enum 0–25 (22 factory + 4 user) |
+| 1005 | Arp2 Division | enum 0–16 |
+| 1006 | Arp2 Duration | enum 0–16 |
+| 1007 | Arp2 Latch | enum 0–1 |
+| 1008 | Arp2 Usr1 length | int 1–16 |
+| 1009 | Arp2 Usr2 length | int 1–16 |
+| 1010 | Arp2 Usr3 length | int 1–16 |
+| 1011 | Arp2 Usr4 length | int 1–16 |
+| 1012 | Arp2 Seed (Euclidean) | int 0–15 |
+| 1013 | Arp2 Swing | int 0–50 (%) |
+| 1014 | Arp2 Groove | int 0–9 |
+| 1015 | Arp2 Humanize | int 0–100 |
+| 1016–1143 | ArpPattern: 4 user patterns × 16 steps × {state, action} | see below |
+| 1144 | FX1 Type | enum (filter types) |
+| 1145 | FX1 param1 | float 0–1, step 0.01 |
+| 1146 | FX1 param2 | float 0–1, step 0.01 |
+| 1147 | FX1 Gain | float 0–2, step 0.01 |
+| 1148 | FX2 Type | enum (filter2 types) |
+| 1149 | FX2 param1 | float 0–1, step 0.01 |
+| 1150 | FX2 param2 | float 0–1, step 0.01 |
+| 1151 | FX2 Gain | float 0–2, step 0.01 |
+| 1152–1163 | Preset name chars 0–11 | char 0–127 (ASCII) |
+
+ArpPattern ordinals (`p` = user pattern 0–3 = `Usr1..Usr4`, `k` = step 0–15):
+
+| Ordinal | Meaning | Format |
+|--:|---|---|
+| `1016 + p*32 + 2k` | Step `k` state | enum 0–2 (Off/On/Accent) |
+| `1016 + p*32 + 2k + 1` | Step `k` action/mode | enum 0–7 (Norm, Tie, Oct+, Rt*2, Chord, Slap, Dyad, Oct-) |
+
+| Pattern | Ordinal range |
+|---|---|
+| Usr1 (`p=0`) | 1016–1047 |
+| Usr2 (`p=1`) | 1048–1079 |
+| Usr3 (`p=2`) | 1080–1111 |
+| Usr4 (`p=3`) | 1112–1143 |
+
+The total is 164 common params (`1000..1163`).
 
 ### `dump 10`: timbre names
 
@@ -243,6 +295,24 @@ Lines: `G <key> <value>`.
   `preenFMSeqSequencerNumber`, `dx7BankNumber`, `dx7PresetNumber`,
   `mixerCurrentEdit`, `menuCurrentEdit`, `synthMode`, `currentTimbre`.
 - The count is computed at runtime and carried in the header.
+
+### `dump 13`: instrument level meters
+
+Header: `D 13 <count> text\n`.
+
+Lines: `V <timbre:1..6> <level_dB> <gr_dB>`.
+
+- `<level_dB>` is the meter level (`getCurrentVolume()`), `<gr_dB>` the
+  compressor gain reduction (`getCurrentGainReduction()`, `<= 0`). Both are
+  signed, one decimal.
+- Instruments whose level is at or below the `-60 dB` floor
+  (`-METER_DB_RANGE`) are dropped, so only active instruments appear. An
+  instrument with no voice is treated as silent (`-60 dB`) before the check.
+- `<count>` is the number of emitted lines, computed by scanning the six
+  instruments when the dump starts. If nothing is playing the header is
+  `D 13 0 text` followed by `OK`.
+- This is a one-shot snapshot; poll `dump 13` for a live meter.
+
 
 ### `dump 21..26`: user oscillator shapes
 
@@ -563,13 +633,16 @@ bool saveUserEnvCurve(int index);
 - `saveUserEnvCurve()` sets `numberOfSample_ = 64` and calls the existing
   private `saveUserEnvCurveToBin()`.
 
-### `dump 10` / `dump 11` / `dump 12` sources
+### `dump 10` / `dump 11` / `dump 12` / `dump 13` sources
 
 - `dump 10`: `synthState.getTimbreName(t)` and
   `SynthEngineFactory::getEngineDisplayName(engine)`.
 - `dump 11`: `synthState.mixerState_` and `mixerState_.fxBus_.masterfxConfig_`.
 - `dump 12`: `synthState.fullState_.midiConfigValue[]` plus the globals listed
   above; use `midiConfig[].nameInFile` for keys.
+- `dump 13`: `synth.getCompInstrument(t).getCurrentVolume()` /
+  `getCurrentGainReduction()` and
+  `synthState.mixerState_.instrumentState_[t].numberOfVoices`.
 
 No changes are needed in `Pfm3ParamTable.cpp` for these three dumps.
 
