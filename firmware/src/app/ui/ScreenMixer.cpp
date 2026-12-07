@@ -26,10 +26,6 @@
 // To access comp values
 #include "preenfm3.h"
 
-// Mixer first Y line and HEIGHT
-#define Y_MIXER           80
-#define HEIGHT_MIXER_LINE 28
-
 struct MixerTheme {
     TFT_COLOR screenBackground = COLOR_BLACK;
 

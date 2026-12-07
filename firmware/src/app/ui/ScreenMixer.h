@@ -24,6 +24,11 @@
 class SynthState;
 class TftDisplay;
 
+// Mixer layout: first row Y and row pitch. Shared with ScreenCoordinator, which
+// draws the per-timbre note indicator inside a row.
+#define Y_MIXER           80
+#define HEIGHT_MIXER_LINE 28
+
 // Mixer struct
 
 struct Pfm3MixerButtonStateParam {

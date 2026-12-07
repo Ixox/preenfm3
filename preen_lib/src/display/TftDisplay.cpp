@@ -1080,8 +1080,11 @@ void TftDisplay::print(char c, TFT_COLOR color, TFT_COLOR bgColor) {
     newAction.actionType = TFT_DISPLAY_ONE_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c <= 32 + 94)) {
-        newAction.param3 = c - 32;
+    // Unsigned on purpose: the custom glyphs (127..132, e.g. the note) must not
+    // fall back to the default glyph.
+    const int code = (uint8_t)c;
+    if ((code >= 32) && (code < 32 + Font_Large.numberOfChars)) {
+        newAction.param3 = code - 32;
     } else {
         newAction.param3 = 35;
     }
@@ -1096,8 +1099,11 @@ void TftDisplay::print(char c) {
     newAction.actionType = TFT_DISPLAY_ONE_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c <= 32 + Font_Large.numberOfChars)) {
-        newAction.param3 = c - 32;
+    // Unsigned on purpose: custom glyphs live at 127..132, and a signed char
+    // would turn them negative and fall back to the default glyph.
+    const int code = (uint8_t)c;
+    if ((code >= 32) && (code <= 32 + Font_Large.numberOfChars)) {
+        newAction.param3 = code - 32;
     } else {
         newAction.param3 = 3;
     }
@@ -1112,8 +1118,9 @@ void TftDisplay::printSmallChar(char c) {
     newAction.actionType = TFT_DISPLAY_ONE_SMALL_CHAR;
     newAction.param1 = cursorX_;
     newAction.param2 = cursorY_;
-    if ((c >= 32) && (c < 32 + Font_Small.numberOfChars)) {
-        newAction.param3 = c - 32;
+    const int code = (uint8_t)c;
+    if ((code >= 32) && (code < 32 + Font_Small.numberOfChars)) {
+        newAction.param3 = code - 32;
     } else {
         newAction.param3 = 3;
     }

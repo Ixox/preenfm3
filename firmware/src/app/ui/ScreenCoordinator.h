@@ -106,13 +106,20 @@ private:
     int nextMeterTimbre_;
 
     void forceAllMetterRedraw();
-    // Midi info
-    int noteOnCounter_[NUMBER_OF_TIMBRES];
+    // Midi info. Written from the MIDI ISR (noteOn/midiClock), consumed and drawn
+    // by slowTick() in the main loop.
+    volatile int noteOnCounter_[NUMBER_OF_TIMBRES];
+    void drawNoteMarker(int timbre, bool lit);
 
     // Clipping popup: slow ticks left before erasing, and the timbre it names
     // (-1 = no popup on screen).
     uint8_t clippingTicks_;
     int clippingTimbre_;
+
+    // MIDI clock beat: slow ticks left before clearing the glyph. Written by the
+    // MIDI ISR, consumed by slowTick().
+    volatile uint8_t clockTicks_;
+    void drawClockGlyph(bool on);
 
     // One Display class per main page
     ScreenMixer* mixer_;

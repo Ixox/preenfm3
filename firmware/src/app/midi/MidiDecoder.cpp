@@ -96,13 +96,9 @@ void MidiDecoder::newByte(unsigned char byte) {
                 }
                 this->midiClockCpt_ = 0;
                 this->synth_->midiClockSongPositionStep(this->songPosition_);
-
-                if (unlikely((this->songPosition_ & 0x3) == 0)) {
-                    this->visualInfo_->midiClock(true);
-                }
-                if (unlikely((this->songPosition_ & 0x3) == 0x2)) {
-                    this->visualInfo_->midiClock(false);
-                }
+                // One call per 16th note: the display times its own off state, so
+                // clock arriving without START/STOP can never latch the indicator.
+                this->visualInfo_->midiClock(true);
             }
             break;
         case MIDI_START:

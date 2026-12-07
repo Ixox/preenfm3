@@ -26,6 +26,13 @@
 #include "Timbre.h"
 #include "preenfm3.h"
 
+// MIDI clock glyph: large note, right-aligned, just under the header.
+#define CLOCK_GLYPH_X (240 - Font_Large.stepX)
+#define CLOCK_GLYPH_Y 26
+// Slow ticks the glyph stays lit after a clock event (2 x 250 ms).
+#define CLOCK_TICKS 2
+// Slow ticks the mixer note marker stays lit (2 x 250 ms).
+#define NOTE_TICKS 2
 
 extern struct WaveTable waveTables[NUMBER_OF_WAVETABLES];
 
@@ -60,6 +67,7 @@ void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
     nextMeterTimbre_ = 0;
     clippingTicks_ = 0;
     clippingTimbre_ = -1;
+    clockTicks_ = 0;
 
     tft->clear();
 }
@@ -287,79 +295,61 @@ void ScreenCoordinator::menuBack(const MenuItem* oldMenuItem, FullState* fullSta
 
 // VisualInfo
 
+// External MIDI clock beat. Runs in the MIDI ISR, so it only records the event:
+// slowTick() draws from the main loop, in the same context as processActions().
+// Drawing here raced with the main loop on the TFT action ring, and a lost erase
+// left the glyph stuck on screen.
 void ScreenCoordinator::midiClock(bool show) {
-    int x = 240 - 4 * Font_Small.stepX;
-    int y = 1;
-    tft_->setCursorInPixel(x, y);
-    switch (this->synthState_->fullState_.synthMode) {
-    case SYNTH_MODE_MIXER:
-        tft_->setCharBackgroundColor(COLOR_GREEN_DARK);
-        break;
-    case SYNTH_MODE_MENU:
-        tft_->setCharBackgroundColor(COLOR_RED_DARK);
-        break;
-    case SYNTH_MODE_EDITOR:
-        tft_->setCharBackgroundColor(COLOR_BLUE_DARK);
-        break;
-    case SYNTH_MODE_SEQUENCER:
-        tft_->setCharBackgroundColor(COLOR_YELLOW_DARK);
-        break;
-    default:
-        break;
-    }
-    tft_->setCharColor(COLOR_WHITE);
-    if (show) {
-        // The led in preenfm3 shows up when the sequencer is activated
-        // HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);
-        tft_->printSmallChar('*');
-    } else {
-        // HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_RESET);
-        tft_->printSmallChar(' ');
-    }
-    tft_->setCharBackgroundColor(COLOR_BLACK);
+    clockTicks_ = show ? CLOCK_TICKS : 0;
 }
 
-void ScreenCoordinator::noteOn(int timbre, bool show) {
-    int x = 240 - (3 - (timbre % 3)) * Font_Small.stepX;
-    int y = 1 + (timbre / 3) * Font_Small.stepY;
-    tft_->setCursorInPixel(x, y);
-    switch (this->synthState_->fullState_.synthMode) {
-    case SYNTH_MODE_MIXER:
-        tft_->setCharBackgroundColor(COLOR_GREEN_DARK);
-        break;
-    case SYNTH_MODE_MENU:
-        tft_->setCharBackgroundColor(COLOR_RED_DARK);
-        break;
-    case SYNTH_MODE_EDITOR:
-        tft_->setCharBackgroundColor(COLOR_BLUE_DARK);
-        break;
-    case SYNTH_MODE_SEQUENCER:
-        tft_->setCharBackgroundColor(COLOR_YELLOW_DARK);
-        break;
-    default:
-        break;
+// Main loop only. Mixer page only, like the note marker: every other screen
+// shows nothing.
+void ScreenCoordinator::drawClockGlyph(bool on) {
+    if (this->synthState_->fullState_.synthMode != SYNTH_MODE_MIXER) {
+        return;
     }
+    tft_->setCursorInPixel(CLOCK_GLYPH_X, CLOCK_GLYPH_Y);
+    tft_->setCharBackgroundColor(COLOR_BLACK);
     tft_->setCharColor(COLOR_WHITE);
+    tft_->print(on ? (char)128 : ' ');
+}
 
+// Per-timbre MIDI input indicator. Only the Mixer shows it: a small dark red 'o'
+// right under the big instrument number. Every other screen draws nothing.
+// Per-timbre MIDI input marker. Runs in the audio ISR (MidiDecoder), so it only
+// records the event: slowTick() draws it from the main loop. Drawing here raced
+// with the main loop on the TFT action ring, and a lost "off" action left the
+// marker stuck on screen.
+void ScreenCoordinator::noteOn(int timbre, bool show) {
+    const bool firstInWindow = (noteOnCounter_[timbre] == 0);
     if (show) {
-        if (noteOnCounter_[timbre] == 0) {
-            tft_->printSmallChar((char)('0' + timbre + 1));
-        }
-        noteOnCounter_[timbre] = 2;
+        noteOnCounter_[timbre] = NOTE_TICKS;
     } else {
-        tft_->printSmallChar(' ');
+        noteOnCounter_[timbre] = 0;
     }
     if (likely(this->synthState_->fullState_.synthMode == SYNTH_MODE_SEQUENCER)) {
         // special case for SEQUENCER
         if (show) {
-            if (noteOnCounter_[timbre] == 0) {
+            if (firstInWindow) {
                 sequencer_->noteOn(timbre, show);
             }
-            noteOnCounter_[timbre] = 2;
         } else {
             sequencer_->noteOn(timbre, show);
         }
     }
+}
+
+// Main loop only. Draws the marker under the instrument number on the Mixer
+// page; every other screen shows nothing.
+void ScreenCoordinator::drawNoteMarker(int timbre, bool lit) {
+    if (this->synthState_->fullState_.synthMode != SYNTH_MODE_MIXER) {
+        return;
+    }
+    tft_->setCursorInPixel(3, Y_MIXER + timbre * HEIGHT_MIXER_LINE + Font_Large.height - 1);
+    tft_->setCharBackgroundColor(COLOR_BLACK);
+    tft_->setCharColor(COLOR_CYAN);
+    tft_->printSmallChar(lit ? (char)126 : ' ');
 }
 
 // Clipping warning, in the style of the copy/paste popup: a centred box naming
@@ -403,11 +393,17 @@ void ScreenCoordinator::showClipping(int timbre) {
 
 void ScreenCoordinator::slowTick() {
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
-        if (noteOnCounter_[timbre] > 0) {
-            noteOnCounter_[timbre]--;
-            if (noteOnCounter_[timbre] == 0) {
-                noteOn(timbre, false);
-            }
+        // Main loop only: the marker is drawn here, never from the MIDI ISR.
+        const int c = noteOnCounter_[timbre];
+        if (c <= 0) {
+            continue;
+        }
+        if (c == NOTE_TICKS) {
+            drawNoteMarker(timbre, true); // first tick after a note-on
+        }
+        noteOnCounter_[timbre] = c - 1;
+        if (c == 1) {
+            drawNoteMarker(timbre, false); // last tick: always paired with the ON
         }
     }
 
@@ -416,6 +412,18 @@ void ScreenCoordinator::slowTick() {
     if (clippingTicks_ > 0 && --clippingTicks_ == 0) {
         clippingTimbre_ = -1;
         refreshStatus_ = 20;
+    }
+
+    // MIDI clock beat: drawn here, never from the ISR, and always paired.
+    const int clock = clockTicks_;
+    if (clock > 0) {
+        if (clock == CLOCK_TICKS) {
+            drawClockGlyph(true); // first tick after a clock event
+        }
+        clockTicks_ = clock - 1;
+        if (clock == 1) {
+            drawClockGlyph(false); // last tick: always paired with the ON
+        }
     }
 
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
