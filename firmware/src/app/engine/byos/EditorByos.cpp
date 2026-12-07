@@ -14,6 +14,18 @@
 #include "SynthState.h"
 #include "Timbre.h"
 
+
+static const char* const byosInfoLines[] = {
+    "Bring Your Own Synth",
+    "", "",
+    "Example engine to copy",
+    "one osc, one AR env",
+    "",
+    "part of preenFM3 (GPL-3.0)",
+    nullptr,
+};
+
+
 static const char* byosParamNames[] = {"Wave", "Mult", "Attk", "Rel"};
 
 static const char* byosShapeNames[] = {"sin ", "saw ", "squa", "s^2 ", "szer", "spos", "rand",
@@ -97,7 +109,8 @@ EditorByos::EditorByos() {
     theme_.headerInstrumentColor = COLOR_WHITE;
     theme_.headerPresetName = COLOR_WHITE;
 
-
+    theme_.titleBackgroundColor = COLOR_PURPLE_DARK;;
+    theme_.titleTextColor = COLOR_YELLOW;
 
     theme_.pageLabelBackground = COLOR_MAGENTA;
     theme_.pageLabelColor = COLOR_BLACK;
@@ -112,6 +125,8 @@ EditorByos::EditorByos() {
     theme_.paramNameColor = COLOR_PURPLE_LIGHT;
     theme_.paramValueColor = COLOR_GREEN_LIGHT;
     theme_.paramValueChangedColor = COLOR_GREEN;
+
+    theme_.infoPopupTitle = COLOR_MAGENTA;
 
     theme_.oscilloX = 8;
     theme_.oscilloW = 142;
@@ -340,6 +355,16 @@ void EditorByos::drawAlgorithm() {
 void EditorByos::slowTick() {
     algoColorPhase_ = (algoColorPhase_ + 1) % 3;
     drawAlgorithm();
+}
+
+
+static const EditorInfo byosInfo = {
+    "BYOS",
+    byosInfoLines,
+};
+
+EditorInfo EditorByos::getInfo() const {
+    return byosInfo;
 }
 
 void EditorByos::refreshOscilloBG() {

@@ -26,6 +26,22 @@ extern "C" {
 #include "drum909.h"
 }
 
+
+static const char* const drum909InfoLines[] = {
+    "TR-909 drum machine",
+    "", "",
+    "9W9 (GPL-3.0)",
+    "by athousanddetails",
+    "", 
+    "X0X (GPL-3.0)",
+    "by charlesvestal",
+    "", 
+    "ER-99 (GPL-3.0)",
+    "by Matthew Cieplak",
+    nullptr,
+};
+
+
 static void printParamName(FirmwareTftDisplay* tft, const char* name, int width) {
     int len = (int)strlen(name);
     if (len > width) {
@@ -184,6 +200,8 @@ EditorDrum909::EditorDrum909() {
 
     theme_.titleBackgroundColor = COLOR_ORANGE;
     theme_.titleTextColor = COLOR_BLACK;
+
+    theme_.infoPopupTitle = COLOR_ORANGE;
 
     theme_.pageLabelColor = COLOR_ORANGE;
     theme_.buttonBackground = COLOR_ORANGE;
@@ -404,6 +422,16 @@ void EditorDrum909::buttonPressed(int button) {
 }
 
 void EditorDrum909::slowTick() {
+}
+
+
+static const EditorInfo drum909Info = {
+    "909",
+    drum909InfoLines,
+};
+
+EditorInfo EditorDrum909::getInfo() const {
+    return drum909Info;
 }
 
 void EditorDrum909::refreshOscilloBG() {

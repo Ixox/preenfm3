@@ -64,6 +64,7 @@ public:
     }
 
     void loadDx7Patch(const uint8_t* packedPatch) override;
+    void loadNewPreset() override;
     uint8_t* getPatchMemory() override {
         return program_[timbreNumber_];
     }

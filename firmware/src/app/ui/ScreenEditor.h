@@ -74,6 +74,9 @@ public:
 private:
     void drawMeter();
     void buttonPressedMenuPage(int button);
+    // Generic "Info" popup (engine credits). Opened/closed only here.
+    void showInfoPopup();
+    void hideInfoPopup();
     struct Pfm3Preset* pfm3Preset() const;
     FirmwareTftDisplay* tft_;
     SynthState* synthState_;
@@ -91,6 +94,8 @@ private:
     uint8_t valueChangedCounter_[NUMBER_OF_ENCODERS];
     uint16_t changedParamId_[NUMBER_OF_ENCODERS];
     uint8_t changedContext_[NUMBER_OF_ENCODERS];
+
+    bool infoPopupVisible_ = false;
 };
 
 #endif

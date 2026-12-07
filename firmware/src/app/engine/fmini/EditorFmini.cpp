@@ -14,6 +14,17 @@
 #include "SynthState.h"
 #include "Timbre.h"
 
+static const char* const fminiInfoLines[] = {
+    "Minimoog emulation",
+    "", "",
+    "fmini-1 (GPL-3.0)",
+    "by ruppert",
+    "",
+    "Felucca-Engines (MIT)",
+    "by Hugelton",
+    nullptr,
+};
+
 struct FminiParamDesc {
     const char* name;
     int16_t min;
@@ -100,6 +111,8 @@ EditorFmini::EditorFmini() {
     theme_.paramNameColor = COLOR_BROWN_LIGHT;
     theme_.paramValueColor = COLOR_ORANGE_LIGHT;
     theme_.paramValueChangedColor = COLOR_ORANGE;
+
+    theme_.infoPopupTitle = COLOR_BROWN_LIGHT;
 
     theme_.oscilloX = 60;
     theme_.oscilloW = 160;
@@ -283,6 +296,16 @@ void EditorFmini::buttonPressed(int button) {
 }
 
 void EditorFmini::slowTick() {
+}
+
+
+static const EditorInfo fminiInfo = {
+    "FMini",
+    fminiInfoLines,
+};
+
+EditorInfo EditorFmini::getInfo() const {
+    return fminiInfo;
 }
 
 void EditorFmini::refreshOscilloBG() {

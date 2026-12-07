@@ -154,6 +154,7 @@ void ScreenEditor::drawMeter() {
 }
 
 void ScreenEditor::newTimbre(int timbre) {
+    infoPopupVisible_ = false;
     currentTimbre_ = timbre;
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         valueChangedCounter_[e] = 0;
@@ -179,6 +180,17 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
     EditorEngine* engineEditor = editorForEngine();
     if (engineEditor == nullptr) {
         return;
+    }
+
+    // The info popup covers the screen: drop partial refreshes, but let a full
+    // redraw (status >= 20) through, which also clears the flag.
+    if (infoPopupVisible_) {
+        if (refreshStatus < 20) {
+            refreshStatus = 0;
+            endRefreshStatus = 0;
+            return;
+        }
+        infoPopupVisible_ = false;
     }
 
     tft_->setOscilloPosition(engineEditor->getTheme().oscilloX, engineEditor->getTheme().oscilloY);
@@ -210,8 +222,12 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
         case 14: {
             int button = 19 - refreshStatus;
             const EditorTheme& theme = engineEditor->getTheme();
-            tft_->drawButton(mainMenuName(button), 270, 29, button, 0, 1, theme.buttonBackground, theme.buttonText,
-                             theme.buttonTextInactive, theme.buttonIndicatorActive, theme.buttonIndicatorInactive);
+            if (button == 5 && getMainMenu(5) == nullptr && engineEditor->hasInfo()) {
+                tft_->drawSimpleBorderButton("Info", 270, 29, 5, theme.infoPopupTitle, theme.infoPopupBorder);
+            } else {
+                tft_->drawButton(mainMenuName(button), 270, 29, button, 0, 1, theme.buttonBackground, theme.buttonText,
+                                 theme.buttonTextInactive, theme.buttonIndicatorActive, theme.buttonIndicatorInactive);
+            }
             break;
         }
         case 13:
@@ -302,6 +318,9 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
 }
 
 void ScreenEditor::slowTick() {
+    if (infoPopupVisible_) {
+        return;
+    }
     EditorEngine* editor = activeEditor();
     EditorEngine* engineEditor = editorForEngine();
     if (editor != nullptr) {
@@ -337,7 +356,7 @@ void ScreenEditor::slowTick() {
 }
 
 bool ScreenEditor::getMeterGeometry(int timbre, Rect& rect) {
-    if (timbre != currentTimbre_) {
+    if (infoPopupVisible_ || timbre != currentTimbre_) {
         return false;
     }
     EditorEngine* editor = activeEditor();
@@ -458,7 +477,18 @@ void ScreenEditor::encoderTurnedWhileButtonPressed(int encoder, int ticks, int b
 }
 
 void ScreenEditor::buttonPressed(int button) {
+    if (infoPopupVisible_) {
+        hideInfoPopup();
+        return;
+    }
     if (synthState_->fullState_.mainPage == -1) {
+        if (button == 5) {
+            EditorEngine* engineEditor = editorForEngine();
+            if (engineEditor != nullptr && engineEditor->hasInfo()) {
+                showInfoPopup();
+                return;
+            }
+        }
         buttonPressedMenuPage(button);
     } else {
         EditorEngine* editor = activeEditor();
@@ -500,7 +530,59 @@ void ScreenEditor::displayPopup(TFT_COLOR color, const char* text, uint8_t lengt
     synthState_->propagateNewScreenPage();
 }
 
+void ScreenEditor::showInfoPopup() {
+    EditorEngine* engineEditor = editorForEngine();
+    if (engineEditor == nullptr) {
+        return;
+    }
+    const EditorInfo info = engineEditor->getInfo();
+    const EditorTheme& theme = engineEditor->getTheme();
+
+    // Full-height popup: from (4,4) down to 4 px above the button area.
+    const uint8_t x = 4;
+    const uint16_t y = 4;
+    const uint8_t w = 232;
+    const uint16_t h = 260;
+    tft_->fillArea(x, y, w, h, theme.infoPopupBorder);
+    tft_->fillArea(x + 2, y + 2, w - 4, h - 4, theme.infoPopupBackground);
+    tft_->setCharBackgroundColor(theme.infoPopupBackground);
+
+    if (info.title != nullptr) {
+        int length = getLength(info.title);
+        tft_->setCharColor(theme.infoPopupTitle);
+        tft_->setCursorInPixel(x + (w - length * Font_Large.stepX) / 2, y + 16);
+        tft_->print(info.title);
+    }
+
+    tft_->setCharColor(theme.infoPopupText);
+    if (info.line != nullptr) {
+        for (int k = 0; k < EDITOR_INFO_MAX_LINES && info.line[k] != nullptr; k++) {
+            if (info.line[k][0] == 0) {
+                continue;
+            }
+            int length = getLength(info.line[k]);
+            tft_->setCursorInPixel(x + (w - length * Font_Small.stepX) / 2, y + 52 + k * (Font_Small.stepY + 2));
+            tft_->printSmallChars(info.line[k]);
+        }
+    }
+
+    infoPopupVisible_ = true;
+}
+
+void ScreenEditor::hideInfoPopup() {
+    if (!infoPopupVisible_) {
+        return;
+    }
+    infoPopupVisible_ = false;
+    // The popup covers the whole editor area: redraw everything.
+    synthState_->propagateNewScreenPage();
+}
+
 void ScreenEditor::buttonLongPressed(int instrument, int button) {
+    if (infoPopupVisible_) {
+        hideInfoPopup();
+        return;
+    }
     EditorEngine* editor = activeEditor();
     if (editor != nullptr) {
         editor->buttonLongPressed(instrument, button);

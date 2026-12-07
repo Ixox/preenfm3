@@ -61,6 +61,25 @@ struct EditorTheme {
     Rect meterRect = {0, 0, 0, 0};
     MeterColors meterColors;
     bool meterVertical = false;
+
+    // "Info" popup (credits). The title is always drawn large; the lines small.
+    TFT_COLOR infoPopupBorder = COLOR_WHITE;
+    TFT_COLOR infoPopupBackground = COLOR_BLACK;
+    TFT_COLOR infoPopupTitle = COLOR_WHITE;
+    TFT_COLOR infoPopupText = COLOR_GRAY_LIGHT;
+};
+
+// Safety cap for the info popup: the parser stops at the first nullptr line or
+// when this many lines have been drawn, whichever comes first.
+#define EDITOR_INFO_MAX_LINES 12
+
+/*
+ * Credits shown by the generic "Info" popup. `title` is drawn large; the lines
+ * are drawn small from a nullptr-terminated array. "" draws a blank line.
+ */
+struct EditorInfo {
+    const char* title;
+    const char* const* line;
 };
 
 enum CommonPage { COMMON_PAGE_NONE = -1, COMMON_PAGE_ARP_FX = 0, COMMON_PAGE_COUNT };
@@ -111,6 +130,14 @@ public:
     // that implement their own flash (PFM3/Arp-Fx, DX7) override this to false.
     virtual bool usesGenericValueFlash() const {
         return true;
+    }
+    // Credits for the generic "Info" popup. Editors with no info keep the
+    // default (title == nullptr) and get no Info button.
+    virtual EditorInfo getInfo() const {
+        return EditorInfo{nullptr, nullptr};
+    }
+    bool hasInfo() const {
+        return getInfo().title != nullptr;
     }
     // State of a page button. Engine-page ids are stored per editor so that
     // switching engines cannot reuse a stale, out-of-range state index.

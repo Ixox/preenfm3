@@ -54,6 +54,7 @@ public:
     void buttonPressed(int button) override;
     void buttonLongPressed(int instrument, int button) override;
     void refreshOscilloBG() override;
+    EditorInfo getInfo() const override;
     void slowTick() override;
     // DX7 draws its own value-changed flash (plus the feedback highlight).
     bool usesGenericValueFlash() const override {

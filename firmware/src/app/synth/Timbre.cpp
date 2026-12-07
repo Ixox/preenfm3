@@ -404,6 +404,15 @@ void Timbre::setEngine(SynthEngineType engine) {
     stopPlayingNow();
     engine_ = engine;
     engineImpl_ = SynthEngineFactory::get(engine_, timbreNumber_);
+
+    // The new engine must not inherit the previous one's timbre-wide settings.
+    sharedParams().engineArp1 = preenMainPreset.engineArp1;
+    sharedParams().engineArp2 = preenMainPreset.engineArp2;
+    sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
+    sharedParams().effect1 = preenMainPreset.effect1;
+    sharedParams().effect2 = preenMainPreset.effect2;
+    setNewPresetName();
+
     engineImpl_->afterNewParamsLoad();
     clampVoicesToEngineMax();
 }
@@ -430,11 +439,28 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
     sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
     sharedParams().effect1 = preenMainPreset.effect1;
     sharedParams().effect2 = preenMainPreset.effect2;
-    memcpy(sharedParams().presetName, preenMainPreset.presetName, sizeof(sharedParams().presetName));
     SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
 
     engineImpl_->loadDx7Patch(packedPatch);
     SynthEngineFactory::get(SYNTH_ENGINE_PFM3, timbreNumber_)->loadHexterPatch(packedPatch);
+
+    // Use the DX7 voice name (program bytes 145..154). Done last so it wins
+    // over the PFM3 mirror's default name. Only when the DX7 engine is active:
+    // without it the patch was converted to PFM3 and the bytes are unrelated.
+    if (engine_ == SYNTH_ENGINE_DX7) {
+        const uint8_t* program = engineImpl_->getPatchMemory();
+        char name[13];
+        int length = 0;
+        for (int k = 0; k < 10 && program[145 + k] != 0; k++) {
+            char c = (char)program[145 + k];
+            name[length++] = (c >= 32 && c <= 126) ? c : ' ';
+        }
+        while (length > 0 && name[length - 1] == ' ') {
+            length--;
+        }
+        name[length] = 0;
+        setPresetName(name);
+    }
 }
 
 void Timbre::noteOn(char note, char velocity) {
@@ -1112,6 +1138,25 @@ void Timbre::setPresetName(const char* name) {
         sharedParams().presetName[k] = c;
     }
     SynthEngineFactory::getPfm3(timbreNumber_)->syncSharedParams(sharedParams());
+}
+
+// Name a fresh preset "New <engine>" with a 4-character engine code.
+void Timbre::setNewPresetName() {
+    char name[13];
+    const char* displayName = SynthEngineFactory::getEngineDisplayName(engine_);
+    name[0] = 'N';
+    name[1] = 'e';
+    name[2] = 'w';
+    name[3] = ' ';
+    int length = 4;
+    for (int k = 0; k < 4 && displayName[k] != 0; k++) {
+        name[length++] = displayName[k];
+    }
+    while (length > 4 && name[length - 1] == ' ') {
+        length--;
+    }
+    name[length] = 0;
+    setPresetName(name);
 }
 
 uint32_t Timbre::getStorageMagic() const {

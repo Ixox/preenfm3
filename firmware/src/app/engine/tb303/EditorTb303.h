@@ -37,6 +37,7 @@ public:
     void buttonPressed(int button) override;
     void slowTick() override;
     void refreshOscilloBG() override;
+    EditorInfo getInfo() const override;
 
 private:
     int currentTimbre() const;

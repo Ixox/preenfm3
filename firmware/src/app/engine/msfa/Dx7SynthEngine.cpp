@@ -23,6 +23,39 @@
 uint8_t Dx7SynthEngine::packedPatch_[NUMBER_OF_TIMBRES][DX7_PACKED_PATCH_SIZE] __attribute__((section(".ram_d1")));
 uint8_t Dx7SynthEngine::program_[NUMBER_OF_TIMBRES][DX7_PROGRAM_SIZE] __attribute__((section(".ram_d1")));
 
+// Default DX7 voice: "ELEC2GRAND", taken from PIANODX7.SYX voice 5. Used when a
+// timbre switches to the DX7 engine without a loaded patch. 156-byte unpacked
+// layout (block 0 = OP6 ... block 5 = OP1).
+// clang-format off
+static const uint8_t dx7InitVoice[DX7_PROGRAM_SIZE] = {
+    // OP6..OP2: R1..R4 | L1..L4 | break | Ldep | Rdep | Lcur | Rcur | RtSc | AMod | KVelo | OutLvl | Mode | Coarse | Fine | Detune
+    75, 20, 10, 48,  99, 88, 0, 0,  15, 0, 10, 3,  0, 7, 0, 3,  52, 0, 21, 0, 15,
+    75, 21, 23, 43,  99, 88, 0, 0,  44, 0, 31, 3,  0, 5, 0, 3,  71, 0,  5, 0, 14,
+    75, 23,  6, 45,  99, 88, 0, 0,  17, 0,  8, 3,  0, 3, 0, 3,  91, 0,  1, 0, 12,
+    75, 22,  8, 38,  99, 91, 0, 0,  50, 0,  0, 3,  0, 7, 0, 1,  99, 0,  1, 0,  6,
+    99, 85, 35, 46,  99, 75, 30, 0,  32, 8, 10, 3,  0, 0, 0, 5,  96, 0, 12, 20, 11,
+    // OP1
+    73, 33, 15, 48,  99, 0, 0, 0,  39, 99, 0, 3,  0, 7, 0, 0,  99, 0,  1, 0,  1,
+    // 126..129 pitch EG rates
+    94, 67, 95, 60,
+    // 130..133 pitch EG levels
+    50, 50, 50, 50,
+    12,   // 134 algorithm
+    6,    // 135 feedback
+    1,    // 136 oscillator key sync
+    35,   // 137 LFO speed
+    0,    // 138 LFO delay
+    0,    // 139 LFO pitch mod depth
+    0,    // 140 LFO amp mod depth
+    0,    // 141 LFO key sync
+    0,    // 142 LFO waveform
+    0,    // 143 LFO pitch mod sensitivity
+    12,   // 144 transpose (12 = one octave down, as in the original patch)
+    'E', 'L', 'E', 'C', '2', 'G', 'R', 'A', 'N', 'D', // 145..154 name
+    0x3F  // 155 operator on/off bitmask
+};
+// clang-format on
+
 void Dx7SynthEngine::initGlobal() {
     msfaInit(PREENFM_FREQUENCY);
     dx7EngineInit();
@@ -40,11 +73,8 @@ void Dx7SynthEngine::init(Timbre* timbre, SynthState* synthState) {
     for (int i = 0; i < DX7_PACKED_PATCH_SIZE; i++) {
         packed[i] = 0;
     }
-    for (int i = 0; i < DX7_PROGRAM_SIZE; i++) {
-        program[i] = 0;
-    }
-    // Dexed expects a 156th byte holding the operator on/off bitmask.
-    program[155] = 0x3F;
+    // Start from the audible INIT VOICE so a fresh timbre is not silent.
+    memcpy(program, dx7InitVoice, DX7_PROGRAM_SIZE);
 
     dx7TimbreInit(dx7State_);
     dx7TimbreLoadProgram(dx7State_, program);
@@ -401,6 +431,11 @@ void Dx7SynthEngine::renderVoice(Voice* voice) {
         voice->playing_ = false;
         voice->released_ = false;
     }
+}
+
+void Dx7SynthEngine::loadNewPreset() {
+    memcpy(program_[timbreNumber_], dx7InitVoice, DX7_PROGRAM_SIZE);
+    afterNewParamsLoad();
 }
 
 void Dx7SynthEngine::loadDx7Patch(const uint8_t* packedPatch) {

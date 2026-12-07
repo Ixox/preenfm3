@@ -64,6 +64,7 @@ public:
     bool decodeSharedControlChange(uint8_t cc, uint8_t value, SharedParamId& param, float& scaledValue) const;
     void setPresetNameChar(int index, char c);
     void setPresetName(const char* name);
+    void setNewPresetName();
     void engineParamChanged(int paramId, int context, float oldValue, float newValue);
     uint32_t getStorageMagic() const;
     uint32_t getStorageBlob(uint8_t* out, uint32_t maxSize);
@@ -215,6 +216,7 @@ public:
     void loadNewPreset() {
         stopPlayingNow();
         engineImpl_->loadNewPreset();
+        setNewPresetName();
     }
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
         engineImpl_->randomizePreset(operatorRandom, envelopeTypeRandom, imRandom, modulationRandom);

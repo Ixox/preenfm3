@@ -17,6 +17,21 @@
 #include "Tb303Params.h"
 #include "Timbre.h"
 
+static const char* const tb303InfoLines[] = {
+    "TB-303 acid bass synth",
+    "", "",
+    "Open303 (MIT)",
+    "by Robin Schmidt",
+    "", 
+    "JC-303 (GPL-3.0)",
+    "by midilab",
+    "", 
+    "dm-Rat (GPL-3.0)",
+    "by Dave Mollen",
+    nullptr,
+};
+
+
 static const char* tb303ParamNames[TB303_PARAM_COUNT] = {
     "Cutoff", "Reso", "EnvMd", "Decay",  "Accent", "Volum", "Wave",  "Tuning", "Devil",
     "NDecay", "ADec", "FbHpf", "Attack", "Slide",  "Model", "Drive", "Mix",    "OvSmp",
@@ -123,6 +138,8 @@ EditorTb303::EditorTb303() {
     theme_.paramNameColor = COLOR_YELLOW_LIGHT;
     theme_.paramValueColor = COLOR_YELLOW_LIGHT;
     theme_.paramValueChangedColor = COLOR_RED;
+
+    theme_.infoPopupTitle = COLOR_GREEN_LIGHT;
 
     theme_.oscilloX = 8;
     theme_.oscilloW = 142;
@@ -353,6 +370,15 @@ void EditorTb303::drawAlgorithm() {
 void EditorTb303::slowTick() {
     algoColorPhase_ = (algoColorPhase_ + 1) % 3;
     drawAlgorithm();
+}
+
+static const EditorInfo tb303Info = {
+    "303",
+    tb303InfoLines,
+};
+
+EditorInfo EditorTb303::getInfo() const {
+    return tb303Info;
 }
 
 void EditorTb303::refreshOscilloBG() {

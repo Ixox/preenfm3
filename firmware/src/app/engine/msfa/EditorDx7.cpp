@@ -30,6 +30,19 @@
 #include "SynthState.h"
 #include "Timbre.h"
 
+
+static const char* const dx7InfoLines[] = {
+    "Yamaha DX7 engine",
+    "", "",
+    "MSFA (Apache-2.0)",
+    "by Google 2012",
+    "", 
+    "Dexed (GPL-3.0)",
+    "by P. Gauthier",
+    nullptr,
+};
+
+
 /*
  * DX7 156-byte program layout (see Dx7Note::init):
  *   operator op (block index 0..5) at op * 21:
@@ -271,6 +284,8 @@ EditorDx7::EditorDx7() {
     theme_.paramNameColor = COLOR_GRAY_LIGHT;
     theme_.paramValueColor = COLOR_WHITE;
     theme_.paramValueChangedColor = COLOR_RED;
+
+    theme_.infoPopupTitle = COLOR_WHITE;
 
     theme_.buttonSelectorFilled = false;
 
@@ -584,6 +599,15 @@ void EditorDx7::buttonLongPressed(int instrument, int button) {
             parent_->displayPopup(COLOR_RED, "Cannot", 6);
         }
     }
+}
+
+static const EditorInfo dx7Info = {
+    "DX7",
+    dx7InfoLines,
+};
+
+EditorInfo EditorDx7::getInfo() const {
+    return dx7Info;
 }
 
 void EditorDx7::refreshOscilloBG() {
