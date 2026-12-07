@@ -19,7 +19,6 @@
 #include "ili9341.h"
 #include "stm32h7xx_hal.h"
 #include "stm32h7xx_hal_rng.h"
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -124,8 +123,8 @@ TftDisplay::TftDisplay() {
 
     tftPalette[COLOR_GRAY_DARK] = reducedColor(0x202020);
     tftPalette[COLOR_GRAY] = reducedColor(0x606060);
-    tftPalette[COLOR_GRAY_MEDIUM] = reducedColor(0x909090);
-    tftPalette[COLOR_GRAY_LIGHT] = reducedColor(0xb0b0b0);
+    tftPalette[COLOR_GRAY_MEDIUM] = reducedColor(0x858585);
+    tftPalette[COLOR_GRAY_LIGHT] = reducedColor(0xa0a0a0);
 
     tftPalette[COLOR_RED_DARK] = reducedColor(0x60150c);
     tftPalette[COLOR_RED] = reducedColor(0xbb2817);

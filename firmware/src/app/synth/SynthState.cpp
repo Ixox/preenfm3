@@ -99,6 +99,11 @@ void SynthState::init(ScreenMixer* displayMixer, ScreenEditor* displayEditor, Sc
 }
 
 void SynthState::twoButtonsPressed(int button1, int button2) {
+    if (fullState_.synthMode == SYNTH_MODE_SEQUENCER && (button1 == BUTTON_SWITCH_SEQUENCER || button2 == BUTTON_SWITCH_SEQUENCER)) {
+        displaySequencer_->twoButtonsPressed(button1, button2);
+        return;
+    }
+
     switch (button1) {
     case BUTTON_SWITCH_MENU:
         switch (button2) {
@@ -240,11 +245,6 @@ void SynthState::encoderTurned(int encoder, int ticks) {
         displayMixer_->encoderTurned(encoder, ticks);
         break;
     case SYNTH_MODE_SEQUENCER: {
-        // In step mode encoder 3 is the step-sequence number (handled by the
-        // sequencer); otherwise it changes the current instrument.
-        if (encoder == 2 && displaySequencer_->getSequencerMode() != SEQ_MODE_STEP) {
-            setCurrentInstrument(ticks > 0 ? 0 : -1);
-        }
         displaySequencer_->encoderTurned(currentTimbre_, encoder, ticks);
         break;
     }
@@ -365,6 +365,8 @@ void SynthState::setCurrentInstrument(int value) {
         return;
     }
     propagateNewTimbre(currentTimbre_);
+    // Exclusive recording follows the selected instrument.
+    displaySequencer_->followRecording(currentTimbre_);
 }
 
 void SynthState::buttonLongPressed(int button) {
@@ -397,9 +399,6 @@ void SynthState::buttonPressed(int button) {
     } else if (fullState_.synthMode == SYNTH_MODE_MIXER) {
         displayMixer_->buttonPressed(button);
     } else if (fullState_.synthMode == SYNTH_MODE_SEQUENCER) {
-        if (displaySequencer_->getSequencerMode() != SEQ_MODE_NORMAL && displaySequencer_->getSequencerMode() != SEQ_MODE_STEP) {
-            swithToMenuIfBackButtonPressed = false;
-        }
         displaySequencer_->buttonPressed(currentTimbre_, button);
     }
 

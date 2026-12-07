@@ -137,6 +137,7 @@ void ScreenCoordinator::refreshMeter() {
         break;
     case SYNTH_MODE_SEQUENCER:
         visible = sequencer_->getMeterGeometry(timbre, rect);
+        vertical = true;
         break;
     default:
         break;

@@ -117,6 +117,9 @@ public:
     void setHoldPedal(int timbre, int value);
 
     void setCurrentInstrument(int value);
+    int getCurrentTimbre() {
+        return synthState_->getCurrentTimbre();
+    }
 
     // For Oscilloscope to sync refresh
     uint8_t getLowerNote(int t) {

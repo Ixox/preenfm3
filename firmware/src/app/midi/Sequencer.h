@@ -23,8 +23,15 @@
 class Synth;
 class ScreenSequencer;
 
-#define SEQ_ACTION_SIZE          2048
-#define NUMBER_OF_STEP_SEQUENCES 12
+#define SEQ_ACTION_SIZE          3072
+#define NUMBER_OF_STEP_SEQUENCES 20
+#define MAX_STEPS                128
+#define NUMBER_OF_PATTERNS       16
+
+struct SeqPattern {
+    uint8_t assignment[NUMBER_OF_TIMBRES]; // sequence index per instrument (0..19)
+    uint8_t nameIndex;                     // index into kPatternNames
+};
 
 #define SEQ_ACTION_SIZE_INV   (1.0f / (float)SEQ_ACTION_SIZE)
 #define SEQ_LAST_ACTION_INDEX SEQ_LAST_ACTION_SIZE - 1
@@ -33,9 +40,9 @@ class ScreenSequencer;
 #define MAX_PER_BEAT  (0xff)
 #define MAX_TIME      (0xfff)
 
-enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2 };
+enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2, SEQ_VERSION3 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION2
+#define SEQ_CURRENT_VERSION SEQ_VERSION3
 
 enum SeqMidiActionType { SEQ_ACTION_NONE = 0, SEQ_ACTION_NOTE, SEQ_ACTION_CC, SEQ_ACTION_CLEAR };
 
@@ -50,8 +57,12 @@ struct SeqMidiAction {
 
 /**
  * unique / values[0..1] = position
+ * values[0] = gate        0..127 (0 = full/tie, 127 = shortest)
+ * values[1] = probability 0..127 (0 = 100%)
  * values[2] = velocity
- * values[3...8] 6 notes
+ * values[3..5] = 3 notes
+ * values[6] = micro-timing (reserved)
+ * values[7] = ratchet      (reserved)
  */
 union StepSeqValue {
     uint64_t full;
@@ -84,6 +95,22 @@ public:
         millisTimer_ = 0;
         current16bitTimer_ = 0;
         midiClockTimer_ = 0;
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            instrumentStepIndex_[i] = 0;
+            instrumentStepLastUnique_[i] = 0;
+            instrumentGatePending_[i] = false;
+            instrumentStepSounded_[i] = false;
+            instrumentRatchet_[i] = 0;
+            instrumentHitIndex_[i] = 0;
+        }
+    }
+
+    void setPosition(uint16_t tick);
+    void goToBar(uint8_t bar);
+    void movePosition(int instrument, int deltaTicks);
+    uint8_t getCurrentStep(int instrument) {
+        uint16_t stepTimer = current16bitTimer_ & instrumentTimerMask_[instrument];
+        return stepTimer >> instrumentShift_[instrument];
     }
 
     void reset(bool synthNoteOff);
@@ -100,7 +127,16 @@ public:
     void insertNote(uint8_t instrument, uint8_t note, uint8_t velocity);
     void changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
     void changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
+    void changeCurrentGate(int instrument, int stepCursor, int stepSize, int ticks);
+    void changeCurrentProbability(int instrument, int stepCursor, int stepSize, int ticks);
+    void changeCurrentMicroTiming(int instrument, int stepCursor, int stepSize, int ticks);
+    void changeCurrentRatchet(int instrument, int stepCursor, int stepSize, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
+
+    uint8_t stepGate(int sequence, int step);
+    uint8_t stepProbability(int sequence, int step);
+    void setStepGate(int sequence, int step, uint8_t gate);
+    void setStepProbability(int sequence, int step, uint8_t probability);
 
     bool isMuted(uint8_t instrument) {
         return muted_[instrument];
@@ -110,15 +146,34 @@ public:
     void toggleMuted(uint8_t instrument);
     void setTranspose(uint8_t instrument, int16_t newValue);
 
+    void toggleSolo(uint8_t instrument);
+    void setSoloed(uint8_t instrument, bool solo);
+    bool isSoloed(uint8_t instrument) {
+        return solo_[instrument];
+    }
+    bool anySoloed() {
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            if (solo_[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    void clearSolo() {
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            solo_[i] = false;
+        }
+    }
+    bool isInstrumentAudible(uint8_t instrument) {
+        return !muted_[instrument] && (!anySoloed() || solo_[instrument]);
+    }
+
     bool isRecording(uint8_t instrument) {
         return recording_[instrument];
     }
-    void setRecording(uint8_t instrument, bool record) {
-        recording_[instrument] = record;
-    }
-    void toggleRecording(uint8_t instrument) {
-        recording_[instrument] = !recording_[instrument];
-    }
+    void setRecording(uint8_t instrument, bool record);
+    void toggleRecording(uint8_t instrument);
+    void followRecording(uint8_t instrument);
     bool setSeqActivated(uint8_t instrument);
 
     bool isSeqActivated(uint8_t instrument) {
@@ -132,6 +187,21 @@ public:
 
     float getPrecount() {
         return precount_;
+    }
+
+    uint8_t getSwing() {
+        return swing_;
+    }
+    void setSwing(uint8_t swing) {
+        swing_ = swing > 66 ? 66 : swing;
+    }
+    uint8_t getPrecountBars() {
+        return precountBars_;
+    }
+    void setPrecountBars(uint8_t bars) {
+        if (bars == 0 || bars == 1 || bars == 2 || bars == 4) {
+            precountBars_ = bars;
+        }
     }
     uint8_t getMeasure() {
         return (current16bitTimer_ >> (BITS_PER_BEAT + 2));
@@ -147,10 +217,30 @@ public:
     }
 
     uint8_t getNumberOfBars(int instrument) {
-        return (instrumentTimerMask_[instrument] >> (BITS_PER_BEAT + 2)) + 1;
+        uint8_t bars = sequenceBars_[instrumentStepSeq_[instrument]];
+        return bars == 0 ? 4 : bars;
     }
 
-    void setNumberOfBars(int instrument, uint8_t bars);
+    uint8_t getSequenceBars(int sequence) {
+        return sequenceBars_[sequence] == 0 ? 4 : sequenceBars_[sequence];
+    }
+    void setSequenceBars(int sequence, uint8_t bars);
+
+    uint8_t getSequenceResolution(int sequence) {
+        return sequenceResolution_[sequence] == 0 ? 16 : sequenceResolution_[sequence];
+    }
+    void setSequenceResolution(int sequence, uint8_t resolution);
+
+    uint8_t getInstrumentShift(int instrument) {
+        return instrumentShift_[instrument];
+    }
+
+    uint8_t getActionsBars(int instrument) {
+        return actionsBars_[instrument] == 0 ? 4 : actionsBars_[instrument];
+    }
+    void setActionsBars(int instrument, uint8_t bars);
+
+    void recomputeInstrumentTimers();
 
     bool isExternalClockEnabled() {
         return externalClock_;
@@ -165,6 +255,24 @@ public:
     void stepClearAll(int instrument);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
+    void copySequence(int instrument, int startStep, int count);
+    void pasteSequence(int instrument, int startStep);
+    bool hasCopiedSequence() {
+        return copyValid_;
+    }
+
+    void selectPattern(int slot);
+    void copyPattern();
+    void pastePattern();
+    int getCurrentPattern() {
+        return currentPattern_;
+    }
+    uint8_t getCurrentPatternNameIndex() {
+        return patterns_[currentPattern_].nameIndex;
+    }
+    void setCurrentPatternNameIndex(uint8_t nameIndex) {
+        patterns_[currentPattern_].nameIndex = nameIndex;
+    }
 
     StepSeqValue* stepGetSequence(int instrument);
     const char* getSequenceName() {
@@ -184,10 +292,13 @@ public:
     }
 
 private:
-    void processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer);
+    void processStepsBetween(int instrument, uint16_t startTimer, uint16_t endTimer);
+    void processActionsBetween(int instrument, uint16_t startTimer, uint16_t endTimer);
     void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
+    bool probabilityPasses(int sequence, int step, int instrument);
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
+    void loadStateVersion3(uint8_t* buffer);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
     char sequenceName_[13];
@@ -207,6 +318,8 @@ private:
     bool running_;
     bool extMidiRunning_;
     float precount_;
+    uint8_t swing_;        // 0..66, odd-step delay fraction of a step
+    uint8_t precountBars_; // 0/1/2/4 count-in bars
     uint16_t lastBeat_;
     uint32_t ledTimer_;
 
@@ -226,22 +339,53 @@ private:
     bool seqActivated_[NUMBER_OF_TIMBRES];
     // Per sequence
     bool stepActivated_[NUMBER_OF_STEP_SEQUENCES];
+    uint8_t sequenceBars_[NUMBER_OF_STEP_SEQUENCES];       // 0 = default 4
+    uint8_t sequenceResolution_[NUMBER_OF_STEP_SEQUENCES]; // 0 = default 16
     uint16_t nextActionIndex_[NUMBER_OF_TIMBRES];
     uint16_t previousActionIndex_[NUMBER_OF_TIMBRES];
     bool nextActionTimerOutOfSync_[NUMBER_OF_TIMBRES];
     bool recording_[NUMBER_OF_TIMBRES];
     bool muted_[NUMBER_OF_TIMBRES];
+    bool solo_[NUMBER_OF_TIMBRES];
     int8_t transpose_[NUMBER_OF_TIMBRES];
     // uint16_t nextLastActionTimer[NUMBER_OF_TIMBRES];;
     uint16_t instrumentTimerMask_[NUMBER_OF_TIMBRES];
     uint16_t lastInstrument16bitTimer_[NUMBER_OF_TIMBRES];
+    uint8_t instrumentShift_[NUMBER_OF_TIMBRES];
+    uint8_t actionsBars_[NUMBER_OF_TIMBRES]; // 0 = default 4
+    uint16_t actionsTimerMask_[NUMBER_OF_TIMBRES];
+    uint16_t lastActions16bitTimer_[NUMBER_OF_TIMBRES];
     uint8_t instrumentStepIndex_[NUMBER_OF_TIMBRES];
     uint8_t instrumentStepLastUnique_[NUMBER_OF_TIMBRES];
+    // Expression: gate + probability
+    uint16_t instrumentGateOffTimer_[NUMBER_OF_TIMBRES];
+    bool instrumentGatePending_[NUMBER_OF_TIMBRES];
+    bool instrumentStepSounded_[NUMBER_OF_TIMBRES];
+    uint8_t instrumentGateNotes_[NUMBER_OF_TIMBRES][3];
+    uint8_t instrumentStepPass_[NUMBER_OF_TIMBRES];
+    // Micro-timing + ratchet hit scheduling
+    uint16_t instrumentStepStartTimer_[NUMBER_OF_TIMBRES];
+    uint8_t instrumentRatchet_[NUMBER_OF_TIMBRES];
+    uint8_t instrumentHitIndex_[NUMBER_OF_TIMBRES];
+    bool instrumentStepPlay_[NUMBER_OF_TIMBRES];
     // Each instrument points to its own step seq
     uint8_t instrumentStepSeq_[NUMBER_OF_TIMBRES];
 
     // Tmp step seq to store current pressed midi keys
     StepSeqValue tmpStepValue_;
+
+    // Notes clipboard (a copy of the cursor selection)
+    StepSeqValue copyBuffer_[MAX_STEPS];
+    uint16_t copyCount_;
+    bool copyValid_;
+
+    // Patterns
+    SeqPattern patterns_[NUMBER_OF_PATTERNS];
+    SeqPattern patternClipboard_;
+    bool patternClipboardValid_;
+    uint8_t currentPattern_;
+    void loadCurrentPatternIntoLive();
+    void resetPatternsToDefault();
 };
 
 #endif /* MIDI_SEQUENCER_H_ */

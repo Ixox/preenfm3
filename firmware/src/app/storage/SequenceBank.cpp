@@ -45,7 +45,12 @@
      - StepSeqValue stepNotes[12][256]; (24576 bytes)
         uint8_t values[8];
 
-
+ * SEQUENCE_BANK_VERSION3 : uin32_t on 4 bytes
+ * Per Bank :
+ * - State : 1024 bytes (contains its own version)
+ * - Sequencer : 24576 + 20480 bytes
+     - SeqMidiAction actions[3072]; (24576 bytes)
+     - StepSeqValue stepNotes[20][128]; (20480 bytes)
  */
 
 #include "FirmwareTftDisplay.h"
@@ -57,7 +62,18 @@ __attribute__((section(".ram_d2c"))) struct PFM3File preenFMSequenceAlloc[NUMBER
 __attribute__((section(".ram_d2c"))) static FIL sequenceFile;
 
 extern SeqMidiAction actions[SEQ_ACTION_SIZE];
-extern StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][256];
+extern StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
+
+// Current (v3) record layout
+#define SEQ_ACTIONS_BYTES (SEQ_ACTION_SIZE * (int)sizeof(SeqMidiAction))
+#define SEQ_STEPS_BYTES   (NUMBER_OF_STEP_SEQUENCES * MAX_STEPS * (int)sizeof(StepSeqValue))
+#define SEQ_RECORD_STRIDE (1024 + SEQ_ACTIONS_BYTES + SEQ_STEPS_BYTES)
+
+// Legacy record layouts
+#define SEQ_V1_ACTIONS_BYTES 16384
+#define SEQ_V1_STEPS_BYTES   12336
+#define SEQ_V2_ACTIONS_BYTES 16384
+#define SEQ_V2_STEPS_BYTES   24576
 
 SequenceBank::SequenceBank() {
     this->numberOfFilesMax_ = NUMBEROFPREENFMSEQUENCES;
@@ -125,6 +141,9 @@ void SequenceBank::loadSequence(const struct PFM3File* bank, int patchNumber) {
         case SEQUENCE_BANK_VERSION2:
             loadSequenceDataVersion2(&sequenceFile, patchNumber);
             break;
+        case SEQUENCE_BANK_VERSION3:
+            loadSequenceDataVersion3(&sequenceFile, patchNumber);
+            break;
         }
         f_close(&sequenceFile);
     }
@@ -132,7 +151,7 @@ void SequenceBank::loadSequence(const struct PFM3File* bank, int patchNumber) {
 
 void SequenceBank::loadSequenceDataVersion1(FIL* sequenceFile, int patchNumber) {
     UINT byteRead;
-    f_lseek(sequenceFile, 4 + ((1024 + 16384 + 12336) * patchNumber));
+    f_lseek(sequenceFile, 4 + ((1024 + SEQ_V1_ACTIONS_BYTES + SEQ_V1_STEPS_BYTES) * patchNumber));
 
     for (int i = 0; i < 1024; i++) {
         storageBuffer[i] = 0;
@@ -142,13 +161,59 @@ void SequenceBank::loadSequenceDataVersion1(FIL* sequenceFile, int patchNumber) 
     f_read(sequenceFile, storageBuffer, 1024, &byteRead);
     sequencer_->setFullState((uint8_t*)storageBuffer);
 
-    f_read(sequenceFile, actions, 16384, &byteRead);
-    f_read(sequenceFile, stepNotes, 12336, &byteRead);
+    f_read(sequenceFile, actions, SEQ_V1_ACTIONS_BYTES, &byteRead);
+    f_read(sequenceFile, stepNotes, SEQ_V1_STEPS_BYTES, &byteRead);
+    sequencer_->recomputeInstrumentTimers();
 }
 
 void SequenceBank::loadSequenceDataVersion2(FIL* sequenceFile, int patchNumber) {
+    const int V2_STEPS_PER_SEQ = 256;
+    const int V2_NUMBER_OF_SEQ = 12;
+    const int OLD_SEQ_BYTES = V2_STEPS_PER_SEQ * (int)sizeof(StepSeqValue); // 2048
     UINT byteRead;
-    f_lseek(sequenceFile, 4 + ((1024 + 16384 + 24576) * patchNumber));
+
+    f_lseek(sequenceFile, 4 + ((1024 + SEQ_V2_ACTIONS_BYTES + SEQ_V2_STEPS_BYTES) * patchNumber));
+
+    for (int i = 0; i < 1024; i++) {
+        storageBuffer[i] = 0;
+    }
+
+    // We load 1024 bytes for sequencer fullstate (migrates bars/resolution)
+    f_read(sequenceFile, storageBuffer, 1024, &byteRead);
+    sequencer_->setFullState((uint8_t*)storageBuffer);
+
+    // Old live-take pool: 2048 events. Zero the tail of the larger v3 pool.
+    f_read(sequenceFile, actions, SEQ_V2_ACTIONS_BYTES, &byteRead);
+    for (int i = (SEQ_V2_ACTIONS_BYTES / (int)sizeof(SeqMidiAction)); i < SEQ_ACTION_SIZE; i++) {
+        actions[i].actionType = SEQ_ACTION_NONE;
+    }
+
+    // Old step blob: 12 sequences x 256 steps at 64/bar. Compact to 128 steps
+    // (new[n] = old[2n]) keeping the musical duration, one sequence at a time.
+    // Destination is always at a lower address than the source, so reading a
+    // single sequence into storageBuffer and writing it back is safe.
+    for (int s = 0; s < V2_NUMBER_OF_SEQ; s++) {
+        f_read(sequenceFile, storageBuffer, OLD_SEQ_BYTES, &byteRead);
+        StepSeqValue* oldSteps = (StepSeqValue*)storageBuffer;
+        for (int n = 0; n < MAX_STEPS; n++) {
+            stepNotes[s][n] = oldSteps[2 * n];
+            // bytes 6/7 held old notes 4-5, freed for micro-timing/ratchet
+            stepNotes[s][n].values[6] = 0;
+            stepNotes[s][n].values[7] = 0;
+        }
+    }
+    for (int s = V2_NUMBER_OF_SEQ; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        for (int n = 0; n < MAX_STEPS; n++) {
+            stepNotes[s][n].full = 0;
+        }
+    }
+
+    sequencer_->recomputeInstrumentTimers();
+}
+
+void SequenceBank::loadSequenceDataVersion3(FIL* sequenceFile, int patchNumber) {
+    UINT byteRead;
+    f_lseek(sequenceFile, 4 + (SEQ_RECORD_STRIDE * patchNumber));
 
     for (int i = 0; i < 1024; i++) {
         storageBuffer[i] = 0;
@@ -158,8 +223,9 @@ void SequenceBank::loadSequenceDataVersion2(FIL* sequenceFile, int patchNumber) 
     f_read(sequenceFile, storageBuffer, 1024, &byteRead);
     sequencer_->setFullState((uint8_t*)storageBuffer);
 
-    f_read(sequenceFile, actions, 16384, &byteRead);
-    f_read(sequenceFile, stepNotes, 24576, &byteRead);
+    f_read(sequenceFile, actions, SEQ_ACTIONS_BYTES, &byteRead);
+    f_read(sequenceFile, stepNotes, SEQ_STEPS_BYTES, &byteRead);
+    sequencer_->recomputeInstrumentTimers();
 }
 
 const char* SequenceBank::loadSequenceName(const struct PFM3File* bank, int patchNumber) {
@@ -176,7 +242,7 @@ const char* SequenceBank::loadSequenceName(const struct PFM3File* bank, int patc
 
         switch (bankVersion) {
         case SEQUENCE_BANK_VERSION1: {
-            f_lseek(&sequenceFile, 4 + (1024 + 16384 + 12336) * patchNumber);
+            f_lseek(&sequenceFile, 4 + (1024 + SEQ_V1_ACTIONS_BYTES + SEQ_V1_STEPS_BYTES) * patchNumber);
             f_read(&sequenceFile, storageBuffer, 20, &byteRead);
             const char* sequenceNameInBuffer = sequencer_->getSequenceNameInBuffer(storageBuffer);
             for (int s = 0; s < 12; s++) {
@@ -188,7 +254,19 @@ const char* SequenceBank::loadSequenceName(const struct PFM3File* bank, int patc
             break;
         }
         case SEQUENCE_BANK_VERSION2: {
-            f_lseek(&sequenceFile, 4 + (1024 + 16384 + 24576) * patchNumber);
+            f_lseek(&sequenceFile, 4 + (1024 + SEQ_V2_ACTIONS_BYTES + SEQ_V2_STEPS_BYTES) * patchNumber);
+            f_read(&sequenceFile, storageBuffer, 20, &byteRead);
+            const char* sequenceNameInBuffer = sequencer_->getSequenceNameInBuffer(storageBuffer);
+            for (int s = 0; s < 12; s++) {
+                sequenceName_[s] = sequenceNameInBuffer[s];
+            }
+            sequenceName_[12] = 0;
+            f_close(&sequenceFile);
+            return sequenceName_;
+            break;
+        }
+        case SEQUENCE_BANK_VERSION3: {
+            f_lseek(&sequenceFile, 4 + SEQ_RECORD_STRIDE * patchNumber);
             f_read(&sequenceFile, storageBuffer, 20, &byteRead);
             const char* sequenceNameInBuffer = sequencer_->getSequenceNameInBuffer(storageBuffer);
             for (int s = 0; s < 12; s++) {
@@ -268,7 +346,7 @@ void SequenceBank::saveSequence(const struct PFM3File* sequencePFMFile, int sequ
     sequencer_->setSequenceName(sequenceName);
 
     if (f_open(&sequenceFile, fullSeqBankName, FA_WRITE) == FR_OK) {
-        f_lseek(&sequenceFile, 4 + ((1024 + 16384 + 24576) * sequenceNumber));
+        f_lseek(&sequenceFile, 4 + (SEQ_RECORD_STRIDE * sequenceNumber));
 
         saveSequencerData(&sequenceFile);
         f_close(&sequenceFile);
@@ -308,6 +386,9 @@ bool SequenceBank::loadDefaultSequence() {
         case SEQUENCE_BANK_VERSION2:
             loadSequenceDataVersion2(&sequenceFile, 0);
             break;
+        case SEQUENCE_BANK_VERSION3:
+            loadSequenceDataVersion3(&sequenceFile, 0);
+            break;
         }
         f_close(&sequenceFile);
     }
@@ -333,8 +414,8 @@ bool SequenceBank::saveSequencerData(FIL* file) {
     // and save 1024 chars
     f_write(&sequenceFile, storageBuffer, 1024, &byteWritten);
 
-    f_write(&sequenceFile, actions, 16384, &byteWritten);
-    f_write(&sequenceFile, stepNotes, 24576, &byteWritten);
+    f_write(&sequenceFile, actions, SEQ_ACTIONS_BYTES, &byteWritten);
+    f_write(&sequenceFile, stepNotes, SEQ_STEPS_BYTES, &byteWritten);
 
     return true;
 }

@@ -25,13 +25,14 @@ class SynthState;
 class TftDisplay;
 class Sequencer;
 
-enum SequencerButtonMode {
-    SEQ_MODE_NORMAL = 0,
-    SEQ_MODE_REC,   // 1
-    SEQ_MODE_MUTE,  // 2
-    SEQ_MODE_CLEAR, // 3
-    SEQ_MODE_STEP,  // 4
-    SEQ_MOD_LAST    // 5
+enum SeqPage {
+    SEQ_PAGE_TRACK = 0,
+    SEQ_PAGE_STEPS,   // 1
+    SEQ_PAGE_GROOVE,  // 2
+    SEQ_PAGE_SEQ,     // 3
+    SEQ_PAGE_PATTERN, // 4
+    SEQ_PAGE_HELP,    // 5
+    SEQ_PAGE_COUNT
 };
 
 class ScreenSequencer {
@@ -73,17 +74,21 @@ public:
     void updateCurrentData();
 
     void refreshAllInstruments() {
-        refresh(14, 7);
+        if (seqPage_ == SEQ_PAGE_TRACK) {
+            refresh(14, 9);
+        }
     }
 
     void refreshInstrument(int instrument) {
-        if (seqMode_ != SEQ_MODE_STEP) {
+        if (seqPage_ == SEQ_PAGE_TRACK) {
             refresh(14 - instrument, 14 - instrument);
         }
     }
 
     void refreshActivated() {
-        refresh(15, 15);
+        if (seqPage_ == SEQ_PAGE_TRACK) {
+            refresh(14, 9);
+        }
     }
 
     void refreshMemory() {
@@ -91,21 +96,30 @@ public:
     }
 
     void refreshStepSeq() {
-        refresh(16, 0);
+        if (seqPage_ == SEQ_PAGE_STEPS) {
+            refresh(16, 0);
+        }
     }
 
     void refreshStepCursor();
+
+    bool canDirectDraw();
+    void refreshEditedSteps(int firstStep, int lastStep);
+    void refreshStepGate(int firstStep, int lastStep);
+    void refreshStepBlock(int firstStep, int lastStep);
+    void refreshStepReadout();
 
     void refreshPlayButton();
 
     void newNoteEntered(int instrument);
 
-    SequencerButtonMode getSequencerMode() {
-        return seqMode_;
-    }
+    void twoButtonsPressed(int button1, int button2);
+    void sequencerStepTic();
+    void refreshPlayhead();
+    void followRecording(int instrument);
 
-    bool isHelpVisible() const {
-        return helpVisible_;
+    SeqPage getSeqPage() {
+        return seqPage_;
     }
 
     const char* getSequenceName();
@@ -116,11 +130,30 @@ public:
 
 private:
     void refreshStepSequencerByStep(int instrument, int& refreshStatus, int& endRefreshStatus);
+    void refreshTrackByStep(int instrument, int& refreshStatus, int& endRefreshStatus);
+    void refreshOtherPage(int instrument, int& refreshStatus, int& endRefreshStatus);
+    void drawGroovePage(int instrument);
+    void drawSeqPage(int instrument);
+    void drawPatternPage(int instrument);
+    void drawHelpPage();
     bool refreshSequence(int instrument);
-    void clearSequence(int start, int end);
-    void newNoteInSequence(int instrument, int start, int end, bool moreThanOneNote);
-    void showHelp();
-    void hideHelp();
+    void drawBottomButton(int index);
+    void drawPlayButton();
+    bool isEditPage() const;
+    SeqPage editPageForState(uint8_t state) const;
+    bool editPageHasAltMode(SeqPage page) const;
+    void applyTrackAction(int track, int ticks);
+    void drawPlayheadColumn(int col);
+    void restorePlayheadColumn(int col);
+    int stepBlockHeight(int barH, int velocity);
+    void drawStepBlock(int x, int baseline, int width, int blockH, bool chord, bool mayDrop, int gate, int cellW);
+    void drawStepGate(int step);
+    void drawStepBlockAt(int step);
+    void displayPopup(int color, const char* text, uint8_t length);
+    void drawStepReadout();
+    void drawRowFrame(int instrument, int row);
+    void redrawRowBlocks(int row);
+    void redrawRow(int row);
 
     TftDisplay* tft_;
     SynthState* synthState_;
@@ -128,13 +161,19 @@ private:
     Sequencer* sequencer_;
     int* refreshStatusP_;
     int* endRefreshStatusP_;
-    SequencerButtonMode seqMode_;
+    SeqPage seqPage_;
+    SeqPage helpPage_;
+    uint8_t trackState_;  // Track tab state: 0=SEQ, 1=MUTE, 2=SOLO
+    uint8_t stepState_;   // Steps tab state: 0=Note/Velo/Gate, 1=Prob/Micro/Ratchet
+    uint8_t editState_;   // Edit tab state: 0=Groove, 1=Patt, 2=Seq
+    uint8_t editAltMode_; // Edit page alternate sub-mode (0=normal, 1=association)
     int stepCursor_;
     int stepSize_;
     int stepRedrawSequenceIndex_;
     int stepCurrentInstrument_;
     uint64_t stepCurrentData_;
-    bool helpVisible_;
+    int playheadStep_;
+    int playheadInstrument_;
 };
 
 #endif
