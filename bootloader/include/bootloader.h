@@ -18,6 +18,7 @@
 void bootloaderLoop();
 void bootloaderInit();
 void bootloaderTftTic();
+void jumpToBootloader();
 uint32_t getButtonPressed();
 void mustJumpToApplication();
 void dependencyInjection();

@@ -14,6 +14,7 @@
 #include "stm32h7xx_hal.h"
 
 #define PFM3_FIRMWARE_UPDATE_MAGIC 0x50464D33u
+#define PFM3_DFU_REQUEST_MAGIC     0x44465531u
 #define PFM3_FIRMWARE_UPDATE_FILE  "0:/FIRMWARE.BIN"
 #define PFM3_FIRMWARE_CRC_FILE     "0:/FIRMWARE.CRC"
 
@@ -34,6 +35,28 @@ static inline int pfm3TakeFirmwareUpdateRequest(void) {
     pfm3UpdateEnableBackupAccess();
     int requested = (RTC->BKP0R == PFM3_FIRMWARE_UPDATE_MAGIC);
     RTC->BKP0R = 0;
+    __DSB();
+    return requested;
+}
+
+/*
+ * DFU handoff. The ROM bootloader only enumerates USB when it starts from a
+ * real reset: entered by a direct jump it inherits the caller's peripheral
+ * state, parks in its USART autobaud probe and never reaches USB. So the
+ * bootloader resets and re-enters itself, and this marker makes that second
+ * boot jump straight to the ROM before any peripheral is initialised.
+ */
+static inline void pfm3RequestDfu(void) {
+    pfm3UpdateEnableBackupAccess();
+    RTC->BKP1R = PFM3_DFU_REQUEST_MAGIC;
+    __DSB();
+}
+
+/* Returns true once if DFU was requested, and clears the marker. */
+static inline int pfm3TakeDfuRequest(void) {
+    pfm3UpdateEnableBackupAccess();
+    int requested = (RTC->BKP1R == PFM3_DFU_REQUEST_MAGIC);
+    RTC->BKP1R = 0;
     __DSB();
     return requested;
 }

@@ -939,7 +939,7 @@ void EditorPfm3::printParameterName(int button, const EditorSlot& slot, const st
     (void)editMenu;
     (void)page;
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(COLOR_GRAY_MEDIUM);
+    tft_->setCharColor(getTheme().paramNameColor);
     setRowCursor(button, false);
 
     if (slot.kind == EditorSlotKind::Action) {

@@ -109,6 +109,19 @@ static void popupFrame() {
     tft.fillArea(POPUP_X + 1, POPUP_Y + 1, POPUP_W - 2, POPUP_H - 2, COLOR_BLACK);
 }
 
+// "DFU MODE" with a 3, 2, 1 countdown, one second per step, before the reset
+// that hands over to the ROM bootloader.
+static void popupDfuCountdown() {
+    char digit[2] = {0, 0};
+    popupFrame();
+    popupText("DFU MODE", TITLE_Y, COLOR_WHITE);
+    for (int i = 3; i > 0; i--) {
+        digit[0] = (char)('0' + i);
+        popupText(digit, TITLE_Y + Font_Large.stepY + 8, COLOR_YELLOW);
+        HAL_Delay(1000);
+    }
+}
+
 // White-outlined black trough, and resets the fill position.
 static void popupBarFrame() {
     tft.fillArea(BAR_X - 2, BAR_Y - 2, BAR_W + 4, BAR_H + 4, COLOR_WHITE);
@@ -259,28 +272,39 @@ void bootloaderInit() {
     preenfm3ForceTftBacklight();
 }
 
+// Name band of the file list. The large font is 16 px tall with a 10 px step,
+// so it has to be positioned in pixels: cell-based setCursor() rows are 16 px
+// apart and no longer line up with this band. The band sits below the small
+// "Firmware to flash" label (small-font row 8, y = 96..108).
+static const int FILE_NAME_Y = 120;
+static const int FILE_NAME_H = 22;
+
+// Prints `s` in the large font, horizontally centred, with the cursor row
+// cleared first.
+static void printCenteredLarge(const char* s, int y, int clearH) {
+    tft.fillArea(0, y - 2, TFT_WIDTH, clearH, COLOR_BLACK);
+    tft.setCharBackgroundColor(COLOR_BLACK);
+    const int x = (TFT_WIDTH - textLen(s) * Font_Large.stepX) / 2;
+    tft.setCursorInPixel(x < 0 ? 0 : x, y);
+    tft.print(s);
+}
+
 void displayFile(int fileNumber) {
 
     if (sdError != 0) {
-        tft.fillArea(0, 118, 240, 22, COLOR_RED);
+        tft.fillArea(0, FILE_NAME_Y - 2, 240, FILE_NAME_H, COLOR_RED);
         tft.setCharBackgroundColor(COLOR_RED);
         tft.setCharColor(COLOR_BLACK);
-        tft.setCursor(5, 6);
+        const int x = (TFT_WIDTH - textLen("SD CARD ERROR") * Font_Large.stepX) / 2;
+        tft.setCursorInPixel(x, FILE_NAME_Y);
         tft.print("SD CARD ERROR");
         tft.setCharBackgroundColor(COLOR_BLACK);
     } else if (firmwares.getNumberOfFiles() == 0) {
-        tft.fillArea(0, 118, 240, 22, COLOR_BLACK);
-        tft.setCharBackgroundColor(COLOR_BLACK);
         tft.setCharColor(COLOR_RED);
-        tft.setCursor(2, 6);
-        tft.print("No firmware in '/'");
-        tft.setCharBackgroundColor(COLOR_BLACK);
+        printCenteredLarge("No firmware in '/'", FILE_NAME_Y, FILE_NAME_H);
     } else {
-        tft.fillArea(0, 120, 240, 20, COLOR_BLACK);
-        tft.setCharBackgroundColor(COLOR_BLACK);
         tft.setCharColor(COLOR_CYAN_LIGHT);
-        tft.setCursor(5, 6);
-        tft.print(firmwares.getFile(fileNumber)->name);
+        printCenteredLarge(firmwares.getFile(fileNumber)->name, FILE_NAME_Y, FILE_NAME_H);
     }
 }
 
@@ -369,7 +393,11 @@ void bootloaderLoop() {
                 break;
             case 1:
                 // Button 2
-                jumpToBootloader();
+                // Countdown, then reset so the ROM bootloader starts from a
+                // clean state.
+                popupDfuCountdown();
+                pfm3RequestDfu();
+                NVIC_SystemReset();
                 break;
             case 2:
                 // Button 3
@@ -612,11 +640,9 @@ void autoFlashFromSD() {
 }
 
 // https://community.st.com/s/article/STM32H7-bootloader-jump-from-application
+// Must run before any peripheral is initialised: the ROM bootloader only
+// enumerates USB from a reset-like state (see pfm3RequestDfu()).
 void jumpToBootloader(void) {
-    popupFrame();
-    popupText("DFU MODE", TITLE_Y, COLOR_WHITE);
-    HAL_Delay(1500);
-
     uint32_t i = 0;
     void (*SysMemBootJump)(void);
 
@@ -638,7 +664,11 @@ void jumpToBootloader(void) {
         NVIC->ICPR[i] = 0xFFFFFFFF;
     }
 
-    /* Re-enable all interrupts */
+    HAL_PWREx_EnableUSBVoltageDetector();
+
+    /* The ROM bootloader keeps its millisecond counter in RAM and spins on it
+       in its delay loops, so its SysTick must be able to run: interrupts have
+       to be enabled before the jump. */
     __enable_irq();
 
     /* Set up the jump to booloader address + 4 */
@@ -668,8 +698,11 @@ void reboot() {
 void SDCardAccess() {
     tft.fillArea(0, 24, 240, 320 - 24, COLOR_BLACK);
 
+    // Pixel positions: with the 10x16 large font the cell-based setCursor()
+    // rows (16 px apart) no longer match this layout.
     tft.setCharColor(COLOR_WHITE);
-    tft.setCursor(4, 3);
+    tft.setCharBackgroundColor(COLOR_BLACK);
+    tft.setCursorInPixel((TFT_WIDTH - textLen("SD CARD ACCESS") * Font_Large.stepX) / 2, 58);
     tft.print("SD CARD ACCESS");
 
     tft.setCharColor(COLOR_WHITE);
@@ -679,7 +712,7 @@ void SDCardAccess() {
     tft.printSmallChars("computer before exiting.");
 
     tft.setCharColor(COLOR_YELLOW);
-    tft.setCursor(2, 14);
+    tft.setCursorInPixel((TFT_WIDTH - textLen("Press MENU to exit") * Font_Large.stepX) / 2, 224);
     tft.print("Press MENU to exit");
 
     readByteCount = 0;

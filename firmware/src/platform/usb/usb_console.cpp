@@ -27,13 +27,30 @@ extern int ili9341NumberOfErrors;
 extern uint16_t tftMemory[240 * 320];
 extern DMA2D_HandleTypeDef hdma2d;
 
+// Linker-provided symbols. The application is linked at kFirmwareBase and
+// .data is the last section with a flash load address, so these give the
+// exact size of the flashable image (see firmwareImageSize()).
+extern "C" uint8_t _sidata[];
+extern "C" uint8_t _sdata[];
+extern "C" uint8_t _edata[];
+
 namespace {
 
 constexpr uint16_t kLineMax = 128;
 constexpr uint32_t kShotPixels = (uint32_t)TFT_WIDTH * TFT_HEIGHT;
 constexpr uint32_t kShotBytes = kShotPixels * 2;
-constexpr uint32_t kStallMs = 1000;
+// Idle timeout for every transfer direction: a pull/shot stalls when the host
+// stops reading, a push stalls when the host stops sending.
+constexpr uint32_t kIdleMs = 1000;
 constexpr uint32_t kPendingMs = 500;
+// After a cancelled push the RX FIFO may still hold payload bytes. Drop them
+// until the line has been quiet for this long, then return to the parser.
+constexpr uint32_t kDiscardQuietMs = 100;
+// CAN and Ctrl-C: cancel byte for the device-to-host streams (pull/dump/ls/shot).
+constexpr uint8_t kCancelByte = 0x18;
+constexpr uint8_t kCancelByteAlt = 0x03;
+// The application runs from flash at this address, right after the bootloader.
+constexpr uint32_t kFirmwareBase = 0x08020000u;
 
 constexpr uint16_t kMaxEngineParams = 256;
 constexpr uint16_t kMaxCommonParams = 164;
@@ -45,7 +62,7 @@ const char kShotRleHeader[] = "SHOT 240 320 rgb565rle\n";
 
 enum OutState { OUT_IDLE, OUT_TEXT, OUT_SHOT_HEADER, OUT_SHOT_BODY, OUT_SHOT_RLE, OUT_RLE_TEXT, OUT_SHOT_OK };
 
-enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV, DUMP_BUILTIN };
+enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV, DUMP_BUILTIN, DUMP_FIRMWARE };
 enum DumpStage : uint8_t {
     DUMP_STAGE_PARAMS,
     DUMP_STAGE_TEXT,
@@ -68,10 +85,10 @@ __attribute__((unused)) const char kErrDumpTarget[] = "ERR dump target\n";
 __attribute__((unused)) const char kErrReserved[] = "ERR reserved\n";
 __attribute__((unused)) const char kErrPushTarget[] = "ERR push target\n";
 __attribute__((unused)) const char kErrPushSize[] = "ERR push size\n";
-__attribute__((unused)) const char kErrPushTimeout[] = "ERR push timeout\n";
 __attribute__((unused)) const char kErrTarget[] = "ERR target\n";
 __attribute__((unused)) const char kErrSd[] = "ERR sd\n";
 __attribute__((unused)) const char kErrCannotSave[] = "ERR cannot save\n";
+const char kErrCancelled[] = "ERR cancelled\n";
 
 constexpr bool isBuiltinTarget(uint32_t t) {
     return t >= 41 && t <= 46;
@@ -215,6 +232,8 @@ DumpKind dumpKind;
 uint16_t dumpCount;
 DumpStage dumpStage;
 uint8_t dumpTarget;
+uint32_t firmwareOffset;
+uint32_t firmwareCrc;
 uint8_t dumpMeterTimbres[NUMBER_OF_TIMBRES];
 uint8_t dumpMeterCount;
 uint8_t pushName[4];
@@ -235,7 +254,6 @@ bool rebootPending;
 // --- SD file navigation / upload -------------------------------------------
 constexpr uint16_t kPathMax = 128;
 constexpr uint16_t kFileChunk = 512;
-constexpr uint32_t kFilePushTimeoutMs = 5000;
 constexpr uint32_t kFilePushMaxBytes = 32u * 1024u * 1024u;
 
 char consoleCwd[kPathMax] = "0:/";
@@ -252,12 +270,17 @@ bool filePushActive;
 bool filePullActive;
 __attribute__((section(".ram_d2c"))) FIL fileXferFile;
 __attribute__((section(".ram_d2c"))) uint8_t fileXferBuf[kFileChunk];
+// fileXferPath is the path actually opened: the target for a pull, the
+// temporary file for a push. filePushTarget holds the final destination.
 char fileXferPath[kPathMax];
+char filePushTarget[kPathMax];
 uint32_t filePushRemaining;
 uint32_t filePushLastMs;
 FileChangeType filePushChangeType = FileChangeType::Added;
 uint32_t filePullRemaining;
 uint32_t filePullLastMs;
+bool discardInput;
+uint32_t discardInputSince;
 
 bool isPfm3Timbre(int timbre);
 
@@ -342,20 +365,60 @@ private:
 
 ConsoleParamListener paramListener;
 
-void abortOutput() {
-    outRemaining = 0;
-    outState = OUT_IDLE;
-    holdScreen = false;
+void sendStr(const char* s);
+
+// True while the device is streaming something to the host, i.e. while a CAN
+// byte is meaningful.
+bool deviceToHostActive() {
+    return filePullActive || dumpActive || lsActive || shotPending || outState == OUT_SHOT_BODY || outState == OUT_SHOT_RLE ||
+           outState == OUT_RLE_TEXT;
+}
+
+// Return every subsystem to a usable state: close the open file or directory,
+// drop the transfer flags, reset the output state machine and the line buffer.
+// `err` is queued afterwards (nullptr for a silent reset).
+void cancelTransfer(const char* err) {
+    if (filePullActive || filePushActive) {
+        f_close(&fileXferFile);
+    }
+    if (filePushActive) {
+        // Only the temporary file exists at this point: the target is untouched.
+        f_unlink(fileXferPath);
+    }
+    // A cancelled upload leaves payload bytes in the RX FIFO; they must not be
+    // parsed as commands.
+    if (filePushActive || pushActive) {
+        discardInput = true;
+        discardInputSince = HAL_GetTick();
+    }
+    if (lsActive) {
+        f_closedir(&navDir);
+        lsActive = false;
+    }
+    filePullActive = false;
+    filePushActive = false;
+    pushActive = false;
+    dumpActive = false;
     shotPending = false;
     shotPendingRle = false;
     shotRle = false;
+    holdScreen = false;
     rleDone = false;
     rleHaveRun = false;
-    dumpActive = false;
-    if (filePullActive) {
-        f_close(&fileXferFile);
-        filePullActive = false;
+    outPtr = nullptr;
+    outRemaining = 0;
+    outState = OUT_IDLE;
+    lineLen = 0;
+    lineOverflow = false;
+    filePullRemaining = 0;
+    filePushRemaining = 0;
+    if (err != nullptr) {
+        sendStr(err);
     }
+}
+
+void abortOutput() {
+    cancelTransfer(nullptr);
 }
 
 void sendWriter() {
@@ -386,7 +449,7 @@ bool drainOutput(uint32_t now) {
     if (outRemaining == 0) {
         return true;
     }
-    if (now - lastProgress > kStallMs) {
+    if (now - lastProgress > kIdleMs) {
         abortOutput();
         return false;
     }
@@ -539,7 +602,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 // Sent directly (not via Writer) so sendStr/drainOutput can stream it across
 // several USB task passes; the text lives in flash, no RAM cost.
-static const char kHelp[] = "preenfm3 console 6\n"
+static const char kHelp[] = "preenfm3 console 7\n"
                             "- help\n"
                             "- status\n"
                             "- stats\n"
@@ -551,7 +614,8 @@ static const char kHelp[] = "preenfm3 console 6\n"
                             "- ls [path] / sdls [path]  list a directory\n"
                             "- cd [path]  change directory\n"
                             "- pwd  print working directory\n"
-                            "- flash firmware  reboot to the bootloader and flash 0:/FIRMWARE.BIN\n"
+                            "- firmware dump  send the running firmware as a flashable bin\n"
+                            "- firmware flash  reboot to the bootloader and flash 0:/FIRMWARE.BIN\n"
                             "- del <path>  delete a file\n"
                             "- mkdir <path>  create a directory\n"
                             "- rmdir <path>  remove an empty directory\n"
@@ -559,6 +623,7 @@ static const char kHelp[] = "preenfm3 console 6\n"
                             "- pull <path>  send a file to the host\n"
                             "- ps / shot  raw screenshot\n"
                             "- pc  compressed screenshot\n"
+                            "- send 0x18 (CAN) to cancel a pull/dump/ls/shot\n"
                             "E <timbre> <ord> <step>  event stream\n"
                             "OK\n";
 
@@ -830,20 +895,6 @@ void cmdCd(const char* arg) {
     sendStr("OK\n");
 }
 
-void cmdFlashFirmware(const char* arg) {
-    while (*arg == ' ' || *arg == '\t') {
-        ++arg;
-    }
-    if (strcmp(arg, "firmware") != 0) {
-        sendStr("ERR usage: flash firmware\n");
-        return;
-    }
-    // No validation here: the bootloader verifies the file and its CRC.
-    pfm3RequestFirmwareUpdate();
-    sendStr("OK flashing\n");
-    rebootPending = true;
-}
-
 void cmdDel(const char* arg) {
     char raw[kPathMax];
     parsePathToken(arg, raw, sizeof(raw));
@@ -933,6 +984,33 @@ void cmdRmdir(const char* arg) {
     sendStr("OK\n");
 }
 
+// Build "<dir>/PFM3.TMP" next to `target`, so the final rename stays inside one
+// directory. A cancelled upload then never touches the destination file.
+bool buildTempPath(const char* target, char* out) {
+    const char* slash = nullptr;
+    for (const char* p = target; *p != 0; ++p) {
+        if (*p == '/') {
+            slash = p;
+        }
+    }
+    uint16_t prefix = (uint16_t)((slash == nullptr) ? 0 : (slash - target + 1));
+    static const char kTempName[] = "PFM3.TMP";
+    if (prefix + sizeof(kTempName) > kPathMax) {
+        return false;
+    }
+    memcpy(out, target, prefix);
+    memcpy(out + prefix, kTempName, sizeof(kTempName));
+    return true;
+}
+
+// Move the finished temporary file onto the destination.
+FRESULT commitPush(const char* tempPath, const char* targetPath) {
+    if (f_stat(targetPath, &lsInfo) == FR_OK) {
+        f_unlink(targetPath);
+    }
+    return f_rename(tempPath, targetPath);
+}
+
 void cmdPushFile(const char* arg) {
     const char* p = arg;
     char name[kPathMax];
@@ -966,19 +1044,26 @@ void cmdPushFile(const char* arg) {
     if (f_stat(consolePath, &lsInfo) == FR_OK) {
         changeType = FileChangeType::Updated;
     }
-    if (f_open(&fileXferFile, consolePath, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
+    memcpy(filePushTarget, consolePath, sizeof(filePushTarget));
+    if (!buildTempPath(consolePath, fileXferPath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    if (f_open(&fileXferFile, fileXferPath, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
         sendStr("ERR open\n");
         return;
     }
-    memcpy(fileXferPath, consolePath, sizeof(fileXferPath));
     filePushRemaining = bytes;
     if (bytes == 0) {
         FRESULT fr = f_close(&fileXferFile);
+        if (fr == FR_OK) {
+            fr = commitPush(fileXferPath, filePushTarget);
+        }
         if (fr != FR_OK) {
             f_unlink(fileXferPath);
             sendStr(kErrSd);
         } else {
-            notifyFileChanged(changeType, fileXferPath);
+            notifyFileChanged(changeType, filePushTarget);
             sendStr("PUSH 0\nOK\n");
         }
         return;
@@ -1000,11 +1085,8 @@ void processFilePush() {
     uint32_t now = HAL_GetTick();
     uint32_t available = tud_cdc_available();
     if (available == 0) {
-        if (now - filePushLastMs > kFilePushTimeoutMs) {
-            f_close(&fileXferFile);
-            f_unlink(fileXferPath);
-            filePushActive = false;
-            sendStr(kErrPushTimeout);
+        if (now - filePushLastMs > kIdleMs) {
+            cancelTransfer(kErrCancelled);
         }
         return;
     }
@@ -1029,11 +1111,14 @@ void processFilePush() {
     if (filePushRemaining == 0) {
         FRESULT fr = f_close(&fileXferFile);
         filePushActive = false;
+        if (fr == FR_OK) {
+            fr = commitPush(fileXferPath, filePushTarget);
+        }
         if (fr != FR_OK) {
             f_unlink(fileXferPath);
             sendStr(kErrSd);
         } else {
-            notifyFileChanged(filePushChangeType, fileXferPath);
+            notifyFileChanged(filePushChangeType, filePushTarget);
             sendStr("OK\n");
         }
     }
@@ -1081,10 +1166,8 @@ void processPull() {
     uint32_t now = HAL_GetTick();
     uint32_t available = tud_cdc_write_available();
     if (available == 0) {
-        if (now - filePullLastMs > kStallMs) {
-            f_close(&fileXferFile);
-            filePullActive = false;
-            abortOutput();
+        if (now - filePullLastMs > kIdleMs) {
+            cancelTransfer(kErrCancelled);
         }
         return;
     }
@@ -1224,6 +1307,42 @@ void cmdDump(const char* arg) {
     default:
         sendStr(kErrDumpTarget);
         return;
+    }
+}
+
+// Size of the flash image, computed the way `objcopy -O binary` does it: from
+// the application base up to the end of the load image of .data.
+uint32_t firmwareImageSize() {
+    return (uint32_t)(_sidata - reinterpret_cast<const uint8_t*>(kFirmwareBase)) + (uint32_t)(_edata - _sdata);
+}
+
+void startFirmwareDump() {
+    firmwareOffset = 0;
+    firmwareCrc = 0xFFFFFFFFu;
+    dumpActive = true;
+    dumpKind = DUMP_FIRMWARE;
+    writer.reset();
+    writer.str("FW ");
+    writer.u32(firmwareImageSize());
+    writer.ch(' ');
+    writer.str(PFM3_FIRMWARE_VERSION);
+    writer.ch('\n');
+    sendWriter();
+}
+
+void cmdFirmware(const char* arg) {
+    while (*arg == ' ' || *arg == '\t') {
+        ++arg;
+    }
+    if (strcmp(arg, "dump") == 0) {
+        startFirmwareDump();
+    } else if (strcmp(arg, "flash") == 0) {
+        // No validation here: the bootloader verifies the file and its CRC.
+        pfm3RequestFirmwareUpdate();
+        sendStr("OK flashing\n");
+        rebootPending = true;
+    } else {
+        sendStr("ERR usage: firmware dump|flash\n");
     }
 }
 
@@ -1572,8 +1691,8 @@ void startShot(uint32_t now, bool rle) {
 void sendShotBody(uint32_t now) {
     uint32_t available = tud_cdc_write_available();
     if (available < 2) {
-        if (now - lastProgress > kStallMs) {
-            abortOutput();
+        if (now - lastProgress > kIdleMs) {
+            cancelTransfer(kErrCancelled);
         }
         return;
     }
@@ -1610,7 +1729,7 @@ void sendShotBody(uint32_t now) {
         outPtr = "OK\n";
         outRemaining = 3;
         lastProgress = now;
-    } else if (now - lastProgress > kStallMs) {
+    } else if (now - lastProgress > kIdleMs) {
         abortOutput();
     }
 }
@@ -1720,8 +1839,8 @@ void executeLine() {
         } else {
             cmdPwd();
         }
-    } else if (strcmp(cmd, "flash") == 0) {
-        cmdFlashFirmware(arg);
+    } else if (strcmp(cmd, "firmware") == 0) {
+        cmdFirmware(arg);
     } else if (strcmp(cmd, "del") == 0) {
         cmdDel(arg);
     } else if (strcmp(cmd, "mkdir") == 0) {
@@ -2108,8 +2227,49 @@ void buildUserDumpBatch() {
     }
 }
 
+void buildFirmwareDumpBatch() {
+    uint32_t size = firmwareImageSize();
+    if (firmwareOffset < size) {
+        uint32_t available = tud_cdc_write_available();
+        if (available == 0) {
+            if (HAL_GetTick() - lastProgress > kIdleMs) {
+                cancelTransfer(kErrCancelled);
+            }
+            return;
+        }
+        uint32_t count = available;
+        if (count > size - firmwareOffset) {
+            count = size - firmwareOffset;
+        }
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(kFirmwareBase) + firmwareOffset;
+        uint32_t written = tud_cdc_write(src, count);
+        if (written > 0) {
+            firmwareCrc = pfm3Crc32Update(firmwareCrc, src, written);
+            firmwareOffset += written;
+            lastProgress = HAL_GetTick();
+        }
+        tud_cdc_write_flush();
+        return;
+    }
+    // Body complete: CRC trailer, same value the bootloader checks in
+    // FIRMWARE.CRC, then the normal terminator.
+    uint32_t crc = firmwareCrc ^ 0xFFFFFFFFu;
+    writer.reset();
+    writer.str("C ");
+    writer.hex16((uint16_t)(crc >> 16));
+    writer.hex16((uint16_t)(crc & 0xFFFF));
+    writer.ch('\n');
+    writer.str("OK\n");
+    dumpActive = false;
+    sendWriter();
+}
+
 void buildDumpBatch() {
     if (!dumpActive) {
+        return;
+    }
+    if (dumpKind == DUMP_FIRMWARE) {
+        buildFirmwareDumpBatch();
         return;
     }
     if (dumpKind == DUMP_TEXT) {
@@ -2257,9 +2417,8 @@ void processPush() {
     uint32_t now = HAL_GetTick();
     uint32_t available = tud_cdc_available();
     if (available == 0) {
-        if (now - pushLastMs > 2000) {
-            pushActive = false;
-            sendStr(kErrPushTimeout);
+        if (now - pushLastMs > kIdleMs) {
+            cancelTransfer(kErrCancelled);
         }
         return;
     }
@@ -2344,30 +2503,29 @@ extern "C" void usbConsoleTask(void) {
         if (wasConnected) {
             wasConnected = false;
             abortOutput();
-            lineLen = 0;
-            lineOverflow = false;
             paramsDirty = false;
-            pushActive = false;
             pushRemaining = 0;
-            if (filePushActive) {
-                f_close(&fileXferFile);
-                f_unlink(fileXferPath);
-            }
-            filePushActive = false;
-            if (lsActive) {
-                f_closedir(&navDir);
-            }
-            lsActive = false;
+            discardInput = false;
         }
     } else if (!wasConnected) {
         wasConnected = true;
         abortOutput();
-        lineLen = 0;
-        lineOverflow = false;
+        discardInput = false;
         for (uint16_t w = 0; w < kMapWords; ++w) {
             __atomic_store_n(&paramMap[w], 0, __ATOMIC_RELAXED);
         }
         paramsDirty = false;
+    }
+
+    // A CAN / Ctrl-C byte cancels a device-to-host stream. Peek first so a
+    // command pipelined behind the cancel byte is left for the parser.
+    if (deviceToHostActive()) {
+        uint8_t b;
+        if (tud_cdc_peek(&b) && (b == kCancelByte || b == kCancelByteAlt)) {
+            tud_cdc_read(&b, 1);
+            cancelTransfer(kErrCancelled);
+            return;
+        }
     }
 
     if (shotPending) {
@@ -2458,6 +2616,22 @@ extern "C" void usbConsoleTask(void) {
         return;
     }
 
+    // Leftover push payload: drop it instead of parsing it as a command. Runs
+    // after the output state machine so the "ERR cancelled" line still drains.
+    if (discardInput) {
+        uint8_t tmp[64];
+        while (tud_cdc_available() > 0) {
+            if (tud_cdc_read(tmp, sizeof(tmp)) == 0) {
+                break;
+            }
+            discardInputSince = now;
+        }
+        if (now - discardInputSince > kDiscardQuietMs) {
+            discardInput = false;
+        }
+        return;
+    }
+
     for (int i = 0; i < 64; ++i) {
         int c = tud_cdc_read_char();
         if (c < 0) {
@@ -2477,6 +2651,11 @@ extern "C" void usbConsoleTask(void) {
             executeLine();
             lineLen = 0;
             return;
+        }
+        // A cancel byte pressed just as a transfer ended must not leak into
+        // the command line.
+        if (c == kCancelByte || c == kCancelByteAlt) {
+            continue;
         }
         if (lineLen < kLineMax) {
             line[lineLen++] = (char)c;

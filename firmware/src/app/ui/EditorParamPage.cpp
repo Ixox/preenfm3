@@ -1046,8 +1046,6 @@ void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, 
     default:
         break;
     }
-
-    tft_->setCharColor(COLOR_WHITE);
 }
 
 EditorParamInfo EditorParamPage::paramInfoFor(int encoder) const {

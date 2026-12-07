@@ -111,6 +111,13 @@ int main(void) {
     MX_DMA2D_Init();
     /* USER CODE BEGIN 2 */
 #endif
+    /* A DFU request (RTC backup marker) comes from the bootloader menu: reset
+     * and jump to the ROM bootloader before any peripheral is initialised, so
+     * it starts from the same state as after a power-on and enumerates USB. */
+    if (pfm3TakeDfuRequest()) {
+        jumpToBootloader();
+    }
+
     preenfm3LibInitGpio();
     dependencyInjection();
 

@@ -205,7 +205,7 @@ sidecar aborts the update before any flash sector is erased.
 
 ---
 
-## 5. Firmware side: `flash firmware` console command
+## 5. Firmware side: `firmware flash` console command
 
 The USB console is polled from the main loop via `usbTask()`
 ([usb_glue.c:30](../firmware/src/platform/usb/usb_glue.c#L30) →
@@ -214,8 +214,9 @@ Commands are parsed in
 [executeLine()](../firmware/src/platform/usb/usb_console.cpp#L1579).
 
 Add `#include "FirmwareUpdate.h"` and a command handler. The command is
-`flash firmware`; the first word is dispatched in `executeLine()`, the second
-is checked by the handler.
+`firmware flash`; the first word is dispatched in `executeLine()`, the second
+is checked by the handler. `firmware dump` uses the same handler to send the
+running image back to the host.
 
 ### No validation in the firmware
 
@@ -235,7 +236,7 @@ and returns; `usbConsoleTask()` performs the reset once the output state is
 back to `OUT_IDLE`:
 
 ```c
-/* in cmdFlashFirmware(), unconditionally */
+/* in cmdFirmware(), "flash" branch, unconditionally */
 pfm3RequestFirmwareUpdate();
 sendStr("OK flashing\n");
 rebootPending = true;
@@ -252,7 +253,8 @@ if (rebootPending && outState == OUT_IDLE) {
 Add to [cmdHelp()](../firmware/src/platform/usb/usb_console.cpp#L537):
 
 ```
-- flash firmware  reboot to the bootloader and flash 0:/FIRMWARE.BIN
+- firmware dump  send the running firmware as a flashable bin
+- firmware flash  reboot to the bootloader and flash 0:/FIRMWARE.BIN
 ```
 
 ---
@@ -390,7 +392,7 @@ available even if a flash is interrupted.
 ```
 host / user                firmware                         bootloader
 -----------                --------                         ----------
-"flash firmware"  ---->    pfm3RequestFirmwareUpdate()
+"firmware flash"  ---->    pfm3RequestFirmwareUpdate()
                            send "OK flashing"
                            NVIC_SystemReset()   ---reset--->  read RTC->BKP0R
                                                                clear marker
@@ -438,11 +440,11 @@ Paths are relative to the repo root; see
 | File | Change |
 |------|--------|
 | `preen_lib/include/FirmwareUpdate.h` | New header-only helper (magic, request, take, CRC update/parse, filenames). |
-| `firmware/src/platform/usb/usb_console.cpp` | `#include`, `cmdFlashFirmware()`, `flash` dispatch, `rebootPending` reset, help line. No file access. |
+| `firmware/src/platform/usb/usb_console.cpp` | `#include`, `cmdFirmware()` (`flash`/`dump`), `firmware` dispatch, `rebootPending` reset, help lines. `flash` does no file access. |
 | `bootloader/src/main.c` | Read/clear marker; guard app jumps; call `autoFlashFromSD()`. |
 | `bootloader/include/bootloader.h` | Declare `autoFlashFromSD()`. |
 | `bootloader/src/bootloader.cpp` | Implement `autoFlashFromSD()` (stat, "Checking" popup, CRC verify pass, then format/flash); make `flashFirmware()` return on `f_open` failure. |
-| `doc/preenfm3_usb_console.md` | Add `flash firmware` to the command table. |
+| `doc/preenfm3_usb_console.md` | Add `firmware dump` / `firmware flash` to the command table. |
 | `doc/hardware.md` | Short pointer to this document. |
 
 No menu changes: the trigger is the console command only.
@@ -454,7 +456,7 @@ No menu changes: the trigger is the console command only.
 Build and flash both targets first (`cmake --build build`, then `st-flash` for
 the bootloader and the application). Then:
 
-1. `flash firmware` with a matching `FIRMWARE.BIN` + `FIRMWARE.CRC` → firmware
+1. `firmware flash` with a matching `FIRMWARE.BIN` + `FIRMWARE.CRC` → firmware
    replies `OK flashing` and resets; bootloader shows "Checking", verifies,
    shows "Formatting"/"Flashing", then the new application boots.
 2. Missing `0:/FIRMWARE.BIN` → bootloader popup, stays in menu.

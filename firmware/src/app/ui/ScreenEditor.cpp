@@ -528,9 +528,10 @@ void ScreenEditor::buttonPressedMenuPage(int button) {
 }
 
 void ScreenEditor::displayPopup(TFT_COLOR color, const char* text, uint8_t length) {
+    const EditorTheme& theme = editorForEngine()->getTheme();
     tft_->fillArea(60, 66, 120, 36, color);
-    tft_->fillArea(62, 68, 116, 32, COLOR_BLACK);
-    tft_->setCharBackgroundColor(COLOR_BLACK);
+    tft_->fillArea(62, 68, 116, 32, theme.backgroundColor);
+    tft_->setCharBackgroundColor(theme.backgroundColor);
     tft_->setCharColor(color);
     tft_->setCursorInPixel(119 - ((length * 11) / 2), 75);
     tft_->print(text);

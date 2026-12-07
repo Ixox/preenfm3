@@ -52,14 +52,14 @@ Relevant files
 
 ### Init and task
 
-[usbConsoleInit()](../firmware/src/platform/usb/usb_console.cpp#L1104) is
+[usbConsoleInit()](../firmware/src/platform/usb/usb_console.cpp#L2418) is
 called from [preenfm3Init()](../firmware/src/app/preenfm3.cpp#L103) before the
 SAI DMA starts ([preenfm3.cpp](../firmware/src/app/preenfm3.cpp)). It:
 
 1. calls [pfm3InitTables()](../firmware/src/app/engine/pfm3/Pfm3ParamTable.cpp#L889)
    so the ordinal tables are ready;
 2. registers
-   [ConsoleParamListener](../firmware/src/platform/usb/usb_console.cpp#L146)
+   [ConsoleParamListener](../firmware/src/platform/usb/usb_console.cpp#L276)
    with
    [synthState.insertParamListener()](../firmware/src/app/synth/SynthState.h#L213).
 
@@ -73,10 +73,13 @@ usbAudioTask();
 usbConsoleTask();
 ```
 
-[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L1109) is the
+[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L2423) is the
 non-blocking state machine. It:
 
 - detects CDC connect/disconnect edges via DTR;
+- checks for a cancel byte (`0x18`/`0x03`) while a device-to-host transfer is
+  active, and runs [cancelTransfer()](../firmware/src/platform/usb/usb_console.cpp#L369);
+- discards leftover upload bytes after a cancelled `push`;
 - drains pending output;
 - streams the screenshot when active;
 - streams a binary dump when active;
@@ -87,11 +90,11 @@ It never waits for USB and never blocks the audio path.
 
 ### Producer: parameter changes
 
-[ConsoleParamListener](../firmware/src/platform/usb/usb_console.cpp#L146)
+[ConsoleParamListener](../firmware/src/platform/usb/usb_console.cpp#L276)
 implements
 [SynthParamListener](../firmware/src/app/synth/SynthParamListener.h#L23). The
 two engine-param callbacks both call
-[onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L195):
+[onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L325):
 
 ```text
 newEngineParamValue()              // local UI / encoder edits
@@ -99,7 +102,7 @@ newEngineParamValueFromExternal()  // MIDI CC, NRPN, console set
         -> onEngineParamChange()
 ```
 
-[onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L195)
+[onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L325)
 filters:
 
 - `context == 0` (engine parameters only);
@@ -123,10 +126,10 @@ Local encoder/UI edits also call the same producer, but from the main loop.
 
 ### Consumer: output
 
-[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L1109) is the
+[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L2423) is the
 only consumer. When the host is connected and
-[paramsDirty](../firmware/src/platform/usb/usb_console.cpp#L138) is set,
-[buildEventBatch()](../firmware/src/platform/usb/usb_console.cpp#L1031):
+[paramsDirty](../firmware/src/platform/usb/usb_console.cpp#L218) is set,
+[buildEventBatch()](../firmware/src/platform/usb/usb_console.cpp#L2265):
 
 - scans every engine and common ordinal slot for every PFM3 timbre via the
   dirty bitmap;
@@ -134,11 +137,11 @@ only consumer. When the host is connected and
 - reads the live value from the engine/shared store when formatting the event;
 - formats one compact event per changed `(timbre, ordinal)`;
 - appends to the 512-byte `Writer`;
-- calls [sendWriter()](../firmware/src/platform/usb/usb_console.cpp#L229).
+- calls [sendWriter()](../firmware/src/platform/usb/usb_console.cpp#L413).
 
 Multiple events are packed into one
-[Writer](../firmware/src/platform/usb/usb_console.cpp#L37);
-[drainOutput()](../firmware/src/platform/usb/usb_console.cpp#L243) sends them
+[Writer](../firmware/src/platform/usb/usb_console.cpp#L94);
+[drainOutput()](../firmware/src/platform/usb/usb_console.cpp#L427) sends them
 with
 [tud_cdc_write()](../third_party/tinyusb/src/class/cdc/cdc_device.h#L249) and
 [tud_cdc_write_flush()](../third_party/tinyusb/src/class/cdc/cdc_device.h#L257).
@@ -161,11 +164,17 @@ On the 0 -> 1 edge:
 - the line buffer is cleared;
 - the event dirty bitmap is cleared, so changes made while nobody was reading
   are not replayed;
-- [paramsDirty](../firmware/src/platform/usb/usb_console.cpp#L138) is cleared.
+- [paramsDirty](../firmware/src/platform/usb/usb_console.cpp#L218) is cleared.
 
 On the 1 -> 0 edge:
 
+- [cancelTransfer()](../firmware/src/platform/usb/usb_console.cpp#L369) closes
+  any open file or directory, deletes an in-progress upload's temporary file,
+  and drops the pending transfer;
 - output is aborted, the line buffer is cleared, and pending events are dropped.
+
+Clearing DTR is therefore also the immediate way to cancel a transfer in either
+direction; the host must re-send `d <timbre>` afterwards.
 
 The firmware deliberately uses only this software cleanup. It does **not** call
 [tud_cdc_write_clear()](../third_party/tinyusb/src/class/cdc/cdc_device.h#L265)
@@ -183,35 +192,38 @@ the console does not replay changes made while disconnected.
 `ps` (or `shot`) starts a raw screenshot, `pc` (or the legacy `c`) starts a
 compressed one:
 
-- [startShot(now, rle)](../firmware/src/platform/usb/usb_console.cpp#L789)
+- [startShot(now, rle)](../firmware/src/platform/usb/usb_console.cpp#L1626)
   waits for DMA2D if necessary (up to 500 ms);
 - raw mode sends `SHOT 240 320 rgb565be 153600\n` and
-  [sendShotBody()](../firmware/src/platform/usb/usb_console.cpp#L820)
+  [sendShotBody()](../firmware/src/platform/usb/usb_console.cpp#L1657)
   streams 153,600 raw bytes from
   [tftMemory](../preen_lib/src/display/TftDisplay.cpp#L46);
 - compressed mode sends `SHOT 240 320 rgb565rle\n` and
-  [sendShotRleBatch()](../firmware/src/platform/usb/usb_console.cpp#L866)
+  [sendShotRleBatch()](../firmware/src/platform/usb/usb_console.cpp#L1703)
   emits 3-byte run packets (`count`, colour low, colour high) into the existing
-  [Writer](../firmware/src/platform/usb/usb_console.cpp#L37); the batches are
+  [Writer](../firmware/src/platform/usb/usb_console.cpp#L94); the batches are
   sent through
-  [OUT_RLE_TEXT](../firmware/src/platform/usb/usb_console.cpp#L35) until all
+  [OUT_RLE_TEXT](../firmware/src/platform/usb/usb_console.cpp#L54) until all
   76,800 pixels are encoded;
 - the trailer is `OK\n`;
 - while the body is being read,
-  [usbConsoleHoldScreen()](../firmware/src/platform/usb/usb_console.cpp#L1228)
+  [usbConsoleHoldScreen()](../firmware/src/platform/usb/usb_console.cpp#L2592)
   returns true and
   [preenfm3Loop()](../firmware/src/app/preenfm3.cpp#L183) skips the UI drawing
   block, so the frame stays stable;
-- [holdScreen](../firmware/src/platform/usb/usb_console.cpp#L121) is cleared
+- [holdScreen](../firmware/src/platform/usb/usb_console.cpp#L203) is cleared
   once the final batch (including `OK`) is queued; all pixel data is already
-  copied into the output buffer at that point.
+  copied into the output buffer at that point;
+- a cancel byte mid-body runs
+  [cancelTransfer()](../firmware/src/platform/usb/usb_console.cpp#L369), which
+  clears `holdScreen` so the UI resumes immediately.
 
 The bytes are the panel wire order. The host interprets them as RGB565
 big-endian.
 
 ## Firmware classes and APIs
 
-### [Writer](../firmware/src/platform/usb/usb_console.cpp#L37) ([usb_console.cpp](../firmware/src/platform/usb/usb_console.cpp))
+### [Writer](../firmware/src/platform/usb/usb_console.cpp#L94) ([usb_console.cpp](../firmware/src/platform/usb/usb_console.cpp))
 
 Fixed 512-byte formatter. No allocation.
 
@@ -220,12 +232,12 @@ Fixed 512-byte formatter. No allocation.
 - `raw()` for raw bytes;
 - `remaining()`, `data()`, `size()`.
 
-[sendWriter()](../firmware/src/platform/usb/usb_console.cpp#L229) and
-[sendStr()](../firmware/src/platform/usb/usb_console.cpp#L236) point the output
+[sendWriter()](../firmware/src/platform/usb/usb_console.cpp#L413) and
+[sendStr()](../firmware/src/platform/usb/usb_console.cpp#L420) point the output
 state machine at a buffer; the actual transmission happens later in
-[drainOutput()](../firmware/src/platform/usb/usb_console.cpp#L243).
+[drainOutput()](../firmware/src/platform/usb/usb_console.cpp#L427).
 
-### [ConsoleParamListener](../firmware/src/platform/usb/usb_console.cpp#L146) ([usb_console.cpp](../firmware/src/platform/usb/usb_console.cpp))
+### [ConsoleParamListener](../firmware/src/platform/usb/usb_console.cpp#L276) ([usb_console.cpp](../firmware/src/platform/usb/usb_console.cpp))
 
 Subclass of
 [SynthParamListener](../firmware/src/app/synth/SynthParamListener.h#L23).
@@ -233,10 +245,10 @@ Subclass of
 - Implements the two engine-parameter callbacks.
 - Implements all other pure virtuals as no-ops (mixer, timbre, load, note).
 - Its private
-  [onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L195)
+  [onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L325)
   is ISR-safe.
 - A single global instance,
-  [paramListener](../firmware/src/platform/usb/usb_console.cpp#L215), is
+  [paramListener](../firmware/src/platform/usb/usb_console.cpp#L355), is
   registered once.
 
 ### Parameter mailbox
@@ -393,6 +405,9 @@ Examples:
 `OK` and `ERR` are the command terminators. `E` lines can interleave with
 command responses; a host must dispatch them separately.
 
+A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
+[Cancelling a transfer](#cancelling-a-transfer).
+
 ### Command reference
 
 | Command | Shortcut | Meaning |
@@ -415,12 +430,16 @@ command responses; a host must dispatch them separately.
 | `rmdir <path>` | - | remove an empty directory |
 | `push <remote> <bytes>` | - | upload a file to SD, then send `bytes` raw bytes |
 | `pull <path>` | - | download a file from SD (`PULL <bytes>` then raw bytes) |
-| `flash firmware` | - | reboot into the bootloader and flash `0:/FIRMWARE.BIN` |
+| `firmware dump` | - | send the running firmware as a flashable `.bin` |
+| `firmware flash` | - | reboot into the bootloader and flash `0:/FIRMWARE.BIN` |
 
-`flash firmware` writes a marker in an RTC backup register and resets; the
+`firmware flash` writes a marker in an RTC backup register and resets; the
 bootloader verifies `0:/FIRMWARE.BIN` against `0:/FIRMWARE.CRC` and flashes it.
 See [firmware_update.md](firmware_update.md). The firmware itself does not read
 or validate the image.
+
+`firmware dump` streams the application image; see
+[Firmware image dump](#firmware-image-dump).
 
 `dump` always requires an explicit target. The targets are described in
 [Binary dump](#binary-dump). `param set`/`param get` keep the optional 1-based
@@ -466,13 +485,16 @@ PUSH 12345\n
 OK\n
 ```
 
-The file is created or overwritten. On a write error, a 5 s idle timeout or an
-oversized request the partial file is removed and the response is
-`ERR push ...`. The maximum upload is 32 MB. After a successful upload or a
-`del`, the engines are notified with `notifyFileChanged(type, path)` — where
-`type` is Added, Deleted or Updated and `path` is relative to the volume root
-(e.g. `samples/kick.wav`) — so e.g. the ROM sample browser rescans its folder
-and reloads the file it currently has open, without a reboot.
+The file is created or overwritten. The payload is written to `PFM3.TMP` in the
+same directory as the target and only renamed onto the target once every byte
+has arrived, so a cancelled or failed upload leaves the previous version of the
+file untouched. On a write error, a 1 s idle timeout or an oversized request the
+temporary file is removed and the response is `ERR ...`. The maximum upload is
+32 MB. After a successful upload or a `del`, the engines are notified with
+`notifyFileChanged(type, path)` — where `type` is Added, Deleted or Updated and
+`path` is relative to the volume root (e.g. `samples/kick.wav`) — so e.g. the
+ROM sample browser rescans its folder and reloads the file it currently has
+open, without a reboot.
 
 `pull <path>` downloads a file from the SD card (the mirror of `push`):
 
@@ -487,6 +509,79 @@ The host reads the `PULL <bytes>` header, then consumes exactly that many raw
 bytes, then expects `OK`. On a missing file it returns `ERR open`; a read error
 mid-stream returns `ERR read`. `push` and `pull` are mutually exclusive and
 return `ERR busy` while the other is active.
+
+### Cancelling a transfer
+
+Every long transfer can be abandoned by the host without waiting for it to
+finish. The console returns to the command parser and closes whatever file or
+directory it had open.
+
+**Device to host** (`pull`, `dump`, `ls`, `ps`, `pc`): send a single `0x18`
+(CAN) or `0x03` (Ctrl-C) byte. It is not a line and takes no `\n`. The console
+detects it with a non-destructive peek, so a command pipelined right behind the
+cancel byte stays queued and runs afterwards. The reply is:
+
+```text
+ERR cancelled\n
+```
+
+Any body bytes already queued in the device TX FIFO are delivered before that
+line, so the host must keep reading and discard everything up to and including
+the `ERR cancelled` line. The promised `PULL <bytes>` count is not reached and
+no `OK` follows. Latency is one main-loop pass, well under 1 ms.
+
+The cancel byte is ignored when no device-to-host transfer is active, so it is
+always safe to send.
+
+**Host to device** (`push`, `wave`): stop sending payload bytes. A payload byte
+cannot be distinguished from a cancel byte, so there is no in-band marker. The
+console times out after `kIdleMs` (1 s) of silence, deletes the temporary file
+and replies `ERR cancelled`. Bytes already in flight are drained and discarded
+for 100 ms, so the host must wait for `ERR cancelled` before sending another
+command.
+
+**Any direction, immediately**: clear DTR. The 1 -> 0 edge runs the same cleanup
+and needs no timeout, but it also clears the line buffer and the parameter-event
+state, so the host must re-send `d <timbre>` after reconnecting.
+
+The same cleanup runs on a stalled `drainOutput()`; when the host has stopped
+reading the error line cannot be delivered and the reset is silent.
+
+### Firmware image dump
+
+```text
+firmware dump\n
+```
+
+Response:
+
+```text
+FW <bytes> <version>\n
+<bytes raw bytes>
+C <crc32>\n
+OK\n
+```
+
+- The body is the application flash image starting at `0x08020000`, exactly
+  what `objcopy -O binary` produces for the ELF, so the host can save it and
+  flash it back with
+  `st-flash --reset write p3_<version>.bin 0x08020000`.
+- `<version>` is `PFM3_FIRMWARE_VERSION` (for example `v1.99`), so the host can
+  name the file without asking `status`.
+- The size is derived at runtime from the linker symbols `_sidata`, `_sdata`
+  and `_edata`: `(_sidata - 0x08020000) + (_edata - _sdata)`. A device running a
+  smaller image therefore never dumps stale bytes from the tail of the sector.
+- `<crc32>` is CRC-32/ISO-HDLC over the body, the same value the bootloader
+  expects in `0:/FIRMWARE.CRC` (see
+  [pfm3Crc32Update()](../preen_lib/include/FirmwareUpdate.h#L68)). It is
+  computed while streaming, not in a pre-pass, so it arrives as a trailer.
+- The bytes are read straight from flash with no RAM buffer.
+- A cancel byte (`0x18`) aborts the dump like any other device-to-host stream;
+  see [Cancelling a transfer](#cancelling-a-transfer).
+
+To install the image through the bootloader instead, write the body as
+`0:/FIRMWARE.BIN` and the `C` value as text (`1A2B3C4D`) into
+`0:/FIRMWARE.CRC`, then send `firmware flash`.
 
 ### Events
 
@@ -662,6 +757,8 @@ OK\n
 ```
 
 If DMA2D is busy, the console waits up to 500 ms and then returns `ERR busy`.
+A screenshot can be abandoned mid-body with the cancel byte (`0x18`); see
+[Cancelling a transfer](#cancelling-a-transfer).
 
 ### Compressed screenshot
 
@@ -697,7 +794,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 6
+preenfm3 console 7
 - help
 - status
 - stats
@@ -709,6 +806,8 @@ preenfm3 console 6
 - ls [path] / sdls [path]  list a directory
 - cd [path]  change directory
 - pwd  print working directory
+- firmware dump  send the running firmware as a flashable bin
+- firmware flash  reboot to the bootloader and flash 0:/FIRMWARE.BIN
 - del <path>  delete a file
 - mkdir <path>  create a directory
 - rmdir <path>  remove an empty directory
@@ -716,6 +815,7 @@ preenfm3 console 6
 - pull <path>  send a file to the host
 - ps / shot  raw screenshot
 - pc  compressed screenshot
+- send 0x18 (CAN) to cancel a pull/dump/ls/shot
 E <timbre> <ord> <step>  event stream
 OK
 ```
@@ -795,7 +895,7 @@ Notes:
   [setPfm3ValueFromExternal()](../firmware/src/app/engine/pfm3/Preenfm3EngineMidi.cpp#L86)
   requires a flat preset index, and StepSeq has `flatBase = 0xFFFF`.
 - Common/shared parameters use `context != 0` and are filtered out by
-  [onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L195).
+  [onEngineParamChange()](../firmware/src/platform/usb/usb_console.cpp#L325).
 - Mixer/global values use different listener callbacks, which are no-ops in the
   console listener.
 - `E` carries a 1-based timbre and is broadcast for every PFM3 timbre.
@@ -923,7 +1023,9 @@ A VST or standalone editor can open the CDC ACM port as a normal serial port
 3. fill the editor from the records;
 4. send `s [timbre] <ord> <step>` for edits;
 5. apply `E <timbre> <ord> <step>` events, ignoring timbres not displayed;
-6. use `g [timbre] <ord>` for a single read.
+6. use `g [timbre] <ord>` for a single read;
+7. to abort a long `pull`/`dump`/screenshot, write the single byte `0x18` and
+   keep reading until `ERR cancelled` — do not reconnect.
 
 This link is separate from USB MIDI, so it does not consume MIDI channels,
 clock, or the DAW's MIDI routing. It is also separate from USB audio. The trade
@@ -955,6 +1057,10 @@ timbre changes.
 - **`ERR param`:** the ordinal is out of range, or the parameter is StepSeq
   (readable but not settable through the console).
 - **`ERR busy`:** the screenshot request waited for DMA2D and timed out.
+- **`ERR cancelled`:** the transfer was abandoned by the host, either with a
+  `0x18` byte (device-to-host streams) or by stopping the upload for 1 s. See
+  [Cancelling a transfer](#cancelling-a-transfer). The console is still usable;
+  no reconnect is needed.
 - **`ERR line too long, 128 max`:** keep commands under 128 characters.
 - **Page shows "Web Serial unavailable":** use Chromium/Edge desktop and serve
   from `localhost` (secure context).
@@ -1082,5 +1188,5 @@ Host
 [usb_glue.c](../firmware/src/platform/usb/usb_glue.c) owns the class pump. The
 console never calls TinyUSB from the producer side; it records state in the
 ISR-safe mailbox and transmits from
-[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L1109) in the
+[usbConsoleTask()](../firmware/src/platform/usb/usb_console.cpp#L2423) in the
 main loop.

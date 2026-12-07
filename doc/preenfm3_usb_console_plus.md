@@ -12,6 +12,11 @@ Status: design proposal. The current protocol is documented in
 >
 > The console also gained `pull <path>`, the download counterpart of the
 > `push` file upload.
+>
+> Console v7 unified the transfer timeouts at 1 s and made every transfer
+> cancellable; the abort reply is now `ERR cancelled` instead of
+> `ERR push timeout`. See
+> [Cancelling a transfer](preenfm3_usb_console.md#cancelling-a-transfer).
 
 ## Console v6 in one page (for host/editor developers)
 
@@ -391,8 +396,9 @@ for the step state (0..2: off/normal/accent) and `1` for the step action/mode
   Invalid size: `ERR push size`.
 - The device must not parse the payload as lines: it may contain `\n`, `\r` and
   `0x00`. It enters a binary push state after queueing the `P` line.
-- Timeout: if no payload byte arrives for 2 seconds, abort with
-  `ERR push timeout` and return to the line parser.
+- Timeout: if no payload byte arrives for 1 second, abort with
+  `ERR cancelled` and return to the line parser (see
+  [preenfm3_usb_console.md](preenfm3_usb_console.md#cancelling-a-transfer)).
 - A disconnect aborts the push.
 - `push` never writes to SD; use `write` afterwards.
 
@@ -794,7 +800,7 @@ Console:
     `userEnvCurves[index][pushSampleIndex]`; increment the sample index.
   - On `pushRemaining == 0`: call the finalize helper (name/metadata) in a short
     critical section, send `OK`, reset.
-  - On 2 s timeout: send `ERR push timeout`, reset. The partially written array
+  - On 1 s timeout: send `ERR cancelled`, reset. The partially written array
     is left as-is; memory safety is preserved by the bounds checks.
   - On DTR loss: reset.
 - The line parser does not run while `pushActive`.
