@@ -460,7 +460,6 @@ void ScreenEditor::newEngineParamValue(int& refreshStatus, int timbre, int param
         return;
     }
     editor->newEngineParamValue(refreshStatus, timbre, paramId, context, oldValue, newValue);
-
     // Generic transient "value changed" flash.
     if (synthState_->fullState_.mainPage == -1) {
         return;
@@ -473,6 +472,18 @@ void ScreenEditor::newEngineParamValue(int& refreshStatus, int timbre, int param
             changedContext_[e] = (uint8_t)context;
             editor->displayParamValueChanged(e);
         }
+    }
+}
+
+// Main loop only: repaint every parameter value of the current page from the
+// model. Used when a MIDI-driven change was recorded while the editor was up.
+void ScreenEditor::refreshParamValues() {
+    EditorEngine* editor = activeEditor();
+    if (editor == nullptr || synthState_->fullState_.mainPage == -1) {
+        return;
+    }
+    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+        editor->displayParamValue(e);
     }
 }
 

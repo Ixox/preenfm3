@@ -121,6 +121,12 @@ private:
     volatile uint8_t clockTicks_;
     void drawClockGlyph(bool on);
 
+    // Requests recorded by the MIDI ISR and serviced by mainLoopTask(): the TFT
+    // action ring must only ever be fed from the main loop. One bitmask, no
+    // payload — the painters re-read the model.
+    volatile uint8_t pendingVisual_;
+    void drawModifiedMark();
+
     // One Display class per main page
     ScreenMixer* mixer_;
     ScreenMenu* menu_;

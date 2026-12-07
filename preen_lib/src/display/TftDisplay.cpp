@@ -426,13 +426,9 @@ void TftDisplay::ticTimer(bool checkDisplayPower) {
         tftGetStatusMillis_ = currentMillis;
         return;
     }
-
-    if (currentAction_.actionType == TFT_WAITCYCLE) {
-        currentAction_.param2--;
-        if (currentAction_.param2 == 0) {
-            currentAction_.actionType = 0;
-        }
-    }
+    // The TFT_WAITCYCLE countdown used to live here, but this runs in the
+    // SysTick ISR while processActions() owns currentAction_ in the main loop.
+    // It now runs in processActions().
 }
 
 void TftDisplay::processActions(uint8_t maxSteps) {
@@ -449,9 +445,18 @@ void TftDisplay::processActions(uint8_t maxSteps) {
             currentAction_ = tftActions_.remove();
             currentActionStep_ = 0;
             __set_PRIMASK(primask);
+            if (currentAction_.actionType == TFT_WAITCYCLE) {
+                // param2 is a duration in ms: turn it into a deadline so the
+                // wait keeps its wall-clock meaning now that it is no longer
+                // counted by the 1 kHz tick.
+                waitUntilMs_ = HAL_GetTick() + currentAction_.param2;
+            }
         }
         if (currentAction_.actionType == TFT_WAITCYCLE) {
-            break;
+            if ((int32_t)(HAL_GetTick() - waitUntilMs_) < 0) {
+                break;
+            }
+            currentAction_.actionType = 0;
         }
         processActionStep();
     }

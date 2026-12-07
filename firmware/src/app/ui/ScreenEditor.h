@@ -49,6 +49,7 @@ public:
 
     void refreshEditorByStep(int& refreshStatus, int& endRefreshStatus);
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue);
+    void refreshParamValues();
     void slowTick();
     void mainLoopTask();
     bool getMeterGeometry(int timbre, Rect& rect);

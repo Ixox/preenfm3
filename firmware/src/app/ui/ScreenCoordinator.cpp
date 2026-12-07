@@ -26,6 +26,11 @@
 #include "Timbre.h"
 #include "preenfm3.h"
 
+// Pending visual work recorded by the MIDI ISR, serviced by mainLoopTask().
+#define VISUAL_MIXER_ROW      (1u << 0) // mixer row values changed
+#define VISUAL_EDITOR_PARAMS  (1u << 1) // editor parameter values changed
+#define VISUAL_MODIFIED_MARK  (1u << 2) // header '*' must appear
+
 // MIDI clock glyph: large note, right-aligned, just under the header.
 #define CLOCK_GLYPH_X (240 - Font_Large.stepX)
 #define CLOCK_GLYPH_Y 26
@@ -68,6 +73,7 @@ void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
     clippingTicks_ = 0;
     clippingTimbre_ = -1;
     clockTicks_ = 0;
+    pendingVisual_ = 0;
 
     tft->clear();
 }
@@ -218,14 +224,17 @@ void ScreenCoordinator::newEngineParamValueFromExternal(int timbre, int paramId,
 
     if (this->synthState_->getSynthMode() == SYNTH_MODE_EDITOR && this->synthState_->fullState_.mainPage != -1 &&
         timbre == currentTimbre_) {
-        editor_->newEngineParamValue(refreshStatus_, timbre, paramId, context, oldValue, newValue);
+        // Audio ISR: only flag it. The display re-reads the model, so no payload
+        // is needed and there is nothing to tear. mainLoopTask() repaints.
+        __atomic_fetch_or(&pendingVisual_, VISUAL_EDITOR_PARAMS, __ATOMIC_RELAXED);
     }
 }
 
 void ScreenCoordinator::newMixerValueFromExternal(int timbre, int mixerValueType, float oldValue, float newValue) {
     // Filter MIXER mode here and filter page in displayMixer
     if (this->synthState_->getSynthMode() == SYNTH_MODE_MIXER) {
-        mixer_->newMixerValueFromExternal(mixerValueType, timbre, oldValue, newValue);
+        // Audio ISR: only flag it. See newEngineParamValueFromExternal().
+        __atomic_fetch_or(&pendingVisual_, VISUAL_MIXER_ROW, __ATOMIC_RELAXED);
     }
 }
 
@@ -436,6 +445,24 @@ void ScreenCoordinator::slowTick() {
 }
 
 void ScreenCoordinator::mainLoopTask() {
+    // Service the requests recorded by the MIDI ISR. Drawing must happen here:
+    // the TFT action ring has a single producer, the main loop, and queueing from
+    // the audio ISR raced with it. No payload travels with the flag because both
+    // painters re-read the model, which also makes coalescing free.
+    // Atomic take: a bit set between a plain read and clear would be lost.
+    const uint8_t pending = __atomic_exchange_n(&pendingVisual_, 0, __ATOMIC_ACQ_REL);
+    if (pending != 0) {
+        if (pending & VISUAL_MIXER_ROW) {
+            mixer_->refreshAllRows();
+        }
+        if (pending & VISUAL_EDITOR_PARAMS) {
+            editor_->refreshParamValues();
+        }
+        if (pending & VISUAL_MODIFIED_MARK) {
+            drawModifiedMark();
+        }
+    }
+
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
         editor_->mainLoopTask();
     }
@@ -492,10 +519,16 @@ void ScreenCoordinator::checkPresetModified(int timbre) {
     if (!editor_->isPresetModifed(timbre)) {
         editor_->setPresetModified(timbre, true);
         if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR && timbre == currentTimbre_) {
-            int length = getLength(synthState_->getTimbre(currentTimbre_)->getPresetName());
-            tft_->setCursor(3 + length, 0);
-            tft_->setCharBackgroundColor(editor_->editorForEngine()->getTheme().headerBackground);
-            tft_->print('*');
+            // Audio ISR: only flag it, mainLoopTask() draws.
+            __atomic_fetch_or(&pendingVisual_, VISUAL_MODIFIED_MARK, __ATOMIC_RELAXED);
         }
     }
+}
+
+// Main loop only: the header '*' that marks a modified preset.
+void ScreenCoordinator::drawModifiedMark() {
+    int length = getLength(synthState_->getTimbre(currentTimbre_)->getPresetName());
+    tft_->setCursor(3 + length, 0);
+    tft_->setCharBackgroundColor(editor_->editorForEngine()->getTheme().headerBackground);
+    tft_->print('*');
 }

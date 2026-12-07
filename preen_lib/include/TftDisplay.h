@@ -299,6 +299,8 @@ protected:
     RingBuffer<TFTAction, TFTACTION_BUFFER_SIZE> tftActions_;
     TFTAction currentAction_;
     uint8_t currentActionStep_;
+    // Deadline for a TFT_WAITCYCLE action (ms), set when it is picked up.
+    uint32_t waitUntilMs_;
     TftAlgo* tftAlgo_;
 
 private:

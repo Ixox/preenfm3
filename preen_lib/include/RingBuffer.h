@@ -17,6 +17,16 @@
 #ifndef RINGBUFFER_H_
 #define RINGBUFFER_H_
 
+#if defined(__arm__) || defined(__ARM_ARCH)
+// Same instruction CMSIS's __DMB() expands to on ARMv7-M. Inlined here to avoid
+// pulling cmsis_compiler.h into a plain template header.
+#define RINGBUFFER_BARRIER() __asm__ volatile("dmb 0xF" ::: "memory")
+#else
+#define RINGBUFFER_BARRIER() \
+    do {                     \
+    } while (0)
+#endif
+
 template <typename T, int size> class RingBuffer {
 public:
     RingBuffer() {
@@ -32,12 +42,17 @@ public:
 
     void insert(T element) {
         this->buf_[this->tail_] = element;
+        // Order the payload store before the index store: the payload array is
+        // not volatile, so the compiler (and the M7 write buffer) could publish
+        // the index first and a consumer would read a stale slot.
+        RINGBUFFER_BARRIER();
         this->tail_ = (this->tail_ == size - 1) ? 0 : this->tail_ + 1;
     }
 
     T remove() {
         T element = this->buf_[this->head_];
         this->head_ = (this->head_ == size - 1) ? 0 : this->head_ + 1;
+        RINGBUFFER_BARRIER();
         return element;
     }
 

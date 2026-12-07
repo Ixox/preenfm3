@@ -830,6 +830,12 @@ void ScreenMixer::refreshMixerRowGlobalOptions(int page, int row) {
     }
 }
 
+void ScreenMixer::refreshAllRows() {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        displayMixerValue(t);
+    }
+}
+
 void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldValue, float newValue, int& refreshStatus) {
     if (mixerValue == MIXER_VALUE_ENGINE && oldValue != newValue) {
         synthState_->fullState_.mainPage = -1;

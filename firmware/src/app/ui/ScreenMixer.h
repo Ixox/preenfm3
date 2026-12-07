@@ -67,6 +67,8 @@ public:
     void setReverbParamVisible(bool visible);
 
     void displayMixerValue(int timbre);
+    // Main loop only: repaint every row's value from the mixer state.
+    void refreshAllRows();
     bool getMeterGeometry(int timbre, Rect& rect);
     void refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus);
     void slowTick();
