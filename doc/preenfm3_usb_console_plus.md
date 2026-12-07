@@ -6,6 +6,13 @@ user tables, and persisting them to SD.
 Status: design proposal. The current protocol is documented in
 [preenfm3_usb_console.md](preenfm3_usb_console.md).
 
+> Note: the wave-table command described here as `push` was later renamed to
+> `wave`; `push` is now the SD file-upload command. The `pushActive` state
+> names below still refer to the wave-table uploader.
+>
+> The console also gained `pull <path>`, the download counterpart of the
+> `push` file upload.
+
 ## Console v6 in one page (for host/editor developers)
 
 Bump `help` to `preenfm3 console 6`. The changes a host must handle:
@@ -63,7 +70,7 @@ must still consume the 4-byte records and must not expect the old `A` section.
 | `dump <target>` | - | dump, target required |
 | `param set [timbre] <ord> <step>` | `s` | set one engine or common parameter |
 | `param get [timbre] <ord>` | `g` | get one engine or common parameter |
-| `push <target> <bytes>` | - | push a user table (21..34) |
+| `wave <target> <bytes>` | - | push a user table (21..34) |
 | `write <target>` | - | write one user oscillator/envelope table to SD |
 | `ps` / `shot` | - | pull raw screenshot |
 | `pc` | - | pull compressed screenshot |
@@ -87,8 +94,8 @@ or written from the console.
 | `11` | mixer values | global mixer | `dump` |
 | `12` | global values (MIDI config and globals) | global | `dump` |
 | `13` | instrument level meters (level + gain reduction, silent instruments dropped) | all 6 | `dump` |
-| `21..26` | user oscillator shape 1..6 | global | `dump`, `push`, `write` |
-| `31..34` | user envelope shape 1..4 | global | `dump`, `push`, `write` |
+| `21..26` | user oscillator shape 1..6 | global | `dump`, `wave`, `write` |
+| `31..34` | user envelope shape 1..4 | global | `dump`, `wave`, `write` |
 
 `dump` requires a target. A missing target or an unknown target is rejected with
 `ERR dump target`; there is no implicit "current timbre" target.

@@ -11,20 +11,21 @@
 #define ROMPLER_ENGINE_H_
 
 #include "RomplerParams.h"
+#include "RomplerSample.h"
 #include "SynthEngine.h"
 
-constexpr uint32_t ROMPLER_PRESET_MAGIC = 0x524F4D31; // "ROM1"
+constexpr uint32_t ROMPLER_PRESET_MAGIC = 0x524F4D50; // "ROMP"
 
 /*
- * ROM sample-playback engine (Phase 1 skeleton).
+ * ROM sample-playback engine.
  *
- * One voice per timbre (getMaxVoices() == 1). Phase 1 plays a small built-in
- * sine table so the engine makes sound before any WAV/SD work; it is pitched
- * by the note relative to the sample's root note and looped.
+ * Up to ROMPLER_MAX_VOICES (4) simultaneous voices per timbre. Each voice has
+ * its own phase and stream window; the sample data (preload cache and shared
+ * file handle) is global. The engine is silent until a WAV is loaded.
  *
  * Only one timbre may own the engine at a time: the last timbre to play a note
  * becomes the owner and previous owners go silent (a single shared stream is
- * the long-term design, so the ownership rule is enforced from the start).
+ * the design, so the ownership rule is enforced from the start).
  */
 class RomplerEngine : public SynthEngine {
 public:
@@ -56,13 +57,14 @@ public:
     void noteOnMpe(uint8_t channel, uint8_t note, uint8_t velocity) override;
     void noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity) override;
     void mainLoopTask() override;
+    void notifyFileChanged(FileChangeType type, const char* path) override;
 
     void engineParamChanged(int paramId, int context, float oldValue, float newValue) override;
     uint8_t* getPatchMemory() override;
     void patchMemoryChanged() override;
 
     uint8_t getMaxVoices() const override {
-        return 1;
+        return ROMPLER_MAX_VOICES;
     }
     bool supportsStepSequencer() const override {
         return false;
@@ -82,25 +84,35 @@ public:
 
 private:
     void applyParams();
-    void stopCarrier();
-    void startEnvelope();
-    void releaseEnvelope();
+    void startEnvelope(int i);
+    void releaseEnvelope(int i);
+    void releaseEntry(int i);
+    int entryForVoice(Voice* voice) const;
+    int freeEntry() const;
 
     Timbre* timbre_;
     SynthState* synthState_;
     int timbreNumber_;
     RomplerParams params_;
-    Voice* carrier_;
 
-    // Fractional read position into the built-in table (in table samples).
-    float phase_;
+    // The start actually used for playback. Latched (Option A): while a start
+    // edit is debounced/pending, notes keep using this value (which matches the
+    // still-valid preload window); it switches when the preload reloads.
+    uint8_t activeStart_;
 
-    // Simple attack / release envelope.
+    // Per-voice state. One entry per simultaneously playing voice; the audio
+    // ISR writes the shared sample stream state through streamIndex_.
     enum EnvStage : uint8_t { ENV_IDLE, ENV_ATTACK, ENV_SUSTAIN, ENV_RELEASE };
-    uint8_t envStage_;
-    float envLevel_;
-    float attackInc_;
-    float releaseInc_;
+    struct RomplerVoice {
+        Voice* voice = nullptr; // nullptr = entry free
+        int stream = -1;        // romplerVoiceAcquire() index, -1 = none
+        float phase = 0.0f;     // fractional read position in source frames
+        uint8_t envStage = ENV_IDLE;
+        float envLevel = 0.0f;
+        float attackInc = 1.0f;
+        float releaseInc = 1.0f;
+    };
+    RomplerVoice voices_[ROMPLER_MAX_VOICES];
 };
 
 #endif

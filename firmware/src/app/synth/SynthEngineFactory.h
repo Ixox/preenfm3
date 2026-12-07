@@ -17,6 +17,7 @@ class SynthState;
 class SynthEngine;
 class Preenfm3Engine;
 struct EngineDescriptor;
+enum class FileChangeType : uint8_t;
 
 /*
  * Runtime engine registry. The descriptor table is generated from
@@ -39,6 +40,10 @@ public:
     // Map a preset/mixer storage magic to its engine, or INVALID if unknown.
     static SynthEngineType engineTypeForStorageMagic(uint32_t magic);
     static SynthEngine* getForStorageMagic(uint32_t magic, int timbreNumber);
+
+    // Notify every engine instance that a file changed on the SD card.
+    // `path` is relative to the volume root, e.g. "samples/kick.wav".
+    static void notifyFileChanged(FileChangeType type, const char* path);
 };
 
 #endif

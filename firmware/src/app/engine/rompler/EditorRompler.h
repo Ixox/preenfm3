@@ -15,7 +15,7 @@
 class Timbre;
 
 /*
- * ROM engine editor. Phase 1: one "ROM" page with Root note / Level / Loop.
+ * ROMP engine editor. Phase 1: one "ROM" page with Root note / Level / Loop.
  * The sample browser and streaming controls come in Phase 4.
  */
 class EditorRompler : public EditorEngine {
@@ -53,6 +53,7 @@ private:
     void eraseMarkerColumn(int x);
 
     bool waveformDirty_ = true; // needs (re)draw / overview refresh
+    uint16_t lastLoadGen_ = 0;  // last romplerLoadGeneration() seen
     int lastStartX_ = -1;       // previous marker columns (to erase on move)
     int lastEndX_ = -1;
 };

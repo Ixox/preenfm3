@@ -8,7 +8,6 @@
 #include "engine/pfm3/Pfm3Param.h"
 #include "engine/pfm3/Pfm3ParamUiData.h"
 #include "engine/pfm3/Preenfm3Engine.h"
-#include "engine/rompler/RomplerSample.h"
 #include "fatfs.h"
 #include "stm32h7xx_hal.h"
 #include "synth/Synth.h"
@@ -29,7 +28,7 @@ extern DMA2D_HandleTypeDef hdma2d;
 
 namespace {
 
-constexpr uint16_t kLineMax = 64;
+constexpr uint16_t kLineMax = 128;
 constexpr uint32_t kShotPixels = (uint32_t)TFT_WIDTH * TFT_HEIGHT;
 constexpr uint32_t kShotBytes = kShotPixels * 2;
 constexpr uint32_t kStallMs = 1000;
@@ -231,6 +230,33 @@ uint8_t pushBuf[64];
 uint32_t pushLastMs;
 bool wasConnected;
 
+// --- SD file navigation / upload -------------------------------------------
+constexpr uint16_t kPathMax = 128;
+constexpr uint16_t kFileChunk = 512;
+constexpr uint32_t kFilePushTimeoutMs = 5000;
+constexpr uint32_t kFilePushMaxBytes = 32u * 1024u * 1024u;
+
+char consoleCwd[kPathMax] = "0:/";
+char consolePath[kPathMax];
+
+bool lsActive;
+bool lsFirst;
+char lsPath[kPathMax];
+// DIR/FIL hold a sector buffer (FF_FS_TINY == 0), so they must be DMA-accessible.
+__attribute__((section(".ram_d2c"))) DIR navDir;
+__attribute__((section(".ram_d2c"))) FILINFO lsInfo;
+
+bool filePushActive;
+bool filePullActive;
+__attribute__((section(".ram_d2c"))) FIL fileXferFile;
+__attribute__((section(".ram_d2c"))) uint8_t fileXferBuf[kFileChunk];
+char fileXferPath[kPathMax];
+uint32_t filePushRemaining;
+uint32_t filePushLastMs;
+FileChangeType filePushChangeType = FileChangeType::Added;
+uint32_t filePullRemaining;
+uint32_t filePullLastMs;
+
 bool isPfm3Timbre(int timbre);
 
 class ConsoleParamListener : public SynthParamListener {
@@ -324,6 +350,10 @@ void abortOutput() {
     rleDone = false;
     rleHaveRun = false;
     dumpActive = false;
+    if (filePullActive) {
+        f_close(&fileXferFile);
+        filePullActive = false;
+    }
 }
 
 void sendWriter() {
@@ -505,25 +535,32 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
     return DumpTargetParse::INVALID;
 }
 
+// Sent directly (not via Writer) so sendStr/drainOutput can stream it across
+// several USB task passes; the text lives in flash, no RAM cost.
+static const char kHelp[] = "preenfm3 console 6\n"
+                            "- help\n"
+                            "- status\n"
+                            "- stats\n"
+                            "- dump <target>\n"
+                            "- param set [timbre] <ord> <step>  (s)\n"
+                            "- param get [timbre] <ord>  (g)\n"
+                            "- wave <target> <bytes>  push a user table\n"
+                            "- write <target>\n"
+                            "- ls [path] / sdls [path]  list a directory\n"
+                            "- cd [path]  change directory\n"
+                            "- pwd  print working directory\n"
+                            "- del <path>  delete a file\n"
+                            "- mkdir <path>  create a directory\n"
+                            "- rmdir <path>  remove an empty directory\n"
+                            "- push <remote> <bytes>  upload a file, then raw bytes\n"
+                            "- pull <path>  send a file to the host\n"
+                            "- ps / shot  raw screenshot\n"
+                            "- pc  compressed screenshot\n"
+                            "E <timbre> <ord> <step>  event stream\n"
+                            "OK\n";
+
 void cmdHelp() {
-    writer.reset();
-    writer.str("preenfm3 console 6\n");
-    writer.str("- help\n");
-    writer.str("- status\n");
-    writer.str("- stats\n");
-    writer.str("- dump <target>\n");
-    writer.str("- param set [timbre] <ord> <step>  (shortcut: s)\n");
-    writer.str("- param get [timbre] <ord>  (shortcut: g)\n");
-    writer.str("- push <target> <bytes>\n");
-    writer.str("- write <target>\n");
-    writer.str("- 41..46  built-in waves (dump/push only, power-of-two size)\n");
-    writer.str("- ps / shot  raw screenshot\n");
-    writer.str("- pc  compressed screenshot\n");
-    writer.str("- sdls [path]  list a directory\n");
-    writer.str("- romload [path]  load a WAV into the ROM engine\n");
-    writer.str("E <timbre> <ord> <step>  event stream\n");
-    writer.str("OK\n");
-    sendWriter();
+    sendStr(kHelp);
 }
 
 const char* modeName(SynthEditMode mode) {
@@ -593,30 +630,114 @@ void cmdStats() {
     sendWriter();
 }
 
-// sdls [path] — list files in a directory (default 0:/samples).
-void cmdSdLs(const char* arg) {
-    char path[64];
-    int n = 0;
+// Resolve `arg` against the console cwd into `out` ("0:/..." form). Handles
+// absolute paths ("0:/x", "/x") and "." / ".." components. Returns false on
+// overflow.
+bool resolvePath(const char* arg, char* out) {
+    char tmp[kPathMax];
+    uint16_t n = 0;
+    bool absolute = (arg[0] == '/' || (arg[0] == '0' && arg[1] == ':'));
+    const char* p = arg;
+    if (absolute) {
+        if (p[0] == '0' && p[1] == ':') {
+            p += 2;
+        }
+        tmp[n++] = '0';
+        tmp[n++] = ':';
+    } else {
+        while (consoleCwd[n] != 0 && n < kPathMax - 1) {
+            tmp[n] = consoleCwd[n];
+            ++n;
+        }
+    }
+    while (*p != 0) {
+        while (*p == '/') {
+            ++p;
+        }
+        if (*p == 0) {
+            break;
+        }
+        const char* start = p;
+        uint16_t len = 0;
+        while (p[len] != 0 && p[len] != '/') {
+            ++len;
+        }
+        if (len == 1 && start[0] == '.') {
+            // current directory: no-op
+        } else if (len == 2 && start[0] == '.' && start[1] == '.') {
+            // pop last component, but never above the root
+            if (n > 2) {
+                while (n > 2 && tmp[n - 1] != '/') {
+                    --n;
+                }
+                if (n > 2) {
+                    --n;
+                }
+            }
+        } else {
+            if (n + 1 + len >= kPathMax) {
+                return false;
+            }
+            tmp[n++] = '/';
+            for (uint16_t i = 0; i < len; ++i) {
+                tmp[n++] = start[i];
+            }
+        }
+        p += len;
+    }
+    if (n == 0) {
+        tmp[n++] = '0';
+        tmp[n++] = ':';
+    }
+    if (n == 2) {
+        tmp[n++] = '/';
+    }
+    tmp[n] = 0;
+    memcpy(out, tmp, (size_t)n + 1);
+    return true;
+}
+
+// Extract the first whitespace-delimited token of `arg` into `out`.
+void parsePathToken(const char* arg, char* out, uint16_t max) {
     const char* p = arg;
     while (*p == ' ' || *p == '\t') {
         ++p;
     }
-    while (*p != 0 && *p != ' ' && *p != '\t' && n < (int)sizeof(path) - 1) {
-        path[n++] = *p++;
+    uint16_t n = 0;
+    while (*p != 0 && *p != ' ' && *p != '\t' && n < max - 1) {
+        out[n++] = *p++;
     }
-    path[n] = 0;
-    if (n == 0) {
-        const char* def = "0:/samples";
-        while (def[n] != 0) {
-            path[n] = def[n];
-            ++n;
-        }
-        path[n] = 0;
-    }
+    out[n] = 0;
+}
 
-    DIR dir;
-    FILINFO fno;
-    FRESULT fr = f_opendir(&dir, path);
+// Tell the engines that `fullPath` changed. The path passed to the engines is
+// relative to the volume root (e.g. "samples/kick.wav").
+void notifyFileChanged(FileChangeType type, const char* fullPath) {
+    int s = (fullPath[0] == '0' && fullPath[1] == ':') ? 2 : 0;
+    while (fullPath[s] == '/') {
+        ++s;
+    }
+    char rel[kPathMax];
+    int k = 0;
+    while (fullPath[s] != 0 && k < kPathMax - 1) {
+        rel[k++] = fullPath[s++];
+    }
+    rel[k] = 0;
+    SynthEngineFactory::notifyFileChanged(type, rel);
+}
+
+void startLs(const char* arg) {
+    char raw[kPathMax];
+    parsePathToken(arg, raw, sizeof(raw));
+    if (raw[0] == 0) {
+        // No argument: list the current directory.
+        memcpy(raw, consoleCwd, sizeof(raw));
+    }
+    if (!resolvePath(raw, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    FRESULT fr = f_opendir(&navDir, consolePath);
     if (fr != FR_OK) {
         writer.reset();
         writer.str("ERR opendir fr=");
@@ -625,81 +746,354 @@ void cmdSdLs(const char* arg) {
         sendWriter();
         return;
     }
+    memcpy(lsPath, consolePath, sizeof(lsPath));
+    lsActive = true;
+    lsFirst = true;
+}
 
+void buildLsBatch() {
     writer.reset();
-    writer.str("dir ");
-    writer.str(path);
-    writer.ch('\n');
-    int count = 0;
-    for (;;) {
-        fr = f_readdir(&dir, &fno);
-        if (fr != FR_OK || fno.fname[0] == 0) {
+    if (lsFirst) {
+        writer.str("dir ");
+        writer.str(lsPath);
+        writer.ch('\n');
+        lsFirst = false;
+    }
+    while (writer.remaining() > 160) {
+        FRESULT fr = f_readdir(&navDir, &lsInfo);
+        if (fr != FR_OK) {
+            f_closedir(&navDir);
+            lsActive = false;
+            writer.str("ERR readdir fr=");
+            writer.u32((uint32_t)fr);
+            writer.ch('\n');
             break;
         }
-        writer.str(fno.fname);
-        writer.ch(' ');
-        writer.u32((uint32_t)fno.fsize);
-        writer.ch('\n');
-        if (++count >= 24) {
-            writer.str("...\n");
+        if (lsInfo.fname[0] == 0) {
+            f_closedir(&navDir);
+            lsActive = false;
+            writer.str("OK\n");
             break;
+        }
+        if (lsInfo.fattrib & AM_DIR) {
+            writer.str("d ");
+            writer.str(lsInfo.fname);
+            writer.str("/\n");
+        } else {
+            writer.str("f ");
+            writer.str(lsInfo.fname);
+            writer.ch(' ');
+            writer.u32((uint32_t)lsInfo.fsize);
+            writer.ch('\n');
         }
     }
-    f_closedir(&dir);
+    sendWriter();
+}
+
+void cmdPwd() {
+    writer.reset();
+    writer.str(consoleCwd);
+    writer.ch('\n');
     writer.str("OK\n");
     sendWriter();
 }
 
-// romload [path] — load a WAV into the ROM engine's RAM sample buffer.
-void cmdRomLoad(const char* arg) {
-    char path[64];
-    int n = 0;
+void cmdCd(const char* arg) {
+    char raw[kPathMax];
+    parsePathToken(arg, raw, sizeof(raw));
+    if (raw[0] == 0) {
+        // No argument: go to the root.
+        raw[0] = '0';
+        raw[1] = ':';
+        raw[2] = '/';
+        raw[3] = 0;
+    }
+    if (!resolvePath(raw, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    FRESULT fr = f_opendir(&navDir, consolePath);
+    if (fr != FR_OK) {
+        writer.reset();
+        writer.str("ERR cd fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    f_closedir(&navDir);
+    memcpy(consoleCwd, consolePath, sizeof(consoleCwd));
+    sendStr("OK\n");
+}
+
+void cmdDel(const char* arg) {
+    char raw[kPathMax];
+    parsePathToken(arg, raw, sizeof(raw));
+    if (raw[0] == 0) {
+        sendStr("ERR usage: del <path>\n");
+        return;
+    }
+    if (!resolvePath(raw, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    // Files only: directories are removed with rmdir.
+    FRESULT st = f_stat(consolePath, &lsInfo);
+    if (st == FR_OK && (lsInfo.fattrib & AM_DIR)) {
+        sendStr("ERR not a file, use rmdir\n");
+        return;
+    }
+    FRESULT fr = f_unlink(consolePath);
+    if (fr != FR_OK) {
+        writer.reset();
+        writer.str("ERR unlink fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    notifyFileChanged(FileChangeType::Deleted, consolePath);
+    sendStr("OK\n");
+}
+
+void cmdMkdir(const char* arg) {
+    char raw[kPathMax];
+    parsePathToken(arg, raw, sizeof(raw));
+    if (raw[0] == 0) {
+        sendStr("ERR usage: mkdir <path>\n");
+        return;
+    }
+    if (!resolvePath(raw, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    FRESULT fr = f_mkdir(consolePath);
+    if (fr != FR_OK) {
+        writer.reset();
+        writer.str("ERR mkdir fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    sendStr("OK\n");
+}
+
+void cmdRmdir(const char* arg) {
+    char raw[kPathMax];
+    parsePathToken(arg, raw, sizeof(raw));
+    if (raw[0] == 0) {
+        sendStr("ERR usage: rmdir <path>\n");
+        return;
+    }
+    if (!resolvePath(raw, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    FRESULT st = f_stat(consolePath, &lsInfo);
+    if (st != FR_OK) {
+        writer.reset();
+        writer.str("ERR rmdir fr=");
+        writer.u32((uint32_t)st);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    if (!(lsInfo.fattrib & AM_DIR)) {
+        sendStr("ERR not a directory\n");
+        return;
+    }
+    FRESULT fr = f_unlink(consolePath);
+    if (fr != FR_OK) {
+        writer.reset();
+        writer.str("ERR rmdir fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    sendStr("OK\n");
+}
+
+void cmdPushFile(const char* arg) {
     const char* p = arg;
+    char name[kPathMax];
+    uint16_t n = 0;
     while (*p == ' ' || *p == '\t') {
         ++p;
     }
-    while (*p != 0 && *p != ' ' && *p != '\t' && n < (int)sizeof(path) - 1) {
-        path[n++] = *p++;
+    while (*p != 0 && *p != ' ' && *p != '\t' && n < (int)sizeof(name) - 1) {
+        name[n++] = *p++;
     }
-    path[n] = 0;
-    if (n == 0) {
-        const char* def = "0:/samples/short.wav";
-        while (def[n] != 0) {
-            path[n] = def[n];
-            ++n;
+    name[n] = 0;
+    uint32_t bytes = 0;
+    if (n == 0 || !parseUintToken(p, &bytes) || *p != 0) {
+        sendStr("ERR usage: push <remote> <bytes>\n");
+        return;
+    }
+    if (bytes > kFilePushMaxBytes) {
+        sendStr("ERR push too big\n");
+        return;
+    }
+    if (filePushActive || filePullActive) {
+        sendStr("ERR busy\n");
+        return;
+    }
+    if (!resolvePath(name, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    // Does the target already exist? (determines Added vs Updated)
+    FileChangeType changeType = FileChangeType::Added;
+    if (f_stat(consolePath, &lsInfo) == FR_OK) {
+        changeType = FileChangeType::Updated;
+    }
+    if (f_open(&fileXferFile, consolePath, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
+        sendStr("ERR open\n");
+        return;
+    }
+    memcpy(fileXferPath, consolePath, sizeof(fileXferPath));
+    filePushRemaining = bytes;
+    if (bytes == 0) {
+        FRESULT fr = f_close(&fileXferFile);
+        if (fr != FR_OK) {
+            f_unlink(fileXferPath);
+            sendStr(kErrSd);
+        } else {
+            notifyFileChanged(changeType, fileXferPath);
+            sendStr("PUSH 0\nOK\n");
         }
-        path[n] = 0;
+        return;
     }
-
-    bool ok = romplerLoadWav(path);
-    RomplerSample& s = romplerSample();
+    filePushLastMs = HAL_GetTick();
+    filePushActive = true;
+    filePushChangeType = changeType;
     writer.reset();
-    writer.str("file ");
-    writer.str(path);
+    writer.str("PUSH ");
+    writer.u32(bytes);
     writer.ch('\n');
-    if (ok) {
-        writer.str("frames ");
-        writer.u32(s.frames);
-        writer.ch('\n');
-        writer.str("rate ");
-        writer.u32(s.sampleRate);
-        writer.str(" ch ");
-        writer.u32(s.channels);
-        writer.str(" bits ");
-        writer.u32(s.bitsPerSample);
-        writer.ch('\n');
-        writer.str("preload ");
-        writer.u32(s.preloadFrames);
-        writer.str(" stream ");
-        writer.u32(s.streaming ? 1 : 0);
-        writer.ch('\n');
-        writer.str("OK\n");
-    } else {
-        writer.str("ERR load failed stage ");
-        writer.i32(romplerLastLoadError());
-        writer.ch('\n');
-    }
     sendWriter();
+}
+
+void processFilePush() {
+    if (!filePushActive) {
+        return;
+    }
+    uint32_t now = HAL_GetTick();
+    uint32_t available = tud_cdc_available();
+    if (available == 0) {
+        if (now - filePushLastMs > kFilePushTimeoutMs) {
+            f_close(&fileXferFile);
+            f_unlink(fileXferPath);
+            filePushActive = false;
+            sendStr(kErrPushTimeout);
+        }
+        return;
+    }
+    uint32_t toRead = available > kFileChunk ? kFileChunk : available;
+    if (toRead > filePushRemaining) {
+        toRead = filePushRemaining;
+    }
+    uint32_t n = tud_cdc_read(fileXferBuf, toRead);
+    if (n == 0) {
+        return;
+    }
+    filePushLastMs = now;
+    UINT written = 0;
+    if (f_write(&fileXferFile, fileXferBuf, n, &written) != FR_OK || written != n) {
+        f_close(&fileXferFile);
+        f_unlink(fileXferPath);
+        filePushActive = false;
+        sendStr("ERR write\n");
+        return;
+    }
+    filePushRemaining -= n;
+    if (filePushRemaining == 0) {
+        FRESULT fr = f_close(&fileXferFile);
+        filePushActive = false;
+        if (fr != FR_OK) {
+            f_unlink(fileXferPath);
+            sendStr(kErrSd);
+        } else {
+            notifyFileChanged(filePushChangeType, fileXferPath);
+            sendStr("OK\n");
+        }
+    }
+}
+
+void cmdPull(const char* arg) {
+    char name[kPathMax];
+    parsePathToken(arg, name, sizeof(name));
+    if (name[0] == 0) {
+        sendStr("ERR usage: pull <path>\n");
+        return;
+    }
+    if (filePushActive || filePullActive) {
+        sendStr("ERR busy\n");
+        return;
+    }
+    if (!resolvePath(name, consolePath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    if (f_open(&fileXferFile, consolePath, FA_READ) != FR_OK) {
+        sendStr("ERR open\n");
+        return;
+    }
+    uint32_t size = (uint32_t)f_size(&fileXferFile);
+    if (size == 0) {
+        f_close(&fileXferFile);
+        sendStr("PULL 0\nOK\n");
+        return;
+    }
+    filePullRemaining = size;
+    filePullLastMs = HAL_GetTick();
+    filePullActive = true;
+    writer.reset();
+    writer.str("PULL ");
+    writer.u32(size);
+    writer.ch('\n');
+    sendWriter();
+}
+
+void processPull() {
+    if (!filePullActive) {
+        return;
+    }
+    uint32_t now = HAL_GetTick();
+    uint32_t available = tud_cdc_write_available();
+    if (available == 0) {
+        if (now - filePullLastMs > kStallMs) {
+            f_close(&fileXferFile);
+            filePullActive = false;
+            abortOutput();
+        }
+        return;
+    }
+    uint32_t toRead = available > kFileChunk ? kFileChunk : available;
+    if (toRead > filePullRemaining) {
+        toRead = filePullRemaining;
+    }
+    UINT br = 0;
+    if (f_read(&fileXferFile, fileXferBuf, toRead, &br) != FR_OK) {
+        f_close(&fileXferFile);
+        filePullActive = false;
+        sendStr("ERR read\n");
+        return;
+    }
+    uint32_t written = tud_cdc_write(fileXferBuf, br);
+    tud_cdc_write_flush();
+    if (written < br) {
+        // Rewind the bytes the host did not accept yet.
+        f_lseek(&fileXferFile, f_tell(&fileXferFile) - (FSIZE_t)(br - written));
+    }
+    filePullLastMs = now;
+    filePullRemaining -= written;
+    if (filePullRemaining == 0) {
+        f_close(&fileXferFile);
+        filePullActive = false;
+        sendStr("OK\n");
+    }
 }
 
 void startPresetDump(int timbre) {
@@ -824,7 +1218,7 @@ void finalizeBuiltinWaveform(int index, int sampleCount) {
     }
 }
 
-void cmdPush(const char* arg) {
+void cmdWave(const char* arg) {
     const char* p = arg;
     uint32_t target = 0;
     uint32_t bytes = 0;
@@ -1285,8 +1679,35 @@ void executeLine() {
         }
     } else if (strcmp(cmd, "dump") == 0) {
         cmdDump(arg);
+    } else if (strcmp(cmd, "wave") == 0) {
+        cmdWave(arg);
     } else if (strcmp(cmd, "push") == 0) {
-        cmdPush(arg);
+        cmdPushFile(arg);
+    } else if (strcmp(cmd, "pull") == 0) {
+        cmdPull(arg);
+    } else if (strcmp(cmd, "ls") == 0) {
+        startLs(arg);
+    } else if (strcmp(cmd, "sdls") == 0) {
+        // Legacy alias: default to the sample folder when no path is given.
+        const char* a = arg;
+        while (*a == ' ' || *a == '\t') {
+            ++a;
+        }
+        startLs(*a == 0 ? "0:/samples" : arg);
+    } else if (strcmp(cmd, "cd") == 0) {
+        cmdCd(arg);
+    } else if (strcmp(cmd, "pwd") == 0) {
+        if (*arg != 0) {
+            errArg("pwd");
+        } else {
+            cmdPwd();
+        }
+    } else if (strcmp(cmd, "del") == 0) {
+        cmdDel(arg);
+    } else if (strcmp(cmd, "mkdir") == 0) {
+        cmdMkdir(arg);
+    } else if (strcmp(cmd, "rmdir") == 0) {
+        cmdRmdir(arg);
     } else if (strcmp(cmd, "write") == 0) {
         cmdWrite(arg);
     } else if (strcmp(cmd, "s") == 0) {
@@ -1311,10 +1732,6 @@ void executeLine() {
         } else {
             cmdStats();
         }
-    } else if (strcmp(cmd, "sdls") == 0) {
-        cmdSdLs(arg);
-    } else if (strcmp(cmd, "romload") == 0) {
-        cmdRomLoad(arg);
     } else if (strcmp(cmd, "param") == 0) {
         if (*arg == 0) {
             sendStr("ERR usage: param set|get ...\n");
@@ -1912,6 +2329,15 @@ extern "C" void usbConsoleTask(void) {
             paramsDirty = false;
             pushActive = false;
             pushRemaining = 0;
+            if (filePushActive) {
+                f_close(&fileXferFile);
+                f_unlink(fileXferPath);
+            }
+            filePushActive = false;
+            if (lsActive) {
+                f_closedir(&navDir);
+            }
+            lsActive = false;
         }
     } else if (!wasConnected) {
         wasConnected = true;
@@ -1977,6 +2403,21 @@ extern "C" void usbConsoleTask(void) {
         return;
     }
 
+    if (filePushActive) {
+        processFilePush();
+        return;
+    }
+
+    if (filePullActive) {
+        processPull();
+        return;
+    }
+
+    if (lsActive) {
+        buildLsBatch();
+        return;
+    }
+
     if (pushActive) {
         processPush();
         return;
@@ -2000,7 +2441,7 @@ extern "C" void usbConsoleTask(void) {
             if (lineOverflow) {
                 lineOverflow = false;
                 lineLen = 0;
-                sendStr("ERR line too long, 64 max\n");
+                sendStr("ERR line too long, 128 max\n");
                 return;
             }
             if (lineLen == 0) {

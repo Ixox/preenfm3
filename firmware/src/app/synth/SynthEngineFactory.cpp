@@ -138,3 +138,11 @@ SynthEngine* SynthEngineFactory::get(SynthEngineType type, int timbreNumber) {
 Preenfm3Engine* SynthEngineFactory::getPfm3(int timbreNumber) {
     return static_cast<Preenfm3Engine*>(get(SYNTH_ENGINE_PFM3, timbreNumber));
 }
+
+void SynthEngineFactory::notifyFileChanged(FileChangeType type, const char* path) {
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            descriptors[i]->engineFor(t)->notifyFileChanged(type, path);
+        }
+    }
+}

@@ -9,8 +9,8 @@ and follows the engine contract in
 
 Scope decided with the project owner:
 
-- **One sample per timbre, pitched.** One carrier voice per timbre, like the
-  909 (`getMaxVoices() == 1`).
+- **One sample per timbre, pitched, up to 4 voices.** Each voice has its own
+  phase and stream window; the sample data is shared.
 - **One timbre only.** The engine may be active on a single timbre at a time;
   the mixer/editor rejects or replaces a second selection.
 - **One shared streaming buffer.** Short samples are preloaded fully in RAM;
@@ -110,6 +110,9 @@ Per half at 16-bit mono 47916 Hz: `2k` frames ≈ 4 KiB (≈43 ms), `4k` frames
 cache. One voice fits comfortably; this is why the engine is limited to one
 timbre.
 
+> Final shipped sizes: preload 2048 frames (4 KiB) shared + 4 voices × 2×2048
+> halves (8 KiB/voice) = **36 KiB** in `.ram_d1`.
+
 **Format decision:** 16-bit is the default. µ-law halves RAM for the same
 duration but is only needed if the benchmark forces very long halves. Buffer
 length is set by SD stall, not by format.
@@ -152,7 +155,12 @@ test of the streaming path.
 **Console command** (added to `usb_console.cpp`):
 
 - `sdls [path]` — list `0:/samples` (default) with file sizes, to confirm the
-  samples were copied.
+  samples were copied. (`ls`/`cd`/`pwd`/`push`/`del` are the general SD console
+  commands; see [preenfm3_usb_console.md](preenfm3_usb_console.md).)
+- After a `push`/`del` in `0:/samples`, the engine's `notifyFileChanged()` is
+  called with `(type, path)`. It always invalidates the cached file list; if the
+  changed file is the one currently loaded, `Updated` reloads it (new audio +
+  waveform plot) and `Deleted` clears it back to `-----`.
 
 **Measured (temporary `sdbench`, since removed):** reading `bench.wav` in 4 KB
 chunks gave **~1.12 MB/s** sustained (118 chunks / 419 ms; per-chunk min 1 ms,
@@ -202,23 +210,24 @@ Registration:
 
 - One line in [EngineList.def](../firmware/src/app/engine/EngineList.def):
   `X(ROM, rompler, RomplerEngine, 6, rompler)` (stable id **6**).
-- Descriptor magic `0x524F4D31` ("ROM1"); `displayName` `"ROM"`.
+- Descriptor magic `0x524F4D50` ("ROMP"); `displayName` `"ROMP"`.
 - `friend class RomplerEngine;` in
   [Timbre.h](../firmware/src/app/synth/Timbre.h) and
   [Voice.h](../firmware/src/app/synth/Voice.h).
 
 Sound engine:
 
-- `getMaxVoices() == 1`; `bindVoice()`/`noteOn()` claim the carrier.
-- A **built-in 256-entry sine table in flash** (no RAM) is the Phase 1 test
-  sample: fractional-phase read, linear interpolation, pitched by
-  `2^((note-root)/12)` (root note = 440 Hz).
-- `voicesNextBlock()` fills `carrier_->getSampleBlock()`, applies the envelope,
-  calls `fxAfterBlock(0,0,0)`, returns 1 while playing.
-- **Attack / Release envelope** (`ENV_ATTACK → SUSTAIN → RELEASE → IDLE`):
-  `noteOff()` starts the release and the voice frees itself when the envelope
-  reaches 0. Params 0..127 → 0..~2 s (squared curve). Defaults attack 0,
-  release 20.
+- `getMaxVoices() == ROMPLER_MAX_VOICES` (4): chords and overlapping release
+  tails play simultaneously. Each voice has its own phase and stream window.
+- The engine is **silent until a WAV is loaded** (no built-in fallback tone).
+- `voicesNextBlock()` renders every bound playing voice into its own
+  `sampleBlock_`, applies the envelope, calls `fxAfterBlock(0,0,0)` and returns
+  the number of playing voices (the framework sums them in
+  `Timbre::voicesToTimbre()`).
+- **Attack / Release envelope** (`ENV_ATTACK → SUSTAIN → RELEASE → IDLE`), per
+  voice: `noteOff()` starts the release and the voice frees itself when the
+  envelope reaches 0. Params 0..127 → 0..~2 s (squared curve). Defaults
+  attack 0, release 20.
 - Editor page exposes **Root / Level / Attack / Release** (E1..E4).
 
 **Single-timbre enforcement:** last timbre to play a note owns the engine; the
@@ -241,13 +250,12 @@ Files: `RomplerSample.h/.cpp` (shared single-instance sample + WAV loader).
   so the audio ISR never reads a half-written buffer.
 - **Playback:** read increment =
   `(sampleRate / PREENFM_FREQUENCY) * 2^((note-root)/12)` source frames per
-  output frame; linear interpolation; loop or one-shot (`loopMode`). Falls back
-  to the built-in sine when no sample is loaded.
-- **Parameters:** root note, level, attack, release, loop mode. Editor page
-  exposes them on E1..E5.
-- **Loading trigger (Phase 2):** USB console command
-  `romload [path]` (default `0:/samples/short.wav`), main-loop only. The sample
-  browser UI is Phase 4.
+  output frame; linear interpolation; loop or one-shot (`loopMode`). Silent when
+  no sample is loaded.
+- **Parameters:** root note, level, attack, release, loop mode. The editor splits
+  them across **Sample → Load / Env / Loop** sub-pages.
+- **Loading trigger:** the sample browser UI (Phase 4). The old
+  `romload` console command was removed; samples are selected on the ROM page.
 
 **Exit:** short WAVs play, pitch correctly, loop, and stop on note-off.
 
@@ -260,27 +268,52 @@ that failed to load.
 
 ### Phase 3 — Preload and streaming ✅ (done)
 
-Layout in `RomplerSample` (all in `.ram_d1`, 32 KiB total):
+Layout in `RomplerSample` (all in `.ram_d1`, 36 KiB total):
 
-- **Resident preload cache** — `ROMPLER_PRELOAD_FRAMES` = 8192 frames (16 KiB),
-  filled at load. `noteOn()`/loop-start read from it, never refetched. Looping
-  back to frame 0 is therefore instant and glitch-free.
-- **Double buffer** — two `ROMPLER_STREAM_HALF` = 4096-frame halves (16 KiB).
+- **Resident preload window** — `ROMPLER_PRELOAD_FRAMES` = 2048 frames (4 KiB),
+  **shared by all voices**. It holds frames `[preloadStart, preloadStart+frames)`
+  where `preloadStart` is the sample's **start pointer**, not necessarily 0.
+  `noteOn()` reads it from RAM, so a note always begins instantly, never on an
+  SD read. When the start pointer changes, the window is reloaded (debounced
+  300 ms, `ROMPLER_PRELOAD_DEBOUNCE_MS`) by `romplerMaintenanceTask()` in the
+  main loop — moving the encoder does not hammer the SD. Until the reload
+  completes, playback keeps using the previous window (`activeStart_` is latched
+  in `RomplerEngine`); it switches to the new start when the reload lands. If
+  the new start is still inside the current window, it is adopted immediately.
+- **Per-voice double buffer** — `ROMPLER_MAX_VOICES` (4) voices, each with two
+  `ROMPLER_STREAM_HALF` = 2048-frame halves (8 KiB per voice, 32 KiB total).
   Each half records its absolute `halfStart` and `halfValid` frame count. The
-  audio ISR reads the half covering the play head; the main loop fills the other
-  (and re-anchors the window when the head jumps, e.g. loop wrap).
+  audio ISR reads the half covering the voice's play head; the main loop fills
+  the other (and re-anchors the window when the head jumps, e.g. loop wrap).
 
-Playback (`RomplerEngine::voicesNextBlock`, ISR): reads absolute frame `i` via
-`romplerReadFrame()` (preload, then the double buffer). It publishes
-`sample.playFrame` each block so the main loop knows where to read ahead.
+Playback (`RomplerEngine::voicesNextBlock`, ISR): each voice reads absolute
+frame `i` via `romplerReadFrame(v, ...)` (preload, then that voice's double
+buffer). It publishes `voice.playFrame` each block so the main loop knows where
+to read ahead.
 
-Main loop (`RomplerEngine::mainLoopTask` → `romplerStreamTask`, only the owning
-timbre):
-- anchors the needed half at the play head (or after the preload while the head
-  is still in the preload),
-- fills it in **1024-frame chunks per iteration** (never blocks on a whole
-  half; the UI keeps running),
+Main loop (`RomplerEngine::mainLoopTask` → `romplerMaintenanceTask` +
+`romplerStreamTask`, only the owning timbre):
+- first runs `romplerMaintenanceTask()`: if a start edit has settled for 300 ms,
+  reload the preload window from the new start and latch it,
+- orders active voices by **least contiguous lookahead first**, so the
+  most-starved (fast, high-pitched) voice is refilled ahead of the others,
+- anchors the needed half at the voice's play head (or right after the preload
+  window while the head is inside it),
+- fills up to the whole remaining half, capped by a shared
+  **`ROMPLER_FILL_BUDGET_BYTES` = 8 KiB per iteration** across all voices, so a
+  single call cannot stall the UI,
 - keeps the lookahead half anchored so forward playback is seamless.
+
+**Pitch vs lookahead:** the read head advances
+`increment = (sampleRate / PREENFM_FREQUENCY) * 2^(semitones/12)` source frames
+per output frame, so a half holds `ROMPLER_STREAM_HALF / increment` output
+samples — ~43 ms at the root note but ~10 ms two octaves up. High notes therefore
+consume the buffer faster and need a higher refill rate; the 2048-frame halves
+and 8 KiB/iteration budget are sized to cover several octaves of headroom.
+
+One shared `FIL` is used for all voices (each fill seeks to that voice's source
+offset). Per-voice `FIL`s are not viable because `FF_FS_TINY=0` puts a 512-byte
+window in every `FIL` and RAM_D2C is nearly full.
 
 Underrun: if a frame is not yet buffered, `romplerReadFrame()` returns false and
 the engine outputs silence for it — never blocks the ISR.
@@ -295,27 +328,58 @@ the audio path. `FIL`/header scratch also live in `.ram_d2c`.
 one-shot and loop both stop/continue correctly. Files larger than the preload
 stream from SD for their whole length (e.g. `long.wav`, 30 s).
 
+### Stream pressure gauge
+
+`romplerObserveHead(v, head)` is called once per voice per block from
+`RomplerEngine::voicesNextBlock()` (audio ISR). It measures the contiguous valid
+frames ahead of the play head (the rest of the current half plus the following
+half when anchored and filled) and raises a peak pressure value:
+
+```
+pressure = 100 - min(lookahead, ROMPLER_STREAM_HALF) * 100 / ROMPLER_STREAM_HALF
+```
+
+It is skipped while the head is still in the resident preload (nothing can
+underrun there). A frame that is not buffered in `romplerReadFrame()` also
+raises the peak to 100% (real dropout).
+
+`EditorRompler::slowTick()` shows the **peak** of the last 256 ms window as a
+single percentage at (20, 240) in small chars (`SD 42%`), then resets it.
+**0%** = a full half (~43 ms) buffered (or nothing playing), **100%** = a voice
+ran dry. Colour: green < 50, yellow < 90, red ≥ 90. Fully-preloaded samples
+read 0%.
+
+A healthy 4-note chord on `long.wav` stays low/green; a rising or red value
+means the 2048-frame halves (and 8 KiB/iteration fill budget) are too small for
+the current main-loop load.
+
 ### Phase 4 — Editor ✅ (done)
 
-Two main-menu pages (bottom buttons): **ROM** and **EDIT**.
+Two main-menu pages (bottom buttons): **Sample** and **Arp/Fx**. The **Sample**
+menu has three sub-pages, each with its own bottom buttons.
 
-**ROM page**
+**Sample → Load**
 
 | Encoder | Control |
 |---|---|
 | E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). |
 | E2 | Root note |
-| E3 | Level |
-| E4 | Attack |
-| E5 | Release |
-| E6 | Loop (one-shot / forward) |
 
-**EDIT page**
+**Sample → Env**
+
+| Encoder | Control |
+|---|---|
+| E1 | Attack |
+| E2 | Release |
+| E3 | Level |
+
+**Sample → Loop**
 
 | Encoder | Control |
 |---|---|
 | E1 | **Start** (0–100 %) |
 | E2 | **End** (0–100 %) |
+| E3 | Loop (one-shot / forward) |
 
 Start/End are stored 0..127 (fraction of the file) and shown as %. They clamp
 immediately: playback start/loop-wrap uses `start`, one-shot/loop stop uses

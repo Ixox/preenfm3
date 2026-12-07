@@ -23,6 +23,9 @@ class Voice;
 class VoicePool;
 class SynthState;
 
+// How an SD file changed (notified to engines by the console).
+enum class FileChangeType : uint8_t { Added, Deleted, Updated };
+
 // One outgoing MIDI representation of an engine parameter change.
 struct MidiParamMessage {
     bool isNrpn;
@@ -117,6 +120,12 @@ public:
     // Called from the main loop (never the audio ISR). Engines that need slow
     // work (e.g. streaming sample data from SD) do it here, in small chunks.
     virtual void mainLoopTask() {
+    }
+
+    // A file changed on the SD card (pushed or deleted by the console).
+    // `path` is relative to the volume root, e.g. "samples/kick.wav".
+    // Engines that cache directory contents or hold the file open react here.
+    virtual void notifyFileChanged(FileChangeType type, const char* path) {
     }
 
     // Generic engine-owned parameter change (engine-specific paramId).

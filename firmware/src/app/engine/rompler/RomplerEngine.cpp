@@ -12,6 +12,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "stm32h7xx_hal.h"
+
 #include "RomplerSample.h"
 #include "SynthEngineFactory.h"
 #include "Timbre.h"
@@ -20,9 +22,7 @@
 // Single-timbre ownership: the last timbre to play a note owns the engine.
 static int romplerOwnerTimbre = -1;
 
-RomplerEngine::RomplerEngine()
-    : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), carrier_(nullptr), phase_(0.0f), envStage_(ENV_IDLE), envLevel_(0.0f),
-      attackInc_(1.0f), releaseInc_(1.0f) {
+RomplerEngine::RomplerEngine() : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), activeStart_(0) {
     memset(&params_, 0, sizeof(params_));
     params_.rootNote = 69; // A4: note A4 plays 440 Hz
     params_.level = 100;
@@ -31,16 +31,18 @@ RomplerEngine::RomplerEngine()
     params_.loopMode = ROMPLER_LOOP_FORWARD;
     params_.start = 0;
     params_.end = 127;
+    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+        voices_[i] = RomplerVoice();
+    }
 }
 
 void RomplerEngine::init(Timbre* timbre, SynthState* synthState) {
     timbre_ = timbre;
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
-    carrier_ = nullptr;
-    phase_ = 0.0f;
-    envStage_ = ENV_IDLE;
-    envLevel_ = 0.0f;
+    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+        voices_[i] = RomplerVoice();
+    }
 
     memset(&params_, 0, sizeof(params_));
     params_.rootNote = 69;
@@ -50,6 +52,7 @@ void RomplerEngine::init(Timbre* timbre, SynthState* synthState) {
     params_.loopMode = ROMPLER_LOOP_FORWARD;
     params_.start = 0;
     params_.end = 127;
+    activeStart_ = 0;
 
     // Force the shared sample state to initialise before the audio ISR uses it.
     romplerSample();
@@ -61,48 +64,83 @@ void RomplerEngine::applyParams() {
 
 void RomplerEngine::afterNewParamsLoad() {
     applyParams();
-}
-
-void RomplerEngine::stopCarrier() {
-    if (carrier_ != nullptr) {
-        carrier_->playing_ = false;
-        carrier_->released_ = false;
-        carrier_->emptyBuffer();
+    // A preset load replaces params_ (including start). Adopt it immediately:
+    // latch the active start and refresh the preload window to match.
+    activeStart_ = params_.start;
+    RomplerSample& sample = romplerSample();
+    if (sample.loaded && sample.frames > 0) {
+        uint32_t startFrame = (uint32_t)params_.start * sample.frames / 127u;
+        romplerMarkPreloadDirty(startFrame, HAL_GetTick());
     }
-    carrier_ = nullptr;
-    envStage_ = ENV_IDLE;
-    envLevel_ = 0.0f;
 }
 
-void RomplerEngine::startEnvelope() {
-    envLevel_ = 0.0f;
+int RomplerEngine::entryForVoice(Voice* voice) const {
+    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+        if (voices_[i].voice == voice) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int RomplerEngine::freeEntry() const {
+    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+        if (voices_[i].voice == nullptr) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void RomplerEngine::releaseEntry(int i) {
+    RomplerVoice& rv = voices_[i];
+    if (rv.voice != nullptr) {
+        rv.voice->playing_ = false;
+        rv.voice->released_ = false;
+        rv.voice->emptyBuffer();
+    }
+    if (rv.stream >= 0) {
+        romplerVoiceRelease(rv.stream);
+    }
+    rv = RomplerVoice();
+}
+
+void RomplerEngine::startEnvelope(int i) {
+    RomplerVoice& rv = voices_[i];
+    rv.envLevel = 0.0f;
     // Attack 0..127 -> 0..~2 s. Square the value for a nicer feel.
     const float attackSec = ((float)params_.attack / 127.0f) * ((float)params_.attack / 127.0f) * 2.0f;
     const float attackSamples = attackSec * PREENFM_FREQUENCY;
-    attackInc_ = attackSamples >= 1.0f ? (1.0f / attackSamples) : 1.0f;
-    envStage_ = ENV_ATTACK;
+    rv.attackInc = attackSamples >= 1.0f ? (1.0f / attackSamples) : 1.0f;
+    rv.envStage = ENV_ATTACK;
 }
 
-void RomplerEngine::releaseEnvelope() {
-    if (envStage_ == ENV_IDLE || envStage_ == ENV_RELEASE) {
+void RomplerEngine::releaseEnvelope(int i) {
+    RomplerVoice& rv = voices_[i];
+    if (rv.envStage == ENV_IDLE || rv.envStage == ENV_RELEASE) {
         return;
     }
     const float releaseSec = ((float)params_.release / 127.0f) * ((float)params_.release / 127.0f) * 2.0f;
     const float releaseSamples = releaseSec * PREENFM_FREQUENCY;
-    releaseInc_ = releaseSamples >= 1.0f ? (envLevel_ / releaseSamples) : envLevel_;
-    if (releaseInc_ <= 0.0f) {
-        releaseInc_ = envLevel_ > 0.0f ? envLevel_ : 1.0f;
+    rv.releaseInc = releaseSamples >= 1.0f ? (rv.envLevel / releaseSamples) : rv.envLevel;
+    if (rv.releaseInc <= 0.0f) {
+        rv.releaseInc = rv.envLevel > 0.0f ? rv.envLevel : 1.0f;
     }
-    envStage_ = ENV_RELEASE;
+    rv.envStage = ENV_RELEASE;
 }
 
 void RomplerEngine::bindVoice(Voice* voice) {
-    carrier_ = voice;
     voice->bindTimbre(timbre_);
     voice->playing_ = true;
     voice->released_ = false;
-    phase_ = 0.0f;
-    startEnvelope();
+    // Reserve an entry so noteOn() has somewhere to put this voice.
+    int i = entryForVoice(voice);
+    if (i < 0) {
+        i = freeEntry();
+    }
+    if (i >= 0) {
+        voices_[i].voice = voice;
+    }
 }
 
 void RomplerEngine::noteOn(char note, char velocity) {
@@ -110,12 +148,24 @@ void RomplerEngine::noteOn(char note, char velocity) {
         return;
     }
 
+    // Only play within one octave of the root note; beyond that the linear
+    // interpolator would alias badly, so stay silent.
+    const int semitonesFromRoot = (int)(note & 0x7f) - (int)params_.rootNote;
+    if (semitonesFromRoot < -12 || semitonesFromRoot > 12) {
+        return;
+    }
+
     // Last-played timbre takes ownership; silence the previous owner.
     if (romplerOwnerTimbre != timbreNumber_) {
         if (romplerOwnerTimbre >= 0) {
-            SynthEngine* prev = SynthEngineFactory::get(SYNTH_ENGINE_ROM, romplerOwnerTimbre);
+            SynthEngine* prev = SynthEngineFactory::get(SYNTH_ENGINE_ROMP, romplerOwnerTimbre);
             if (prev != nullptr && prev != this) {
-                static_cast<RomplerEngine*>(prev)->stopCarrier();
+                RomplerEngine* prevRom = static_cast<RomplerEngine*>(prev);
+                for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+                    if (prevRom->voices_[i].voice != nullptr) {
+                        prevRom->releaseEntry(i);
+                    }
+                }
             }
         }
         romplerOwnerTimbre = timbreNumber_;
@@ -125,172 +175,212 @@ void RomplerEngine::noteOn(char note, char velocity) {
     if (voiceIndex == -1) {
         return;
     }
+    Voice* carrier = timbre_->voices_[voiceIndex];
 
-    carrier_ = timbre_->voices_[voiceIndex];
-    carrier_->note_ = (char)(note & 0x7f);
-    carrier_->midiVelocity_ = (char)(velocity & 0x7f);
-    carrier_->playing_ = true;
-    carrier_->released_ = false;
-    phase_ = 0.0f;
-    startEnvelope();
+    int i = entryForVoice(carrier);
+    if (i < 0) {
+        i = freeEntry();
+        if (i < 0) {
+            return;
+        }
+        voices_[i].voice = carrier;
+    }
+    RomplerVoice& rv = voices_[i];
+
+    carrier->note_ = (char)(note & 0x7f);
+    carrier->midiVelocity_ = (char)(velocity & 0x7f);
+    carrier->playing_ = true;
+    carrier->released_ = false;
+
+    // (Re)acquire a stream slot and start from the sample's start frame.
+    if (rv.stream >= 0) {
+        romplerVoiceRelease(rv.stream);
+        rv.stream = -1;
+    }
+    rv.stream = romplerVoiceAcquire();
+    rv.phase = 0.0f;
+
+    RomplerSample& sample = romplerSample();
+    if (sample.loaded && sample.frames > 0) {
+        uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / 127u;
+        rv.phase = (float)startFrame;
+        romplerVoiceReset(rv.stream, startFrame);
+    }
+
+    startEnvelope(i);
 }
 
 void RomplerEngine::noteOff(char note) {
-    (void)note;
-    if (carrier_ != nullptr) {
-        carrier_->released_ = true;
-        releaseEnvelope();
+    for (int i = 0; i < ROMPLER_MAX_VOICES; i++) {
+        RomplerVoice& rv = voices_[i];
+        if (rv.voice != nullptr && rv.voice->playing_ && rv.voice->note_ == note) {
+            rv.voice->released_ = true;
+            releaseEnvelope(i);
+        }
     }
 }
 
 void RomplerEngine::killVoice(Voice* voice) {
-    if (voice == carrier_) {
-        carrier_ = nullptr;
+    int i = entryForVoice(voice);
+    if (i >= 0) {
+        releaseEntry(i);
+    } else {
+        voice->playing_ = false;
+        voice->released_ = false;
+        voice->emptyBuffer();
     }
-    voice->playing_ = false;
-    voice->released_ = false;
-    voice->emptyBuffer();
 }
 
 void RomplerEngine::noteOffVoice(Voice* voice) {
     voice->released_ = true;
-    if (voice == carrier_) {
-        releaseEnvelope();
+    int i = entryForVoice(voice);
+    if (i >= 0) {
+        releaseEnvelope(i);
     }
 }
 
 void RomplerEngine::noteOffVoiceQuick(Voice* voice) {
     voice->released_ = true;
-    if (voice == carrier_) {
-        releaseEnvelope();
+    int i = entryForVoice(voice);
+    if (i >= 0) {
+        releaseEnvelope(i);
     }
 }
 
 uint8_t RomplerEngine::voicesNextBlock() {
-    if (carrier_ == nullptr) {
-        return 0;
-    }
-
     RomplerSample& sample = romplerSample();
-    if (!sample.loaded || sample.frames == 0) {
-        // No sample loaded: the ROM engine is silent (that is expected).
-        carrier_->playing_ = false;
-        carrier_->released_ = false;
-        carrier_->emptyBuffer();
-        carrier_ = nullptr;
-        envStage_ = ENV_IDLE;
-        envLevel_ = 0.0f;
-        return 0;
-    }
-
-    const int note = carrier_->note_;
-    const float semitones = (float)(note - (int)params_.rootNote);
-    const float pitch = powf(2.0f, semitones / 12.0f);
-
-    // Read increment in source frames per output frame.
-    float increment = ((float)sample.sampleRate / PREENFM_FREQUENCY) * pitch;
-    float playStart = (float)((uint32_t)params_.start * sample.frames / 127u);
-    float playEnd = (float)((uint32_t)params_.end * sample.frames / 127u);
-    if (playEnd <= playStart) {
-        playEnd = playStart + 1.0f;
-    }
-    if (playEnd > (float)sample.frames) {
-        playEnd = (float)sample.frames;
-    }
-    // Clamp immediately when start/end move under the play head.
-    if (phase_ < playStart || phase_ >= playEnd) {
-        phase_ = playStart;
-    }
-    const float loopLen = playEnd - playStart;
-
+    const bool sampleReady = sample.loaded && sample.frames > 0;
     const bool loop = (params_.loopMode == ROMPLER_LOOP_FORWARD);
     const float amp = (float)params_.level / 127.0f;
 
-    float* out = carrier_->getSampleBlock();
-    // We are about to write real samples: clear the "all zeros" flag so a later
-    // emptyBuffer() actually zeroes the block (it is a no-op otherwise).
-    carrier_->isFullOfZero_ = false;
-    bool finished = false;
-    for (int o = 0; o < BLOCK_SIZE; o++) {
-        if (finished) {
-            // One-shot ended earlier in this block: output silence.
-            *out++ = 0.0f;
-            *out++ = 0.0f;
+    uint8_t playing = 0;
+    for (int vi = 0; vi < ROMPLER_MAX_VOICES; vi++) {
+        RomplerVoice& rv = voices_[vi];
+        Voice* voice = rv.voice;
+        if (voice == nullptr) {
             continue;
         }
-        // Advance the attack / release envelope.
-        if (envStage_ == ENV_ATTACK) {
-            envLevel_ += attackInc_;
-            if (envLevel_ >= 1.0f) {
-                envLevel_ = 1.0f;
-                envStage_ = ENV_SUSTAIN;
-            }
-        } else if (envStage_ == ENV_RELEASE) {
-            envLevel_ -= releaseInc_;
-            if (envLevel_ <= 0.0f) {
-                envLevel_ = 0.0f;
-                envStage_ = ENV_IDLE;
-            }
+        if (!voice->playing_) {
+            releaseEntry(vi);
+            continue;
+        }
+        if (!sampleReady) {
+            // No sample loaded: the ROM engine is silent (that is expected).
+            releaseEntry(vi);
+            continue;
         }
 
-        const uint32_t i = (uint32_t)phase_;
-        const float f = phase_ - (float)i;
+        const int note = voice->note_;
+        const float semitones = (float)(note - (int)params_.rootNote);
+        const float pitch = powf(2.0f, semitones / 12.0f);
 
-        float s0;
-        float s1;
-        uint32_t i0 = i;
-        uint32_t i1 = i + 1;
-        const uint32_t endFrame = (uint32_t)playEnd;
-        const uint32_t startFrame = (uint32_t)playStart;
-        if (i0 >= endFrame) {
-            i0 = endFrame - 1;
+        // Read increment in source frames per output frame.
+        float increment = ((float)sample.sampleRate / PREENFM_FREQUENCY) * pitch;
+        float playStart = (float)((uint32_t)activeStart_ * sample.frames / 127u);
+        float playEnd = (float)((uint32_t)params_.end * sample.frames / 127u);
+        if (playEnd <= playStart) {
+            playEnd = playStart + 1.0f;
         }
-        if (i1 >= endFrame) {
-            i1 = loop ? startFrame : (endFrame - 1);
+        if (playEnd > (float)sample.frames) {
+            playEnd = (float)sample.frames;
         }
-        int16_t v0 = 0;
-        int16_t v1 = 0;
-        // Underrun: if a frame is not buffered yet, output silence for it.
-        if (!romplerReadFrame(i0, v0)) {
-            v0 = 0;
-        }
-        if (!romplerReadFrame(i1, v1)) {
-            v1 = 0;
-        }
-        s0 = (float)v0 * (1.0f / 32768.0f);
-        s1 = (float)v1 * (1.0f / 32768.0f);
-        const float s = (s0 + (s1 - s0) * f) * amp * envLevel_;
-        *out++ = s; // left
-        *out++ = s; // right
-
-        phase_ += increment;
-        if (phase_ >= playEnd) {
-            if (loop) {
-                phase_ -= loopLen;
-            } else {
-                phase_ = playEnd;
-                finished = true;
+        // Clamp immediately when start/end move under the play head.
+        if (rv.phase < playStart || rv.phase >= playEnd) {
+            rv.phase = playStart;
+            // Start/end edit moved the head: the stream window must re-anchor.
+            // Mark a seek so the refill (and the pressure gauge) treat this as
+            // intentional rather than a dropout.
+            if (rv.stream >= 0) {
+                sample.voice[rv.stream].seekPending = true;
             }
         }
+        const float loopLen = playEnd - playStart;
+
+        float* out = voice->getSampleBlock();
+        // We are about to write real samples: clear the "all zeros" flag so a
+        // later emptyBuffer() actually zeroes the block (no-op otherwise).
+        voice->isFullOfZero_ = false;
+        bool finished = false;
+        for (int o = 0; o < BLOCK_SIZE; o++) {
+            if (finished) {
+                // One-shot ended earlier in this block: output silence.
+                *out++ = 0.0f;
+                *out++ = 0.0f;
+                continue;
+            }
+            // Advance the attack / release envelope.
+            if (rv.envStage == ENV_ATTACK) {
+                rv.envLevel += rv.attackInc;
+                if (rv.envLevel >= 1.0f) {
+                    rv.envLevel = 1.0f;
+                    rv.envStage = ENV_SUSTAIN;
+                }
+            } else if (rv.envStage == ENV_RELEASE) {
+                rv.envLevel -= rv.releaseInc;
+                if (rv.envLevel <= 0.0f) {
+                    rv.envLevel = 0.0f;
+                    rv.envStage = ENV_IDLE;
+                }
+            }
+
+            const uint32_t i = (uint32_t)rv.phase;
+            const float f = rv.phase - (float)i;
+
+            uint32_t i0 = i;
+            uint32_t i1 = i + 1;
+            const uint32_t endFrame = (uint32_t)playEnd;
+            const uint32_t startFrame = (uint32_t)playStart;
+            if (i0 >= endFrame) {
+                i0 = endFrame - 1;
+            }
+            if (i1 >= endFrame) {
+                i1 = loop ? startFrame : (endFrame - 1);
+            }
+            int16_t v0 = 0;
+            int16_t v1 = 0;
+            // Underrun: if a frame is not buffered yet, output silence for it.
+            if (!romplerReadFrame(rv.stream, i0, v0)) {
+                v0 = 0;
+            }
+            if (!romplerReadFrame(rv.stream, i1, v1)) {
+                v1 = 0;
+            }
+            const float s0 = (float)v0 * (1.0f / 32768.0f);
+            const float s1 = (float)v1 * (1.0f / 32768.0f);
+            const float s = (s0 + (s1 - s0) * f) * amp * rv.envLevel;
+            *out++ = s; // left
+            *out++ = s; // right
+
+            rv.phase += increment;
+            if (rv.phase >= playEnd) {
+                if (loop) {
+                    rv.phase -= loopLen;
+                } else {
+                    rv.phase = playEnd;
+                    finished = true;
+                }
+            }
+        }
+
+        // Let the main loop know where the audio head is so it can refill.
+        if (rv.stream >= 0) {
+            sample.voice[rv.stream].playFrame = (uint32_t)rv.phase;
+            romplerObserveHead(rv.stream, (uint32_t)rv.phase);
+        }
+
+        if (finished) {
+            rv.envStage = ENV_IDLE;
+        }
+
+        if (rv.envStage == ENV_IDLE) {
+            releaseEntry(vi);
+            continue;
+        }
+
+        voice->fxAfterBlock(0.0f, 0.0f, 0.0f);
+        playing++;
     }
-
-    // Let the main loop know where the audio head is so it can refill.
-    sample.playFrame = (uint32_t)phase_;
-
-    if (finished) {
-        envStage_ = ENV_IDLE;
-    }
-
-    if (envStage_ == ENV_IDLE) {
-        carrier_->playing_ = false;
-        carrier_->released_ = false;
-        carrier_->emptyBuffer();
-        carrier_ = nullptr;
-        return 0;
-    }
-
-    carrier_->fxAfterBlock(0.0f, 0.0f, 0.0f);
-    return 1;
+    return playing;
 }
 
 void RomplerEngine::noteOnMpe(uint8_t channel, uint8_t note, uint8_t velocity) {
@@ -307,8 +397,44 @@ void RomplerEngine::noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity) 
 
 void RomplerEngine::mainLoopTask() {
     // Only the owning (currently playing) timbre drives the shared stream.
-    if (timbreNumber_ == romplerOwnerTimbre && carrier_ != nullptr) {
+    if (timbreNumber_ == romplerOwnerTimbre) {
+        // Debounced preload-window reload; latch the new start once applied.
+        // `pendingStart` always reflects the latest params_.start, so the
+        // latched value is simply the current start param.
+        uint32_t appliedStart = 0;
+        if (romplerMaintenanceTask(HAL_GetTick(), appliedStart)) {
+            activeStart_ = params_.start;
+        }
         romplerStreamTask();
+    }
+}
+
+void RomplerEngine::notifyFileChanged(FileChangeType type, const char* path) {
+    if (path == nullptr) {
+        return;
+    }
+    // Only files under "samples" matter. Compare the first path component.
+    const char* slash = strchr(path, '/');
+    size_t len = slash != nullptr ? (size_t)(slash - path) : strlen(path);
+    const char* folder = ROMPLER_SAMPLE_FOLDER;
+    if (len != strlen(folder) || strncmp(path, folder, len) != 0) {
+        return;
+    }
+    romplerInvalidateSamples();
+    if (romplerLoadedPathIs(path)) {
+        if (type == FileChangeType::Updated) {
+            if (romplerReloadCurrent()) {
+                // Reloaded from disk: re-prime the preload window at the active
+                // start (debounced) so notes still begin from RAM.
+                RomplerSample& sample = romplerSample();
+                if (sample.loaded && sample.frames > 0) {
+                    uint32_t startFrame = (uint32_t)activeStart_ * sample.frames / 127u;
+                    romplerMarkPreloadDirty(startFrame, HAL_GetTick());
+                }
+            }
+        } else if (type == FileChangeType::Deleted) {
+            romplerClearCurrent();
+        }
     }
 }
 
@@ -337,12 +463,26 @@ void RomplerEngine::engineParamChanged(int paramId, int context, float oldValue,
     case 4:
         params_.loopMode = (uint8_t)(v != 0 ? ROMPLER_LOOP_FORWARD : ROMPLER_LOOP_ONESHOT);
         break;
-    case 5:
+    case 5: {
         params_.start = (uint8_t)v;
         if (params_.start >= params_.end) {
             params_.end = (uint8_t)(params_.start < 127 ? params_.start + 1 : 127);
         }
+        RomplerSample& sample = romplerSample();
+        if (sample.loaded && sample.frames > 0) {
+            uint32_t startFrame = (uint32_t)params_.start * sample.frames / 127u;
+            // If the new start is already inside the resident preload window,
+            // adopt it immediately (no SD access, no audible gap). Otherwise the
+            // window is reloaded after the debounce and activeStart_ latches then.
+            uint32_t preloadEnd = sample.preloadStart + sample.preloadFrames;
+            if (startFrame >= sample.preloadStart && startFrame < preloadEnd) {
+                activeStart_ = params_.start;
+            } else {
+                romplerMarkPreloadDirty(startFrame, HAL_GetTick());
+            }
+        }
         break;
+    }
     case 6:
         params_.end = (uint8_t)v;
         if (params_.end <= params_.start) {
@@ -370,7 +510,7 @@ int RomplerEngine::getStorageNameOffset(uint32_t magic) const {
 }
 
 const char* RomplerEngine::getStorageDefaultName() const {
-    return "ROM";
+    return "ROMP";
 }
 
 uint32_t RomplerEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const TimbreSharedParams& shared) {

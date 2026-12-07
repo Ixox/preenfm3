@@ -16,8 +16,9 @@ It is used for:
   using the DAW's MIDI flow.
 
 The protocol is line-oriented for commands and responses. Binary payloads are
-used by the `d`/`dump` targets that carry records or user tables, by the `p`
-push command, and by the screenshots (`ps`, `pc`).
+used by the `d`/`dump` targets that carry records or user tables, by the
+`wave` table command, by the `push` file upload, and by the screenshots
+(`ps`, `pc`).
 
 ## USB layout
 
@@ -380,12 +381,12 @@ Examples:
 
 - Commands are ASCII lines terminated by `\n`; `\r` is ignored.
 - The command word is case-insensitive; arguments keep their case.
-- Maximum line length is 64 characters. Overflow returns
-  `ERR line too long, 64 max`.
+- Maximum line length is 128 characters. Overflow returns
+  `ERR line too long, 128 max`.
 - Responses are lines. A command response ends with `OK` or an `ERR ...` line.
 - Unsolicited events are lines starting with `E `.
-- Only `d`/`dump` (targets that carry records), `p`, `ps` and `pc` switch to a
-  binary body.
+- Only `d`/`dump` (targets that carry records), `wave`, `push`, `pull`, `ps` and
+  `pc` switch to a binary body.
 - There is no watch/subscription state: events are broadcast while the CDC port
   is open.
 
@@ -401,11 +402,19 @@ command responses; a host must dispatch them separately.
 | `stats` | - | audio CPU, voices, TFT errors |
 | `ps` | `shot` | screenshot, raw RGB565 |
 | `pc` | - | screenshot, compressed RLE |
-| `push <target> <bytes>` | - | push a user oscillator/envelope table |
+| `wave <target> <bytes>` | - | push a user oscillator/envelope table |
 | `write <target>` | - | write one user oscillator/envelope table to SD |
 | `dump <target>` | - | dump engine params, text blocks or user tables |
 | `param set [timbre] <ord> <step>` | `s` | set one engine or common parameter |
 | `param get [timbre] <ord>` | `g` | get one engine or common parameter |
+| `ls [path]` | `sdls` | list a directory (default: cwd; `sdls` defaults to `0:/samples`) |
+| `cd [path]` | - | change the working directory (`cd` alone: `0:/`) |
+| `pwd` | - | print the working directory |
+| `del <path>` | - | delete a file (use `rmdir` for directories) |
+| `mkdir <path>` | - | create a directory |
+| `rmdir <path>` | - | remove an empty directory |
+| `push <remote> <bytes>` | - | upload a file to SD, then send `bytes` raw bytes |
+| `pull <path>` | - | download a file from SD (`PULL <bytes>` then raw bytes) |
 
 `dump` always requires an explicit target. The targets are described in
 [Binary dump](#binary-dump). `param set`/`param get` keep the optional 1-based
@@ -418,6 +427,60 @@ removed.
 `param dump` was removed: it returns `ERR param dump removed, use dump`.
 `param watch` and `param unwatch` also no longer exist:
 `ERR watch removed, use dump`.
+
+### SD navigation and file upload
+
+The console keeps a working directory, starting at `0:/`. All relative paths
+(`ls`, `cd`, `del`, `push`) are resolved against it; `.` and `..` are supported
+and paths never escape the root.
+
+Names are **8.3 only** (long file names are disabled): a base of at most 8
+characters, an extension of at most 3, and **no spaces**. `ls` shows the short
+(upper-case) name stored on the card.
+
+`ls [path]` lists a directory (default: the cwd). Each entry is one line:
+`d <name>/` for a directory or `f <name> <size>` for a file, followed by `OK`.
+`sdls` is an alias and, with no argument, defaults to `0:/samples`. A large
+directory is streamed in batches across several console task passes.
+
+`cd [path]` changes the cwd (`cd` alone goes to `0:/`); `pwd` prints it.
+`del <path>` removes a **file** (directories are rejected with
+`ERR not a file, use rmdir`); on failure it returns `ERR unlink fr=<n>`.
+`mkdir <path>` creates a directory (single level: the parent must exist);
+failure returns `ERR mkdir fr=<n>`. `rmdir <path>` removes an **empty**
+directory; a file returns `ERR not a directory` and a non-empty directory
+returns `ERR rmdir fr=<n>`.
+
+`push <remote> <bytes>` uploads a file to the SD card:
+
+```text
+push 0:/samples/kick.wav 12345
+PUSH 12345\n
+<exactly 12345 raw bytes>
+OK\n
+```
+
+The file is created or overwritten. On a write error, a 5 s idle timeout or an
+oversized request the partial file is removed and the response is
+`ERR push ...`. The maximum upload is 32 MB. After a successful upload or a
+`del`, the engines are notified with `notifyFileChanged(type, path)` — where
+`type` is Added, Deleted or Updated and `path` is relative to the volume root
+(e.g. `samples/kick.wav`) — so e.g. the ROM sample browser rescans its folder
+and reloads the file it currently has open, without a reboot.
+
+`pull <path>` downloads a file from the SD card (the mirror of `push`):
+
+```text
+pull 0:/samples/kick.wav
+PULL 12345\n
+<exactly 12345 raw bytes>
+OK\n
+```
+
+The host reads the `PULL <bytes>` header, then consumes exactly that many raw
+bytes, then expects `OK`. On a missing file it returns `ERR open`; a read error
+mid-stream returns `ERR read`. `push` and `pull` are mutually exclusive and
+return `ERR busy` while the other is active.
 
 ### Events
 
@@ -633,10 +696,18 @@ preenfm3 console 6
 - status
 - stats
 - dump <target>
-- param set [timbre] <ord> <step>  (shortcut: s)
-- param get [timbre] <ord>  (shortcut: g)
-- push <target> <bytes>
+- param set [timbre] <ord> <step>  (s)
+- param get [timbre] <ord>  (g)
+- wave <target> <bytes>  push a user table
 - write <target>
+- ls [path] / sdls [path]  list a directory
+- cd [path]  change directory
+- pwd  print working directory
+- del <path>  delete a file
+- mkdir <path>  create a directory
+- rmdir <path>  remove an empty directory
+- push <remote> <bytes>  upload a file, then raw bytes
+- pull <path>  send a file to the host
 - ps / shot  raw screenshot
 - pc  compressed screenshot
 E <timbre> <ord> <step>  event stream
@@ -707,8 +778,8 @@ Current coverage of the compact protocol:
 | Timbre names and engines | `10` | - | - | - |
 | Mixer and instrument records | `11` | no | no | no |
 | MIDI/global settings | `12` | no | no | no |
-| User oscillators | `21..26` | - | `p`/`w` | - |
-| User envelopes | `31..34` | - | `p`/`w` | - |
+| User oscillators | `21..26` | - | `wave`/`write` | - |
+| User envelopes | `31..34` | - | `wave`/`write` | - |
 | Non-PFM3 timbres (DX7, 909, BYOS) | no | no | no | no |
 
 Notes:
@@ -812,7 +883,7 @@ The page's dump state machine:
 - Auto status sends `t` every 2 or 5 seconds.
 - The raw command input passes commands through; `pc`/`c`/`compressed` request
   a compressed screenshot, `ps`/`shot` a raw one, `d`/`dump <target>` a dump,
-  and `p`/`w` the push/write commands.
+  and `wave`/`write` the table commands.
 - [updateUI()](../scripts/preenfm3-console.html#L403) enables controls only
   while connected and a dump has loaded the parameter state.
 
@@ -878,7 +949,7 @@ timbre changes.
 - **`ERR param`:** the ordinal is out of range, or the parameter is StepSeq
   (readable but not settable through the console).
 - **`ERR busy`:** the screenshot request waited for DMA2D and timed out.
-- **`ERR line too long, 64 max`:** keep commands under 64 characters.
+- **`ERR line too long, 128 max`:** keep commands under 128 characters.
 - **Page shows "Web Serial unavailable":** use Chromium/Edge desktop and serve
   from `localhost` (secure context).
 

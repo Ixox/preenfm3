@@ -13,30 +13,29 @@
 #include <stdint.h>
 
 // Phase 3 streaming layout:
-//  - a resident preload cache holds the first PRELOAD_FRAMES frames (instant
-//    note-on / loop start, never overwritten by refills);
-//  - a double buffer of two HALF-sized halves holds the rest, refilled by the
-//    main loop while the audio ISR reads the other half.
-#define ROMPLER_PRELOAD_FRAMES 8192 // 16 KiB
-#define ROMPLER_STREAM_HALF    4096 // 8 KiB per half (16 KiB total)
+//  - a resident preload window holds PRELOAD_FRAMES frames starting at the
+//    sample's start pointer (instant note-on, never overwritten by refills),
+//    shared by all voices. It is reloaded when the start pointer settles;
+//  - each voice has its own double buffer of two HALF-sized halves, refilled by
+//    the main loop while the audio ISR reads the other half.
+#define ROMPLER_MAX_VOICES     4
+#define ROMPLER_PRELOAD_FRAMES 2048 // 4 KiB (shared)
+#define ROMPLER_STREAM_HALF    2048 // 4 KiB per half, per voice (8 KiB/voice)
 
 // Waveform overview (min/max per column). Matches the oscillo width.
 #define ROMPLER_OVERVIEW_COLS 160
 
-struct RomplerSample {
-    int16_t* preload; // resident first frames (in .ram_d1)
-    uint32_t preloadFrames;
-    int16_t* stream; // 2 * ROMPLER_STREAM_HALF ring halves (in .ram_d1)
+// Max bytes read from SD per main-loop iteration across all voices, so one
+// refill call cannot stall the UI. Larger than the old 512-frame cap so a
+// high-pitched voice (fast read head) can be refilled ahead of demand.
+#define ROMPLER_FILL_BUDGET_BYTES 8192
 
-    uint32_t frames; // total frames in the file
-    uint32_t sampleRate;
-    uint8_t channels;
-    uint8_t bitsPerSample;
-    uint32_t dataOffset; // file offset of the sample data
-    bool loaded;
-    bool streaming; // true when frames > preloadFrames
+// Delay after the last start-pointer edit before the preload window reloads.
+#define ROMPLER_PRELOAD_DEBOUNCE_MS 300
 
-    // --- Streaming state (double buffer) ---
+// Per-voice streaming state: each playing voice has its own read position and
+// double buffer so chords at different pitches diverge independently.
+struct RomplerVoiceState {
     // Absolute frame index held by each half and how many frames are valid.
     uint32_t halfStart[2];
     uint16_t halfValid[2];
@@ -44,8 +43,42 @@ struct RomplerSample {
     volatile uint32_t playFrame;
     // Half currently being filled by the main loop (-1 = idle).
     int8_t fillHalf;
+    bool active;
+    // Play head jumped (start/end edit, restart): the stream window is being
+    // re-anchored. Pressure is not measured until the needed half is filled,
+    // so a deliberate seek does not read as starvation.
+    volatile bool seekPending;
+};
+
+struct RomplerSample {
+    int16_t* preload;      // resident window (in .ram_d1)
+    uint32_t preloadStart; // absolute frame of preload[0]
+    uint32_t preloadFrames;
+    int16_t* stream; // ROMPLER_MAX_VOICES * 2 * ROMPLER_STREAM_HALF (in .ram_d1)
+
+    uint32_t frames; // total frames in the file
+    uint32_t sampleRate;
+    uint8_t channels;
+    uint8_t bitsPerSample;
+    uint32_t dataOffset; // file offset of the sample data
+    bool loaded;
+    bool streaming; // true when data exists beyond the preload window
+
+    // Preload window reload (start pointer changed, debounced). Main loop only.
+    bool preloadDirty;
+    uint32_t preloadChangeMs;
+    uint32_t pendingStart; // absolute frame requested for the new window
+
+    // Shared file cursor (one FIL handle, main loop only).
     uint32_t fileFramePos; // absolute frame of the file cursor
     bool fileOpen;
+
+    // Per-voice streaming state.
+    RomplerVoiceState voice[ROMPLER_MAX_VOICES];
+
+    // Peak stream pressure (%) since the last reset. 0 = free, 100 = underrun.
+    // Written from the audio ISR, read/reset from slowTick().
+    volatile uint8_t pressureMaxPercent;
 
     // --- Waveform overview (built lazily, in columns) ---
     int8_t overviewMin[ROMPLER_OVERVIEW_COLS];
@@ -65,22 +98,58 @@ bool romplerLoadWav(const char* path);
 // Release the current sample (engine falls back to its built-in sine).
 void romplerClearSample();
 
-// Main-loop streaming step: refill the inactive half. Never blocks on audio.
+// --- Per-voice streaming context ---
+// Claim a free voice context. Returns its index (0..ROMPLER_MAX_VOICES-1) or
+// -1 if all are busy. Main loop only.
+int romplerVoiceAcquire();
+
+// Release a voice context (its double buffer becomes reusable).
+void romplerVoiceRelease(int v);
+
+// Prepare a voice context to play from absolute frame `startFrame`.
+void romplerVoiceReset(int v, uint32_t startFrame);
+
+// Request a preload-window reload starting at absolute `startFrame` (debounced;
+// no SD access here). Main loop / param-change context only.
+void romplerMarkPreloadDirty(uint32_t startFrame, uint32_t nowMs);
+
+// Main-loop maintenance: once the debounce elapses, reload the preload window
+// from `pendingStart`. Returns true when a reload just completed and provides
+// the newly applied absolute start frame in `appliedStart` (else false).
+bool romplerMaintenanceTask(uint32_t nowMs, uint32_t& appliedStart);
+
+// Main-loop streaming step: refill the inactive half of every active voice.
+// Never blocks on audio.
 void romplerStreamTask();
 
-// Absolute frame index -> mono int16 (from preload or stream buffer).
-// Returns false if the frame is not currently buffered (underrun).
-bool romplerReadFrame(uint32_t frame, int16_t& out);
+// Absolute frame index -> mono int16 for voice `v` (from preload or its stream
+// buffer). Returns false if the frame is not currently buffered (underrun).
+bool romplerReadFrame(int v, uint32_t frame, int16_t& out);
+
+// Called once per audio block per voice (ISR) to update the pressure peak.
+void romplerObserveHead(int v, uint32_t head);
+
+// Peak stream pressure (0..100) since the last romplerPressureReset().
+int romplerPressurePeak();
+
+// Clear the pressure peak (called from slowTick after it is displayed).
+void romplerPressureReset();
 
 // Last load result for diagnostics: 0 = OK, >0 = failure stage, <0 = -FRESULT.
 int romplerLastLoadError();
 
 // --- Sample browser (0:/samples) ---
 #define ROMPLER_MAX_FILES 32
+// Folder name relative to the volume root, as used by notifyFileChanged().
+#define ROMPLER_SAMPLE_FOLDER "samples"
 
 // (Re)scan 0:/samples for .wav files. Returns the number of files found.
 // Main loop only (uses FatFs).
 int romplerScanSamples();
+
+// Mark the cached file list stale so the next romplerSampleCount() rescans.
+// No SD access, so it is safe to call from the console (main loop).
+void romplerInvalidateSamples();
 
 // Number of files found by the last scan (0 if never scanned).
 int romplerSampleCount();
@@ -93,6 +162,20 @@ int romplerCurrentSample();
 
 // Load file `index` from the scanned list. Main loop only.
 bool romplerLoadSample(int index);
+
+// True if the loaded sample's path matches `relPath` (relative to the volume
+// root, e.g. "samples/kick.wav"). Main loop only.
+bool romplerLoadedPathIs(const char* relPath);
+
+// Reload the currently loaded sample from disk (re-reads header + buffers).
+// Main loop only.
+bool romplerReloadCurrent();
+
+// Unload the current sample (engine goes silent, browser shows "-----").
+void romplerClearCurrent();
+
+// Bumped on every successful load and on clear, so the UI can refresh.
+uint16_t romplerLoadGeneration();
 
 // --- Waveform overview (lazy) ---
 // Reset the overview to "not built" (done at load).

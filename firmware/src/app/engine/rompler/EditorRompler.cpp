@@ -22,7 +22,19 @@
 #include "Timbre.h"
 
 static const char* const romplerInfoLines[] = {
-    "ROM sample player", "", "E1: pick a sample", "in 0:/samples", "", "WAV 8/16/24/32 bit", nullptr,
+    "4 voices polyphony",
+    "",
+    "Stream your samples direct",
+    "from the SD card, monitor",
+    "the SD pressure indicator.",
+    "",
+    "Use preferably",
+    "32KHz/16bits/PCM",
+    "for better performance.",
+    "",
+    "Use web editor to",
+    "manage your library.",
+    nullptr,
 };
 
 static void printFixed(FirmwareTftDisplay* tft, const char* text, int width) {
@@ -39,36 +51,43 @@ static void printFixed(FirmwareTftDisplay* tft, const char* text, int width) {
 }
 
 // clang-format off
-static const struct EditorPageState romplerState = {
-    "Sample",
-    { { EditorSlotKind::Action, 0, 0 }, BUTTON_SIMPLE_PARAM(0, 0), BUTTON_SIMPLE_PARAM(1, 0),
-      BUTTON_SIMPLE_PARAM(2, 0), BUTTON_SIMPLE_PARAM(3, 0), BUTTON_SIMPLE_PARAM(4, 0) }
-};
-
-static const struct EditorPageState romplerEditState = {
-    "Edit",
-    { BUTTON_SIMPLE_PARAM(5, 0), BUTTON_SIMPLE_PARAM(6, 0), BUTTON_EMPTY(),
+// "Load": sample browser + Root note.
+static const struct EditorPageState romplerLoadState = {
+    "Load",
+    { { EditorSlotKind::Action, 0, 0 }, BUTTON_SIMPLE_PARAM(0, 0), BUTTON_EMPTY(),
       BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
-static const struct EditorPageButton romplerButton = {
-    "ROM", BUTTONID_ENGINE_PAGE_1, 1, { &romplerState }
+// "Env": amplitude envelope.
+static const struct EditorPageState romplerEnvState = {
+    "Env",
+    { BUTTON_SIMPLE_PARAM(2, 0), BUTTON_SIMPLE_PARAM(3, 0), BUTTON_SIMPLE_PARAM(1, 0),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
-static const struct EditorPageButton romplerEditButton = {
-    "EDIT", BUTTONID_ENGINE_PAGE_2, 1, { &romplerEditState }
+// "Loop": start/end markers + loop mode.
+static const struct EditorPageState romplerLoopState = {
+    "Loop",
+    { BUTTON_SIMPLE_PARAM(5, 0), BUTTON_SIMPLE_PARAM(6, 0), BUTTON_SIMPLE_PARAM(4, 0),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
+};
+
+static const struct EditorPageButton romplerLoadButton = {
+    "Load", BUTTONID_ENGINE_PAGE_1, 1, { &romplerLoadState }
+};
+
+static const struct EditorPageButton romplerEnvButton = {
+    "Env", BUTTONID_ENGINE_PAGE_2, 1, { &romplerEnvState }
+};
+
+static const struct EditorPageButton romplerLoopButton = {
+    "Loop", BUTTONID_ENGINE_PAGE_3, 1, { &romplerLoopState }
 };
 
 static const struct EditorMenu romplerMenu = {
-    "ROM",
-    1,
-    { &romplerButton }
-};
-
-static const struct EditorMenu romplerEditMenu = {
-    "EDIT",
-    1,
-    { &romplerEditButton }
+    "Sample",
+    3,
+    { &romplerLoadButton, &romplerEnvButton, &romplerLoopButton }
 };
 // clang-format on
 
@@ -116,7 +135,7 @@ EditorRompler::EditorRompler() {
     theme_.oscilloW = 124;
     theme_.oscilloH = 80;
 
-    theme_.meterRect.x = 170;
+    theme_.meterRect.x = 185;
     theme_.meterRect.y = 160;
     theme_.meterRect.w = 15;
     theme_.meterRect.h = 80;
@@ -132,25 +151,22 @@ void EditorRompler::init(ScreenEditor* parent, SynthState* synthState, FirmwareT
 }
 
 SynthEngineType EditorRompler::getEngineType() const {
-    return SYNTH_ENGINE_ROM;
+    return SYNTH_ENGINE_ROMP;
 }
 
 const char* EditorRompler::getTitleText() const {
-    return "ROM";
+    return "PFM3 Rompler";
 }
 
 const struct EditorMenu* EditorRompler::getEngineMenu(int page) const {
     if (page == 0) {
         return &romplerMenu;
     }
-    if (page == 1) {
-        return &romplerEditMenu;
-    }
     return nullptr;
 }
 
 int EditorRompler::getCommonPage(int page) const {
-    if (page == 2) {
+    if (page == 1) {
         return COMMON_PAGE_ARP_FX;
     }
     return COMMON_PAGE_NONE;
@@ -308,9 +324,10 @@ void EditorRompler::displayParamValue(int encoder, TFT_COLOR color) {
         if (cur < 0 || name[0] == 0) {
             tft_->print("-----");
         } else {
+            // Show the base name only (drop the ".wav" extension).
             char buf[6];
             int k = 0;
-            while (k < 5 && name[k] != 0) {
+            while (k < 5 && name[k] != 0 && name[k] != '.') {
                 buf[k] = name[k];
                 k++;
             }
@@ -498,14 +515,72 @@ void EditorRompler::buttonPressed(int button) {
 }
 
 void EditorRompler::slowTick() {
-    // Runs in the SysTick ISR: no SD I/O or TFT drawing here. The waveform
-    // overview is built in mainLoopTask() (thread mode) instead.
+    // Runs in the SysTick ISR: no SD I/O or blocking work here. Only queue TFT
+    // actions. Show the peak stream pressure of the last window, then reset it.
+    int pct = romplerPressurePeak();
+
+    TFT_COLOR color = COLOR_GREEN;
+    if (pct >= 90) {
+        color = COLOR_RED;
+    } else if (pct >= 50) {
+        color = COLOR_YELLOW;
+    }
+
+    char buf[23];
+    int n = 0;
+    buf[n++] = 'S';
+    buf[n++] = 'D';
+    buf[n++] = ' ';
+    buf[n++] = 'P';
+    buf[n++] = 'r';
+    buf[n++] = 'e';
+    buf[n++] = 's';
+    buf[n++] = 's';
+    buf[n++] = 'u';
+    buf[n++] = 'r';
+    buf[n++] = 'e';
+    buf[n++] = ':';
+    buf[n++] = ' ';
+    if (pct >= 100) {
+        buf[n++] = '1';
+        buf[n++] = '0';
+        buf[n++] = '0';
+    } else {
+        if (pct >= 10) {
+            buf[n++] = (char)('0' + pct / 10);
+        }
+        buf[n++] = (char)('0' + pct % 10);
+    }
+    buf[n++] = '%';
+    buf[n++] = ' ';
+    buf[n++] = ' ';
+    buf[n] = 0;
+
+    tft_->setCursorInPixel(60, 246);
+    tft_->setCharBackgroundColor(getTheme().backgroundColor);
+    tft_->setCharColor(color);
+    tft_->printSmallChars(buf);
+
+    // Reset the peak after it has been displayed (next slowTick starts fresh).
+    romplerPressureReset();
 }
 
 void EditorRompler::mainLoopTask() {
 #if !ROMPLER_WAVEFORM_ENABLED
     return;
 #endif
+    // A sample was reloaded or cleared (e.g. console push/delete): redraw.
+    uint16_t gen = romplerLoadGeneration();
+    if (gen != lastLoadGen_) {
+        lastLoadGen_ = gen;
+        waveformDirty_ = true;
+        // Refresh the browser name field, but only when encoder 0 is the
+        // sample browser (i.e. the ROM main page is showing).
+        if (slotForEncoder(0).kind == EditorSlotKind::Action) {
+            displayParamValue(0, COLOR_WHITE);
+        }
+    }
+
     // Build the waveform overview lazily and paint it in small steps so the UI
     // never stalls. Skip while the TFT action ring is busy.
     if (tft_->getNumberOfPendingActions() >= 100) {
@@ -542,7 +617,7 @@ void EditorRompler::mainLoopTask() {
 }
 
 static const EditorInfo romplerInfo = {
-    "ROM",
+    "PFM3 Rompler",
     romplerInfoLines,
 };
 

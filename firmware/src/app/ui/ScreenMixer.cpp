@@ -124,7 +124,7 @@ const struct Pfm3MixerButtonState engineButtonState = {
         {0, 0, 1, DISPLAY_TYPE_STRINGS, nullptr}
 };
 
-const struct Pfm3MixerButton voiceButton = {
+const struct Pfm3MixerButton engineButton = {
   "Inst",
   2,
   { &engineButtonState, &voiceButtonState }
@@ -269,7 +269,7 @@ struct Pfm3MixerButton globalButton = {
 
 
 const struct PfmMixerMenu mixerMenu = {
-      { &volumeButton, &voiceButton, &outButton, &midiButton, &scalaButton, &globalButton }
+      { &engineButton, &volumeButton, &outButton, &midiButton, &scalaButton, &globalButton }
 };
 // clang-format on
 
