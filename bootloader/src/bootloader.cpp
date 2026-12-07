@@ -33,10 +33,6 @@ FirmwareFile firmwares;
 #define BLOCK_SIZE_UINT8  (BLOCK_SIZE_UINT32 * 4)
 __attribute__((section(".ram_d2"))) uint32_t d2Buffer[BLOCK_SIZE_UINT32];
 
-char sdAccessAnimation[4] = {'-', '\\', '|', '/'};
-uint32_t writeAnimationIndex = 0;
-uint32_t readAnimationIndex = 0;
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -59,10 +55,8 @@ uint32_t fileSelect = 0;
 int32_t button = -1;
 uint32_t sdError = 0;
 
-extern int32_t readDisplayCounter;
-int32_t readDisplayCounterAnim = 0;
-extern int32_t writeDisplayCounter;
-int32_t writeDisplayCounterAnim = 0;
+extern uint32_t readByteCount;
+extern uint32_t writeByteCount;
 
 // Centred status popup: black panel with a 1px white border, plus a green
 // progress bar with a white outline for the format/flash messages.
@@ -133,6 +127,64 @@ static void popupBarSet(int percent) {
         tft.fillArea(BAR_X + barFilledPx, BAR_Y, target - barFilledPx, BAR_H, COLOR_GREEN);
         barFilledPx = target;
     }
+}
+
+static uint32_t bytesToKb(uint32_t bytes) {
+    return bytes / 1024u;
+}
+
+// Small-font cell metrics.
+#define SMALL_CW Font_Small.stepX
+#define SMALL_CH Font_Small.stepY
+
+// Field widths, sized for the largest value: "999999 KB" and "999 KB/s".
+#define KB_FIELD_W   9
+#define RATE_FIELD_W 8
+
+// Two-column stats layout: end cell (exclusive) of each column and row cells.
+static const uint8_t STAT_READ_END = 13;
+static const uint8_t STAT_WRITE_END = 25;
+static const uint8_t STAT_ROW_HEADER = 9;
+static const uint8_t STAT_ROW_KB = 10;
+static const uint8_t STAT_ROW_RATE = 11;
+
+// Pads the leading part of a field with spaces so a shorter value overwrites a
+// longer previous one. Avoids fillArea (which flickers on the shared TFT).
+static void padField(uint8_t endCell, uint8_t fieldW, int len, uint8_t y) {
+    tft.setCharBackgroundColor(COLOR_BLACK);
+    tft.setCursorSmallChar((uint8_t)(endCell - fieldW), y);
+    for (int i = 0; i < fieldW - len; i++) {
+        tft.printSmallChar(' ');
+    }
+}
+
+// Right-aligned "text" ending just before endCell.
+static void printFieldText(const char* s, uint8_t endCell, uint8_t y, TFT_COLOR color) {
+    const int len = textLen(s);
+    padField(endCell, KB_FIELD_W, len, y);
+    tft.setCursorSmallChar((uint8_t)(endCell - len), y);
+    tft.setCharColor(color);
+    tft.printSmallChars(s);
+}
+
+// Right-aligned "N KB" ending just before endCell.
+static void printKbValue(uint32_t kb, uint8_t endCell, uint8_t y, TFT_COLOR color) {
+    const int len = intDigits((int)kb) + 3; // " KB"
+    padField(endCell, KB_FIELD_W, len, y);
+    tft.setCursorSmallChar((uint8_t)(endCell - len), y);
+    tft.setCharColor(color);
+    tft.printSmallChar((int)kb);
+    tft.printSmallChars(" KB");
+}
+
+// Right-aligned "N KB/s" ending just before endCell.
+static void printKbRate(uint32_t kb, uint8_t endCell, uint8_t y, TFT_COLOR color) {
+    const int len = intDigits((int)kb) + 5; // " KB/s"
+    padField(endCell, RATE_FIELD_W, len, y);
+    tft.setCursorSmallChar((uint8_t)(endCell - len), y);
+    tft.setCharColor(color);
+    tft.printSmallChar((int)kb);
+    tft.printSmallChars(" KB/s");
 }
 
 static void popupError(const char* label, int code) {
@@ -533,6 +585,24 @@ void SDCardAccess() {
     tft.setCursor(2, 14);
     tft.print("Press MENU to exit");
 
+    readByteCount = 0;
+    writeByteCount = 0;
+    uint32_t lastReadKb = 0xFFFFFFFFu;
+    uint32_t lastWriteKb = 0xFFFFFFFFu;
+    uint32_t lastReadRate = 0xFFFFFFFFu;
+    uint32_t lastWriteRate = 0xFFFFFFFFu;
+    uint32_t lastRefreshMillis = pfm3Millis;
+    uint32_t lastReadRateBytes = 0;
+    uint32_t lastWriteRateBytes = 0;
+    uint32_t lastRateTick = HAL_GetTick();
+
+    printFieldText("read", STAT_READ_END, STAT_ROW_HEADER, COLOR_WHITE);
+    printFieldText("write", STAT_WRITE_END, STAT_ROW_HEADER, COLOR_WHITE);
+    printKbValue(0, STAT_READ_END, STAT_ROW_KB, COLOR_GREEN);
+    printKbValue(0, STAT_WRITE_END, STAT_ROW_KB, COLOR_RED);
+    printKbRate(0, STAT_READ_END, STAT_ROW_RATE, COLOR_GREEN);
+    printKbRate(0, STAT_WRITE_END, STAT_ROW_RATE, COLOR_RED);
+
     usbInit();
 
     tft.setCharColor(COLOR_GRAY);
@@ -540,43 +610,43 @@ void SDCardAccess() {
     // Exit when MENU button is pressed
     while (getButtonPressed() != 6) {
 
-        HAL_Delay(2);
         usbTask();
 
-        // Animation while displaying R and W
-        if (readDisplayCounter > 0) {
-            if ((readDisplayCounterAnim % 50) == 0) {
-                tft.setCharColor(COLOR_GREEN);
-                tft.setCursor(9, 5);
-                tft.print("R");
-                readAnimationIndex = (readAnimationIndex + 1) % 4;
-                tft.print((char)sdAccessAnimation[readAnimationIndex]);
-            }
-            readDisplayCounterAnim++;
-            readDisplayCounter--;
-        } else if (readDisplayCounter == 0) {
-            tft.setCursor(9, 5);
-            tft.print("  ");
-            // Last one not to enter any tft.print
-            readDisplayCounter--;
-            readDisplayCounterAnim = 0;
-        }
+        if ((pfm3Millis - lastRefreshMillis) >= 200) {
+            lastRefreshMillis = pfm3Millis;
 
-        if (writeDisplayCounter > 0) {
-            if ((writeDisplayCounterAnim % 50) == 0) {
-                tft.setCharColor(COLOR_RED);
-                tft.setCursor(11, 5);
-                tft.print("W");
-                writeAnimationIndex = (writeAnimationIndex + 1) % 4;
-                tft.print((char)sdAccessAnimation[writeAnimationIndex]);
+            // Windowed read/write rates.
+            const uint32_t nowTick = HAL_GetTick();
+            const uint32_t dt = nowTick - lastRateTick;
+            uint32_t readRate = 0;
+            uint32_t writeRate = 0;
+            if (dt > 0) {
+                readRate = (uint32_t)(((uint64_t)(readByteCount - lastReadRateBytes) * 1000u) / ((uint64_t)dt * 1024u));
+                writeRate = (uint32_t)(((uint64_t)(writeByteCount - lastWriteRateBytes) * 1000u) / ((uint64_t)dt * 1024u));
             }
-            writeDisplayCounterAnim++;
-            writeDisplayCounter--;
-        } else if (writeDisplayCounter == 0) {
-            tft.setCursor(11, 5);
-            tft.print("  ");
-            writeDisplayCounter--;
-            writeDisplayCounterAnim = 0;
+            lastReadRateBytes = readByteCount;
+            lastWriteRateBytes = writeByteCount;
+            lastRateTick = nowTick;
+
+            const uint32_t readKb = bytesToKb(readByteCount);
+            if (readKb != lastReadKb) {
+                printKbValue(readKb, STAT_READ_END, STAT_ROW_KB, COLOR_GREEN);
+                lastReadKb = readKb;
+            }
+            if (readRate != lastReadRate) {
+                printKbRate(readRate, STAT_READ_END, STAT_ROW_RATE, COLOR_GREEN);
+                lastReadRate = readRate;
+            }
+
+            const uint32_t writeKb = bytesToKb(writeByteCount);
+            if (writeKb != lastWriteKb) {
+                printKbValue(writeKb, STAT_WRITE_END, STAT_ROW_KB, COLOR_RED);
+                lastWriteKb = writeKb;
+            }
+            if (writeRate != lastWriteRate) {
+                printKbRate(writeRate, STAT_WRITE_END, STAT_ROW_RATE, COLOR_RED);
+                lastWriteRate = writeRate;
+            }
         }
     }
 

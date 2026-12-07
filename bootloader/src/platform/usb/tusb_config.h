@@ -20,8 +20,10 @@ extern "C" {
 #endif
 
 /* Mass storage: SD card exposed as a single SCSI LUN. */
-#define CFG_TUD_MSC            1
-#define CFG_TUD_MSC_EP_BUFSIZE 512
+#define CFG_TUD_MSC 1
+/* 32 KB lets each callback cover up to 64 blocks, so reads can be batched
+   into a single CMD18 transaction instead of one CMD17 per 512-byte block. */
+#define CFG_TUD_MSC_EP_BUFSIZE 32768
 
 #define CFG_TUD_AUDIO  0
 #define CFG_TUD_MIDI   0

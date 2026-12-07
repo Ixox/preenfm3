@@ -1,4 +1,5 @@
 #include "adafruit_802_sd.h"
+#include "stm32h7xx_hal.h"
 #include "tusb.h"
 
 #include <string.h>
@@ -6,14 +7,18 @@
 #define MSC_BLOCK_SIZE 512U
 #define SD_DATATIMEOUT ((uint32_t)100000000)
 
-int32_t readDisplayCounter = 0;
-int32_t writeDisplayCounter = 0;
+uint32_t readByteCount = 0;
+uint32_t writeByteCount = 0;
 
 extern bool dmaForSDAccess;
 
 /* The SD driver uses DMA, so the buffer must be in DMA-accessible SRAM.
    TinyUSB's MSC endpoint buffer lives in DTCM, which DMA cannot reach. */
 __attribute__((section(".ram_d2"), aligned(4))) static uint32_t bounce[MSC_BLOCK_SIZE / 4];
+
+/* DMA-safe staging buffer for batched multi-block reads (CMD18). */
+#define READ_BATCH_BLOCKS (CFG_TUD_MSC_EP_BUFSIZE / MSC_BLOCK_SIZE)
+__attribute__((section(".ram_d2"), aligned(4))) static uint32_t readBatch[CFG_TUD_MSC_EP_BUFSIZE / 4];
 
 /* Cache the capacity: reading the CSD over SPI from the USB control callback
    is slow and can fail, which used to report garbage to the host. */
@@ -68,7 +73,8 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
     uint32_t addr = lba;
     uint32_t off = offset;
 
-    while (remaining > 0U) {
+    /* Partial first block (normally offset is 0 for 512-byte blocks). */
+    if (off != 0U) {
         uint32_t chunk = MSC_BLOCK_SIZE - off;
         if (chunk > remaining) {
             chunk = remaining;
@@ -83,7 +89,42 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
         off = 0U;
     }
 
-    readDisplayCounter = 500;
+    /* Batched multi-block reads: one CMD18 per chunk of whole blocks. */
+    while (remaining >= MSC_BLOCK_SIZE) {
+        uint32_t blocks = remaining / MSC_BLOCK_SIZE;
+        if (blocks > READ_BATCH_BLOCKS) {
+            blocks = READ_BATCH_BLOCKS;
+        }
+        if (blocks > 1U) {
+            if (PFM3_SD_ReadBlocksMulti(readBatch, addr, blocks, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+                /* Multi-block path failed: fall back to single-block reads. */
+                for (uint32_t b = 0; b < blocks; b++) {
+                    if (PFM3_SD_ReadBlocks((uint32_t*)((uint8_t*)readBatch + b * MSC_BLOCK_SIZE), addr + b, 1, SD_DATATIMEOUT,
+                                           dmaForSDAccess) != BSP_ERROR_NONE) {
+                        return -1;
+                    }
+                }
+            }
+        } else {
+            if (PFM3_SD_ReadBlocks(readBatch, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+                return -1;
+            }
+        }
+        memcpy(dst, readBatch, blocks * MSC_BLOCK_SIZE);
+        dst += blocks * MSC_BLOCK_SIZE;
+        remaining -= blocks * MSC_BLOCK_SIZE;
+        addr += blocks;
+    }
+
+    /* Trailing partial block (normally none). */
+    if (remaining > 0U) {
+        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            return -1;
+        }
+        memcpy(dst, bounce, remaining);
+    }
+
+    readByteCount += bufsize;
     return (int32_t)bufsize;
 }
 
@@ -94,15 +135,14 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
     uint32_t addr = lba;
     uint32_t off = offset;
 
-    while (remaining > 0U) {
+    /* Partial first block: read-modify-write a single block. */
+    if (off != 0U) {
         uint32_t chunk = MSC_BLOCK_SIZE - off;
         if (chunk > remaining) {
             chunk = remaining;
         }
-        if (off != 0U || chunk != MSC_BLOCK_SIZE) {
-            if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
-                return -1;
-            }
+        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            return -1;
         }
         memcpy((uint8_t*)bounce + off, src, chunk);
         if (PFM3_SD_WriteBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
@@ -114,6 +154,44 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         off = 0U;
     }
 
+    /* Batched multi-block writes: copy into the D2 buffer, then one CMD25. */
+    while (remaining >= MSC_BLOCK_SIZE) {
+        uint32_t blocks = remaining / MSC_BLOCK_SIZE;
+        if (blocks > READ_BATCH_BLOCKS) {
+            blocks = READ_BATCH_BLOCKS;
+        }
+        memcpy(readBatch, src, blocks * MSC_BLOCK_SIZE);
+        if (blocks > 1U) {
+            if (PFM3_SD_WriteBlocksMulti(readBatch, addr, blocks, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+                /* Multi-block path failed: fall back to single-block writes. */
+                for (uint32_t b = 0; b < blocks; b++) {
+                    if (PFM3_SD_WriteBlocks((uint32_t*)((uint8_t*)readBatch + b * MSC_BLOCK_SIZE), addr + b, 1, SD_DATATIMEOUT,
+                                            dmaForSDAccess) != BSP_ERROR_NONE) {
+                        return -1;
+                    }
+                }
+            }
+        } else {
+            if (PFM3_SD_WriteBlocks(readBatch, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+                return -1;
+            }
+        }
+        src += blocks * MSC_BLOCK_SIZE;
+        remaining -= blocks * MSC_BLOCK_SIZE;
+        addr += blocks;
+    }
+
+    /* Trailing partial block: read-modify-write. */
+    if (remaining > 0U) {
+        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            return -1;
+        }
+        memcpy(bounce, src, remaining);
+        if (PFM3_SD_WriteBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            return -1;
+        }
+    }
+
     uint32_t timeout = 100000U;
     while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
         if (timeout-- == 0U) {
@@ -121,6 +199,6 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         }
     }
 
-    writeDisplayCounter = 500;
+    writeByteCount += bufsize;
     return (int32_t)bufsize;
 }

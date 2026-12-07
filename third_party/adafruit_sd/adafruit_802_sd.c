@@ -239,6 +239,7 @@ static HAL_StatusTypeDef SD_IO_WriteReadData(const uint8_t* DataIn, uint8_t* Dat
 
 // PFM3 spi2 must work in IT mode to avoid disabling the IRQ
 volatile uint32_t spi2TransferState = 1;
+extern SPI_HandleTypeDef sd_spi2;
 
 void spi2TransferComplete() {
     // Make the DMA RX writes visible before the polling code reads the buffer.
@@ -418,12 +419,110 @@ error:
 }
 
 /**
- * Xavier Hosxe : this comes from STM32CubeL4
- * moved and modified a little to have it working.
- * This replace the original adafruit methods which are BUGGY !!!!
- *
+ * @brief  Reads multiple blocks in a single CMD18 transaction, in polling mode.
+ *         The card streams all blocks with CS held low. The transfer is ended
+ *         by aborting CS and issuing CMD12 (STOP_TRANSMISSION), which is
+ *         supported by every SPI-mode card (unlike CMD23).
+ * @param  pData: Pointer to the buffer that will contain the data to receive
+ * @param  ReadAddr: Address from where data is to be read. Counted in blocks.
+ * @param  NumOfBlocks: Number of SD blocks to read (must be > 1)
+ * @param  Timeout: Compatibility with BSP implementation (unused)
+ * @retval SD status
+ */
+int32_t PFM3_SD_ReadBlocksMulti(uint32_t* pData, uint32_t ReadAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+    uint32_t offset = 0;
+    uint32_t addr;
+    int32_t retr = BSP_ERROR_PERIPH_FAILURE;
+    uint32_t response;
+    uint16_t BlockSize = 512;
+    uint8_t flag_SDHC = (CardType == ADAFRUIT_802_CARD_SDHC ? 1 : 0);
+
+    /* Set the block length once after init (1 command instead of one per call). */
+    if (!blockLenSet) {
+        response = SD_SendCmd(SD_CMD_SET_BLOCKLEN, BlockSize, 0xFF, SD_ANSWER_R1_EXPECTED);
+        SD_IO_CSState(1);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        if (response != SD_R1_NO_ERROR) {
+            return PFM3_SD_ReadBlocks(pData, ReadAddr, NumOfBlocks, Timeout, useDMA);
+        }
+        blockLenSet = 1;
+    }
+
+    /* Keep the MOSI line high while clocking in the data (see read note). */
+    uint32_t* dummySector32 = (uint32_t*)dummySector;
+    for (int s = 0; s < 128; s++) {
+        dummySector32[s] = 0xFFFFFFFF;
+    }
+
+    addr = (ReadAddr * ((flag_SDHC == 1) ? 1 : BlockSize));
+
+    /* Send CMD18 (SD_CMD_READ_MULT_BLOCK) once for the whole burst. */
+    response = SD_SendCmd(SD_CMD_READ_MULT_BLOCK, addr, 0xFF, SD_ANSWER_R1_EXPECTED);
+    if (response != SD_R1_NO_ERROR) {
+        SD_IO_CSState(1);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        return PFM3_SD_ReadBlocks(pData, ReadAddr, NumOfBlocks, Timeout, useDMA);
+    }
+
+    while (NumOfBlocks--) {
+        /* Each block starts with the same data token. */
+        if (SD_WaitData(SD_TOKEN_START_DATA_MULTIPLE_BLOCK_READ) != BSP_ERROR_NONE) {
+            goto stop;
+        }
+
+        if (useDMA) {
+            spi2TransferState = 0;
+            uint32_t busyTimeout = 10000U;
+            while (SD_IO_WriteReadData_DMA(dummySector, (uint8_t*)pData + offset, BlockSize) == HAL_BUSY) {
+                if (busyTimeout-- == 0U) {
+                    HAL_SPI_Abort(&sd_spi2);
+                    goto stop;
+                }
+                HAL_Delay(1);
+            }
+            uint32_t timeout = 100000U;
+            while (spi2TransferState == 0) {
+                if (timeout-- == 0U) {
+                    HAL_SPI_Abort(&sd_spi2);
+                    goto stop;
+                }
+            }
+        } else {
+            SD_IO_WriteReadData(dummySector, (uint8_t*)pData + offset, BlockSize);
+        }
+
+        offset += BlockSize;
+
+        /* CRC bytes (ignored, but required by SD). */
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+    }
+
+    retr = BSP_ERROR_NONE;
+
+stop:
+    /* Terminate the multi-block read. The card may already be streaming the
+       next block (token + 512 data + 2 CRC), so send CMD12 with CS still low
+       and then clock enough dummy bytes to drain that in-flight block. This
+       leaves the card idle for the next transaction; without the drain the
+       next CMD18 starts misaligned and returns corrupted data. */
+    SD_SendCmd(SD_CMD_STOP_TRANSMISSION, 0U, 0xFFU, SD_ANSWER_R1_EXPECTED);
+    {
+        uint8_t tx = SD_DUMMY_BYTE;
+        uint8_t rx;
+        for (int i = 0; i < 600; i++) {
+            BSP_SPI_SendRecv(&tx, &rx, 1);
+        }
+    }
+    SD_IO_CSState(1);
+    SD_IO_WriteByte(SD_DUMMY_BYTE);
+    return retr;
+}
+
+/**
  * @brief  Writes block(s) to a specified address in the SD card, in polling mode.
- * @param  pData: Pointer to the buffer that will contain the data to transmit
+ * @param  pData: Pointer to the buffer that will contain
+ * the data to transmit
  * @param  WriteAddr: Address from where data is to be written. The address is counted
  *                   in blocks of 512bytes
  * @param  NumOfBlocks: Number of SD blocks to write
@@ -511,9 +610,148 @@ error:
 }
 
 /**
+ * @brief  Reads the write data-response token and waits for the card to finish
+ *         programming, WITHOUT toggling CS (needed between blocks of a
+ *         multi-block write).
+ * @retval BSP status
+ */
+static int32_t SD_GetDataResponseKeepCS(void) {
+    uint8_t tmp = SD_DUMMY_BYTE;
+    uint8_t rx;
+    uint32_t timeout = 0xFFFFU;
+
+    /* Skip 0xFF until the data-response token arrives. */
+    do {
+        if (BSP_SPI_SendRecv(&tmp, &rx, 1U) != BSP_ERROR_NONE) {
+            return BSP_ERROR_PERIPH_FAILURE;
+        }
+        timeout--;
+    } while (rx == 0xFFU && timeout != 0U);
+    if (timeout == 0U) {
+        return BSP_ERROR_BUSY;
+    }
+    if ((rx & 0x1FU) != (uint8_t)SD_DATA_OK) {
+        return BSP_ERROR_PERIPH_FAILURE;
+    }
+
+    /* Wait for the busy period to end (line returns 0xFF). */
+    timeout = 0xFFFFFU;
+    do {
+        if (BSP_SPI_SendRecv(&tmp, &rx, 1U) != BSP_ERROR_NONE) {
+            return BSP_ERROR_PERIPH_FAILURE;
+        }
+        timeout--;
+    } while (rx != 0xFFU && timeout != 0U);
+    if (timeout == 0U) {
+        return BSP_ERROR_BUSY;
+    }
+    return BSP_ERROR_NONE;
+}
+
+/**
+ * @brief  Writes multiple blocks in a single CMD25 transaction, in polling mode.
+ *         All blocks are streamed with CS held low, ended by the stop-tran
+ *         token. Much faster than one CMD24 per block.
+ * @param  pData: Pointer to the buffer holding the data to transmit
+ * @param  WriteAddr: Address from where data is to be written. Counted in blocks.
+ * @param  NumOfBlocks: Number of SD blocks to write (must be > 1)
+ * @param  Timeout: Compatibility with BSP implementation (unused)
+ * @retval SD status
+ */
+int32_t PFM3_SD_WriteBlocksMulti(uint32_t* pData, uint32_t WriteAddr, uint32_t NumOfBlocks, uint32_t Timeout, bool useDMA) {
+    uint32_t offset = 0;
+    uint32_t addr;
+    int32_t retr = BSP_ERROR_PERIPH_FAILURE;
+    uint32_t response;
+    uint16_t BlockSize = 512;
+    uint8_t flag_SDHC = (CardType == ADAFRUIT_802_CARD_SDHC ? 1 : 0);
+
+    /* Set the block length once after init (1 command instead of one per call). */
+    if (!blockLenSet) {
+        response = SD_SendCmd(SD_CMD_SET_BLOCKLEN, BlockSize, 0xFF, SD_ANSWER_R1_EXPECTED);
+        SD_IO_CSState(1);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        if (response != SD_R1_NO_ERROR) {
+            return PFM3_SD_WriteBlocks(pData, WriteAddr, NumOfBlocks, Timeout, useDMA);
+        }
+        blockLenSet = 1;
+    }
+
+    addr = (WriteAddr * ((flag_SDHC == 1) ? 1 : BlockSize));
+
+    /* Send CMD25 (SD_CMD_WRITE_MULT_BLOCK) once for the whole burst. */
+    response = SD_SendCmd(SD_CMD_WRITE_MULT_BLOCK, addr, 0xFF, SD_ANSWER_R1_EXPECTED);
+    if (response != SD_R1_NO_ERROR) {
+        SD_IO_CSState(1);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        return PFM3_SD_WriteBlocks(pData, WriteAddr, NumOfBlocks, Timeout, useDMA);
+    }
+
+    while (NumOfBlocks--) {
+        /* NWR timing: one byte between CMDWRITE and TOKEN. */
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+
+        /* Start-of-block token for multi-block write. */
+        SD_IO_WriteByte(SD_TOKEN_START_DATA_MULTIPLE_BLOCK_WRITE);
+
+        if (useDMA) {
+            spi2TransferState = 0;
+            uint32_t busyTimeout = 10000U;
+            while (SD_IO_WriteReadData_DMA((uint8_t*)pData + offset, dummySector, BlockSize) == HAL_BUSY) {
+                if (busyTimeout-- == 0U) {
+                    HAL_SPI_Abort(&sd_spi2);
+                    goto stop;
+                }
+                HAL_Delay(1);
+            }
+            uint32_t timeout = 100000U;
+            while (spi2TransferState == 0) {
+                if (timeout-- == 0U) {
+                    HAL_SPI_Abort(&sd_spi2);
+                    goto stop;
+                }
+            }
+        } else {
+            SD_IO_WriteReadData((uint8_t*)pData + offset, dummySector, BlockSize);
+        }
+        offset += BlockSize;
+
+        /* CRC bytes (not really needed, but required by SD). */
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+        SD_IO_WriteByte(SD_DUMMY_BYTE);
+
+        /* Data response + busy wait, keeping CS low for the next block. */
+        if (SD_GetDataResponseKeepCS() != BSP_ERROR_NONE) {
+            goto stop;
+        }
+    }
+
+    retr = BSP_ERROR_NONE;
+
+stop:
+    /* Stop-tran token ends the burst, then wait until the card is not busy. */
+    SD_IO_WriteByte(SD_DUMMY_BYTE);
+    SD_IO_WriteByte(SD_TOKEN_STOP_DATA_MULTIPLE_BLOCK_WRITE);
+    {
+        uint8_t tx = SD_DUMMY_BYTE;
+        uint8_t rx;
+        BSP_SPI_SendRecv(&tx, &rx, 1U);
+        uint32_t busyTimeout = 1000000U;
+        do {
+            if (BSP_SPI_SendRecv(&tx, &rx, 1U) != BSP_ERROR_NONE) {
+                break;
+            }
+        } while (rx != 0xFFU && busyTimeout-- != 0U);
+    }
+    SD_IO_CSState(1);
+    SD_IO_WriteByte(SD_DUMMY_BYTE);
+    return retr;
+}
+/**
  * @brief  Erases the specified memory area of the given SD card.
  * @param  Instance   SD Instance
- * @param  BlockIdx   Block index from where data is to be
+ * @param  BlockIdx   Block index from where data is to be erased
  * @param  BlocksNbr  Number of SD blocks to erase
  * @retval SD status
  */
@@ -981,11 +1219,15 @@ static uint32_t SD_SendCmd(uint8_t Cmd, uint32_t Arg, uint8_t Crc, uint8_t Answe
         /* Set CS Low */
         SD_IO_CSState(0);
 
-        /* Wait IO line return 0xFF */
+        /* Wait IO line return 0xFF (bounded to avoid an infinite hang). */
         if (BSP_SPI_SendRecv(&tmp, &response_tmp, 1U) != BSP_ERROR_NONE) {
             return 0xFFFF;
         }
+        uint32_t busyTimeout = 100000U;
         while (response_tmp != 0xFFU) {
+            if (busyTimeout-- == 0U) {
+                return 0xFFFF;
+            }
             if (BSP_SPI_SendRecv(&tmp, &response_tmp, 1U) != BSP_ERROR_NONE) {
                 return 0xFFFF;
             }
