@@ -255,6 +255,9 @@ EditorDx7::EditorDx7() {
     theme_.headerInstrumentColor = COLOR_WHITE;
     theme_.headerPresetName = COLOR_WHITE;
 
+    theme_.titleBackgroundColor = COLOR_GRAY_DARK;
+    theme_.titleTextColor = COLOR_WHITE;
+
     theme_.pageLabelBackground = COLOR_GRAY_LIGHT;
     theme_.pageLabelColor = COLOR_BLACK;
 
@@ -288,8 +291,8 @@ SynthEngineType EditorDx7::getEngineType() const {
     return SYNTH_ENGINE_DX7;
 }
 
-const char* EditorDx7::getEngineName() const {
-    return "DX7";
+const char* EditorDx7::getTitleText() const {
+    return "DX7 / MSFA";
 }
 
 const struct EditorMenu* EditorDx7::getEngineMenu(int page) const {
@@ -385,9 +388,7 @@ void EditorDx7::displayEditorTitle() {
     // 240x52 asset centred in the free title band (y=21..159).
     tft_->drawLogoAt(&dx7Logo, 0, 64);
 #else
-    const int length = sizeof("DX7 / MSFA") - 1;
-    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
-    tft_->print("DX7 / MSFA", COLOR_GRAY_LIGHT, getTheme().backgroundColor);
+    EditorEngine::displayEditorTitle();
 #endif
 }
 

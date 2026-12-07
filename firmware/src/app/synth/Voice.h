@@ -29,6 +29,7 @@ class Voice {
     friend class ByosEngine;
     friend class Drum909Engine;
     friend class Tb303Engine;
+    friend class FminiEngine;
 
 public:
     Voice();

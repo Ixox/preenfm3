@@ -23,10 +23,9 @@ public:
 
     void init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) override;
     SynthEngineType getEngineType() const override;
-    const char* getEngineName() const override;
+    const char* getTitleText() const override;
     const struct EditorMenu* getEngineMenu(int page) const override;
     int getCommonPage(int page) const override;
-    void displayEditorTitle() override;
     void drawAlgorithm() override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,

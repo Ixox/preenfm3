@@ -164,6 +164,10 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_MAGENTA] = reducedColor(0xff00c0);
     tftPalette[COLOR_MAGENTA_LIGHT] = reducedColor(0xff80e0);
 
+    tftPalette[COLOR_BROWN_DARK] = reducedColor(0x3a2410);
+    tftPalette[COLOR_BROWN] = reducedColor(0x8b5a2b);
+    tftPalette[COLOR_BROWN_LIGHT] = reducedColor(0xc89b6a);
+
     for (int c = 0; c < NUMBER_OF_TFT_COLORS; c++) {
         tftPalette565[c] = convertTo565(tftPalette[c]);
     }

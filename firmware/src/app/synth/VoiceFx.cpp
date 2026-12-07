@@ -119,7 +119,7 @@ inline float clamp(float d, float min, float max) {
 }
 inline float satSin(float x, float drive, uint_fast16_t pos) {
     // https://www.desmos.com/calculator/pdsqpi5lp6
-    return x + clamp(x, -0.5f * drive, drive) * sinTable[((uint_fast16_t)(fabsf(x) * 360) + pos) & 0x3FF];
+    return x + clamp(x, -0.5f * drive, drive) * sinTableLookup(((uint_fast16_t)(fabsf(x) * 360) + pos) & 0x3FF);
 }
 // https://www.musicdsp.org/en/latest/Other/120-saturation.html
 inline float sigmoid(float x) {
@@ -4150,13 +4150,13 @@ void Voice::recomputeBPValues(float q, float fSquare) {
         q = 0.15f;
     }
 
-    float sn1 = sinTable[(int)(12 + 1000 * fSquare)];
+    float sn1 = sinTableLookup((uint32_t)(12 + 1000 * fSquare));
     // sin(x) = cos( PI/2 - x)
     int cosPhase = 500 - 1000 * fSquare;
     if (cosPhase < 0) {
         cosPhase += 2048;
     }
-    float cs1 = sinTable[cosPhase];
+    float cs1 = sinTableLookup((uint32_t)cosPhase & 0x7FF);
 
     float alpha1 = sn1 * 12.5f;
     if (q > 0) {

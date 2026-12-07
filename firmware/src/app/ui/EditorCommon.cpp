@@ -100,7 +100,7 @@ SynthEngineType EditorCommon::getEngineType() const {
     return SYNTH_ENGINE_INVALID;
 }
 
-const char* EditorCommon::getEngineName() const {
+const char* EditorCommon::getTitleText() const {
     return "";
 }
 

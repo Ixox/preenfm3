@@ -25,10 +25,12 @@
 #include "SynthState.h"
 
 void EditorEngine::displayEditorTitle() {
-    const char* title = getEngineName();
-    int length = (int)strlen(title);
-    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
-    tft_->print(title, COLOR_CYAN_LIGHT, getTheme().backgroundColor);
+    const char* title = getTitleText();
+    const int length = (int)strlen(title);
+    const int textX = 120 - (length * Font_Large.stepX) / 2;
+    tft_->fillArea(20, 40, 200, 80, getTheme().titleBackgroundColor);
+    tft_->setCursorInPixel(textX, 70);
+    tft_->print(title, getTheme().titleTextColor, getTheme().titleBackgroundColor);
 }
 
 uint8_t EditorEngine::getButtonState(uint8_t buttonId) const {

@@ -107,6 +107,9 @@ EditorTb303::EditorTb303() {
     theme_.headerInstrumentColor = COLOR_BLACK;
     theme_.headerPresetName = COLOR_BLACK;
 
+    theme_.titleBackgroundColor = COLOR_YELLOW;
+    theme_.titleTextColor = COLOR_BLACK;
+
     theme_.pageLabelBackground = COLOR_YELLOW;
     theme_.pageLabelColor = COLOR_BLACK;
 
@@ -143,7 +146,7 @@ SynthEngineType EditorTb303::getEngineType() const {
     return SYNTH_ENGINE_TB303;
 }
 
-const char* EditorTb303::getEngineName() const {
+const char* EditorTb303::getTitleText() const {
     return "303";
 }
 
@@ -323,9 +326,7 @@ void EditorTb303::displayEditorTitle() {
     // 70x70 asset centred in the free title band (like the preenFM3 logo).
     tft_->drawLogoAt(&acidLogo, (TFT_WIDTH - acidLogo.width) / 2, 55);
 #else
-    const int length = sizeof("303") - 1;
-    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
-    tft_->print("303", COLOR_YELLOW, getTheme().backgroundColor);
+    EditorEngine::displayEditorTitle();
 #endif
 }
 

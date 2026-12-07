@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdint.h>
 
 static const float sinTableFlash[] = {// =================================================================
                     // SIN : order 20 / 2048 steps
@@ -9254,7 +9255,10 @@ float sinPosTable[sizeof(sinPosTableFlash) / sizeof(float)];
 float sinOrZeroTable[sizeof(sinOrZeroTableFlash) / sizeof(float)];
 float sinSquareTable[sizeof(sinSquareTableFlash) / sizeof(float)];
 
+uint16_t sinTableSize = 2048;
+
 void initWaveTables(void) {
+    sinTableSize = 2048;
     memcpy(sinTable, sinTableFlash, sizeof(sinTableFlash));
     memcpy(squareTable, squareTableFlash, sizeof(squareTableFlash));
     memcpy(sawTable, sawTableFlash, sizeof(sawTableFlash));

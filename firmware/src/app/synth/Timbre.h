@@ -40,6 +40,7 @@ class Timbre {
     friend class ByosEngine;
     friend class Drum909Engine;
     friend class Tb303Engine;
+    friend class FminiEngine;
 
 public:
     Timbre();
@@ -208,6 +209,7 @@ public:
         return engineImpl_->getPlayMode();
     }
     void loadNewPreset() {
+        stopPlayingNow();
         engineImpl_->loadNewPreset();
     }
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {

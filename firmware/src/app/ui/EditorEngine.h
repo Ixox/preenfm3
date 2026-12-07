@@ -39,6 +39,9 @@ struct EditorTheme {
     TFT_COLOR buttonTextInactive = COLOR_GRAY;
     TFT_COLOR buttonIndicatorActive = COLOR_WHITE;
     TFT_COLOR buttonIndicatorInactive = COLOR_GRAY;
+    TFT_COLOR titleTextColor = COLOR_BLUE_LIGHT;
+    TFT_COLOR titleBackgroundColor = COLOR_BLUE_VERY_DARK;
+
     bool buttonSelectorFilled = true;
     TFT_COLOR paramNameColor = COLOR_GRAY_MEDIUM;
     TFT_COLOR paramValueColor = COLOR_WHITE;
@@ -99,7 +102,7 @@ public:
     // Engine implemented by this editor.
     virtual SynthEngineType getEngineType() const = 0;
     // Display name of the engine.
-    virtual const char* getEngineName() const = 0;
+    virtual const char* getTitleText() const = 0;
     // Engine UI colours.
     virtual const EditorTheme& getTheme() const {
         return theme_;

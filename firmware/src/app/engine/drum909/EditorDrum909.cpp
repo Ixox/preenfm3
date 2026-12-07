@@ -182,6 +182,9 @@ EditorDrum909::EditorDrum909() {
     theme_.headerInstrumentColor = COLOR_BLACK;
     theme_.headerPresetName = COLOR_BLACK;
 
+    theme_.titleBackgroundColor = COLOR_ORANGE;
+    theme_.titleTextColor = COLOR_BLACK;
+
     theme_.pageLabelColor = COLOR_ORANGE;
     theme_.buttonBackground = COLOR_ORANGE;
     theme_.buttonBackgroundInactive = COLOR_ORANGE;
@@ -190,17 +193,31 @@ EditorDrum909::EditorDrum909() {
     theme_.buttonIndicatorActive = COLOR_WHITE;
     theme_.buttonIndicatorInactive = COLOR_BLACK;
 
+
+#ifdef IMAGE_909
     // Logo starts at 17,145 and is 206x120
     theme_.oscilloX = 17 + 50;
     theme_.oscilloY = 145 + 37;
     theme_.oscilloW = 112;
     theme_.oscilloH = 48;
 
-    theme_.meterVertical = true;
     theme_.meterRect.x = 17 + 170;
     theme_.meterRect.y = 145 + 12;
     theme_.meterRect.w = 14;
     theme_.meterRect.h = 52;
+#else
+//    tft_->fillArea(25, 147, 184, 113, COLOR_BLACK);
+    theme_.oscilloX = 40;
+    theme_.oscilloY = 160;
+    theme_.oscilloW = 124;
+    theme_.oscilloH = 80;
+
+    theme_.meterRect.x = 170;
+    theme_.meterRect.y = 160;
+    theme_.meterRect.w = 15;
+    theme_.meterRect.h = 80;
+#endif
+    theme_.meterVertical = true;
     theme_.meterColors = {COLOR_ORANGE_DARK, COLOR_ORANGE, COLOR_RED};
 }
 
@@ -215,7 +232,7 @@ SynthEngineType EditorDrum909::getEngineType() const {
     return SYNTH_ENGINE_DRUM909;
 }
 
-const char* EditorDrum909::getEngineName() const {
+const char* EditorDrum909::getTitleText() const {
     return "909";
 }
 
@@ -244,7 +261,8 @@ void EditorDrum909::drawAlgorithm() {
 #ifdef IMAGE_909
     tft_->drawLogoAt(&drum909BgLogo, 17, 145);
 #else
-    tft_->fillArea(17, 145, 200, 117, COLOR_GRAY_MEDIUM);
+    tft_->fillArea(17, 145, 200, 117, COLOR_BROWN);
+    tft_->fillArea(25, 147, 184, 113, COLOR_BLACK);
 #endif
 }
 
@@ -253,9 +271,7 @@ void EditorDrum909::displayEditorTitle() {
     // 240x64 asset centred in the free title band (y=21..159).
     tft_->drawLogoAt(&drum909TitleLogo, 0, 58);
 #else
-    const int length = sizeof("9 0 9") - 1;
-    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
-    tft_->print("9 0 9", COLOR_ORANGE, getTheme().backgroundColor);
+    EditorEngine::displayEditorTitle();
 #endif
 }
 

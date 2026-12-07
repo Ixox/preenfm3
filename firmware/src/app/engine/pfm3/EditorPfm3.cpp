@@ -608,7 +608,7 @@ SynthEngineType EditorPfm3::getEngineType() const {
     return SYNTH_ENGINE_PFM3;
 }
 
-const char* EditorPfm3::getEngineName() const {
+const char* EditorPfm3::getTitleText() const {
     return "preenfm3";
 }
 
@@ -617,9 +617,7 @@ void EditorPfm3::displayEditorTitle() {
     // 100x100 asset centred in the free title band (y=21..159).
     tft_->drawLogoAt(&pfm3Logo, 70, 40);
 #else
-    const int length = sizeof("preenfm3") - 1;
-    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
-    tft_->print("preenfm3", COLOR_BLUE_LIGHT, getTheme().backgroundColor);
+    EditorEngine::displayEditorTitle();
 #endif
 }
 

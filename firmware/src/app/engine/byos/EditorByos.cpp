@@ -97,6 +97,8 @@ EditorByos::EditorByos() {
     theme_.headerInstrumentColor = COLOR_WHITE;
     theme_.headerPresetName = COLOR_WHITE;
 
+
+
     theme_.pageLabelBackground = COLOR_MAGENTA;
     theme_.pageLabelColor = COLOR_BLACK;
 
@@ -133,8 +135,8 @@ SynthEngineType EditorByos::getEngineType() const {
     return SYNTH_ENGINE_BYOS;
 }
 
-const char* EditorByos::getEngineName() const {
-    return "BYOS";
+const char* EditorByos::getTitleText() const {
+    return "B.Y.O.S.";
 }
 
 const struct EditorMenu* EditorByos::getEngineMenu(int page) const {
@@ -333,13 +335,6 @@ void EditorByos::drawAlgorithm() {
         tft_->setCursorInPixel(x, 180 + i * Font_Large.stepY);
         tft_->print(lines[i]);
     }
-}
-
-void EditorByos::displayEditorTitle() {
-    static const char* title = "B.Y.O.S.";
-    static const int length = 8;
-    tft_->setCursorInPixel(120 - (length * Font_Large.stepX) / 2, 60);
-    tft_->print(title, COLOR_YELLOW, getTheme().backgroundColor);
 }
 
 void EditorByos::slowTick() {

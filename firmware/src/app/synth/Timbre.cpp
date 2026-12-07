@@ -1137,6 +1137,10 @@ bool Timbre::loadStorageBlob(const uint8_t* in, uint32_t size, SynthEngineType e
     if (engine_ != engine) {
         setEngine(engine);
     }
+    // Kill every sounding voice before the parameters are replaced: a voice
+    // running while its params jump produces an unpleasant chirp (and the new
+    // preset's envelopes would never release it).
+    stopPlayingNow();
     return engineImpl_->loadStorageBlob(in, size, magic);
 }
 

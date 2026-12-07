@@ -139,8 +139,14 @@ const char* fx2Name[] = {
     "StBp", /* 13 */
 };
 
-const char* oscShapeNames[] = {"sin ", "saw ", "squa", "s^2 ", "szer", "spos", "rand",
-                               "off ", "Usr1", "Usr2", "Usr3", "Usr4", "Usr5", "Usr6"};
+// Mutable so the USB console can rename a built-in waveform when pushing it.
+// Normal initialised global: a reboot restores the original names.
+char builtinShapeNames[8][5] = {"sin ", "saw ", "squa", "s^2 ", "szer", "spos", "rand", "off "};
+
+const char* oscShapeNames[] = {builtinShapeNames[0], builtinShapeNames[1], builtinShapeNames[2], builtinShapeNames[3],
+                               builtinShapeNames[4], builtinShapeNames[5], builtinShapeNames[6], builtinShapeNames[7],
+                               "Usr1",              "Usr2",              "Usr3",              "Usr4",
+                               "Usr5",              "Usr6"};
 const unsigned char oscShapeNamesOrder[] = {7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13};
 const unsigned char oscShapeNamesPosition[] = {1, 2, 3, 4, 5, 6, 7, 0, 8, 9, 10, 11, 12, 13};
 
@@ -1113,6 +1119,18 @@ static bool accessSizeOk(ParamAccess access, uint16_t offset, uint16_t limit) {
         break;
     }
     return (uint32_t)offset + size <= limit;
+}
+
+void pfm3SetBuiltinShapeName(int index, const char name[4]) {
+    if (index < 0 || index > 7) {
+        return;
+    }
+    for (int i = 0; i < 4; ++i) {
+        uint8_t c = (uint8_t)name[i];
+        builtinShapeNames[index][i] = (c < 32 || c > 126) ? '#' : (char)c;
+    }
+    builtinShapeNames[index][4] = 0;
+    oscShapeNames[index] = builtinShapeNames[index];
 }
 
 bool pfm3ValidateTables() {

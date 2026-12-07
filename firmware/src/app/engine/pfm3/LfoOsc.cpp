@@ -159,6 +159,8 @@ void LfoOsc::nextValueInMatrix() {
         if (unlikely(phase_ >= 1.0f)) {
             phase_ -= 1;
         }
+        // waveTables[0].max is the live sine size (power of two, may be pushed
+        // smaller from the console), so the mask loops on the real length.
         int sinIndex = (int)(phase_ * waveTables[0].max);
         sinIndex &= waveTables[0].max;
         lfoValue = sinTable[sinIndex];

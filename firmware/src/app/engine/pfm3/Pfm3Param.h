@@ -234,6 +234,10 @@ float pfm3ApplyMidiTransform(MidiTransform transform, uint8_t value);
 void pfm3InitTables();
 bool pfm3ValidateTables();
 
+// Rename a built-in oscillator shape (0..7). Exactly 4 characters; bytes
+// outside printable ASCII are replaced by '#'. Live until reboot.
+void pfm3SetBuiltinShapeName(int index, const char name[4]);
+
 bool pfm3ValidateDefaults(const Pfm3TimbreParams& params, const TimbreSharedParams& shared);
 
 #endif
