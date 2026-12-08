@@ -752,7 +752,7 @@ FatFs is used through the standard `f_open`, `f_read`, `f_write`, `f_close`, `f_
 - `PreenFMFileType` (`firmware/Src/filesystem/PreenFMFileType.cpp`)
 - `PatchBank`, `MixerBank`, `SequenceBank`
 - `ConfigurationFile`
-- `UserWaveform`, `UserEnvCurve`
+- `UserWaveform`, `UserEnvCurve` (PFM3 engine folder)
 - `PPMImage`
 
 The filesystem is mounted on `USERPath` after `ADAFRUIT_802_SD_Init()` succeeds. There is no hot-plug handling; SD access assumes the card was present at boot.

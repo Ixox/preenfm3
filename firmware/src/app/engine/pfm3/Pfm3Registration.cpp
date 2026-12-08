@@ -9,12 +9,26 @@
 
 #include "EditorPfm3.h"
 #include "Pfm3Param.h"
+#include "Pfm3UserTables.h"
+#include "Pfm3Waves.h"
 #include "Preenfm3Engine.h"
 #include "engine/EngineDescriptor.h"
 
 static SynthEngine* pfm3EngineFor(int timbre) {
     static Preenfm3Engine engines[NUMBER_OF_TIMBRES];
     return &engines[timbre];
+}
+
+// Boot-time: fill the RAM copies of the oscillator shapes, then the parameter
+// tables. Both must be ready before any engine or voice init.
+static void pfm3InitDsp() {
+    initPfm3Waves();
+    pfm3InitTables();
+}
+
+// Boot-time: load the user waveforms and envelope curves from the SD card.
+static void pfm3BootLoad(Storage* storage) {
+    pfm3LoadUserTables(storage);
 }
 
 static EditorPfm3 editorPfm3Instance;
@@ -43,7 +57,8 @@ extern const EngineDescriptor pfm3EngineDescriptor = {
     2,
     0,
     pfm3EngineFor,
-    pfm3InitTables,
+    pfm3InitDsp,
     nullptr,
-    pfm3EditorFactory
+    pfm3EditorFactory,
+    pfm3BootLoad
 };

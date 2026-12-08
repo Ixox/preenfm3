@@ -52,6 +52,7 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | File(s) | Contents |
 |---------|----------|
 | `pfm3/` | PFM3 engine: `Preenfm3Engine`, `Pfm3*`, `Osc`, `Env`, `Lfo*`, `Matrix`, `Presets`, `EditorPfm3`, `EditorPfm3Algo`, vendored `hexter/` |
+| `pfm3/` DSP data | `Pfm3DspTables.*` (oscillator shapes, user waves/curves, LFO curves), `Pfm3Waves.c` (non-sine shape tables), `UserWaveform.*`, `UserEnvCurve.*` — linked only when PFM3 is in `EngineList.def` |
 | `msfa/` | DX7 (Dexed/MSFA) engine: `Dx7Engine`, `Dx7SynthEngine`, `Dx7Params`, `Dx7ControlChange`, `EditorDx7`, `EditorDx7Algo`, vendored `msfa/` |
 | `byos/` | Example third engine: `ByosEngine`, `EditorByos`, params and README |
 | `drum909/` | TR-909 engine: `Drum909Engine`, `Drum909Params`, `EditorDrum909`, vendored `9W9/` DSP, samples and generator |
@@ -67,7 +68,8 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | `VoiceFx.*` | Per-voice filter/FX block: dispatch, ADAA stages and FX parameter helpers |
 | `VoicePool.*` | Voice pool and allocation |
 | `MixerState.*`, `SynthState.*`, `Common.*` | Shared state, presets and common constants |
-| `waves.*` | Wavetable data used by the oscillators |
+| `waves.*` | Shared sine table (`sinTable`, also used by the FX) |
+| `DspTables.*` | Shared `noise[32]` random source |
 | `FxBus.*` | Reverb / FX bus and matched saturation |
 | `compressor/` | Compressor, simple envelope/gain helpers |
 | `SynthEngine.*`, `SynthEngineFactory.*`, `TimbreParams.h` | Engine interface, factory and shared storage contract |
@@ -103,7 +105,7 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | `Storage.*`, `PreenFMFileType.*`, `FileSystemUtils.*` | File-system abstraction |
 | `PatchBank.*`, `MixerBank.*`, `SequenceBank.*`, `ConfigurationFile.*` | Preset / mix / sequence / config files |
 | `DX7SysexFile.*` | DX7 single-voice and 32-voice sysex import |
-| `UserWaveform.*`, `UserEnvCurve.*`, `ScalaFile.*` | User waves, envelopes, Scala tuning |
+| `ScalaFile.*` | Scala tuning |
 | `PPMImage.*` | Screenshot export |
 
 ## `preen_lib/`

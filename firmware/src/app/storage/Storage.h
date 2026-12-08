@@ -26,8 +26,6 @@
 #include "PatchBank.h"
 #include "ScalaFile.h"
 #include "SequenceBank.h"
-#include "UserEnvCurve.h"
-#include "UserWaveform.h"
 #include <MixerBank.h>
 
 class Timbre;
@@ -58,12 +56,9 @@ public:
     ScalaFile* getScalaFile() {
         return &scalaFile_;
     }
-    UserWaveform* getUserWaveform() {
-        return &userWaveForm_;
-    };
-    UserEnvCurve* getUserEnvCurve() {
-        return &userEnvCurve_;
-    };
+    FileSystemUtils* getFileSystemUtils() {
+        return &fsu_;
+    }
 #ifdef PPMIMAGE_ENABLE
     PPMImage* getPPMImage() {
         return &ppmImage_;
@@ -83,8 +78,6 @@ private:
     DX7SysexFile dx7SysexFile_;
     PatchBank patchBank_;
     ScalaFile scalaFile_;
-    UserWaveform userWaveForm_;
-    UserEnvCurve userEnvCurve_;
 #ifdef PPMIMAGE_ENABLE
     PPMImage ppmImage_;
 #endif

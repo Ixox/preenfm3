@@ -40,5 +40,6 @@ extern const EngineDescriptor fminiEngineDescriptor = {
     fminiEngineFor,
     nullptr,
     nullptr,
-    fminiEditorFactory
+    fminiEditorFactory,
+    nullptr
 };

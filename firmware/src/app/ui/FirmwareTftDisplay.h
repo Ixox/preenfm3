@@ -56,6 +56,12 @@ public:
     virtual ~FirmwareTftDisplay();
 
     void initWaveFormExt(int index, const float* waveform, int size);
+    // Envelope curve tables (CURVE_TYPE_MAX entries) used to draw non-linear
+    // envelope segments. Set by the active engine editor; nullptr draws
+    // straight lines.
+    void setLfoCurves(const struct table* curves) {
+        lfoCurves_ = curves;
+    }
 
     void oscilloBgActionOperatorShape(int wfNumber);
     void oscilloBgActionEnvelope();
@@ -154,6 +160,7 @@ private:
 
     bool oscilloIsClean_;
     WaveFormExt waveForm_[TFT_NUMBER_OF_WAVEFORM_EXT];
+    const struct table* lfoCurves_ = nullptr;
     float oscilParams1_[6];
     float oscilParams2_[6];
     uint8_t envCurve_[4];

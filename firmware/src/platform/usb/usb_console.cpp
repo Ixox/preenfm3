@@ -10,22 +10,20 @@
 #include "sd_profiler.h"
 #include "stm32h7xx_hal.h"
 #include "stream_stats.h"
-#include "synth/DspTables.h"
 #include "synth/Synth.h"
 #include "synth/SynthEngineFactory.h"
 #include "synth/SynthParamListener.h"
 #include "synth/SynthState.h"
 #include "synth/Timbre.h"
-#include "synth/waves.h"
 #include "tusb.h"
 #include "usb_audio.h"
 #include "usb_audio_input.h"
 #include "usb_audio_tx.h"
+#include "usb_console_pfm3.h"
 #include "usb_glue.h"
 #include "version.h"
 extern Synth synth;
 extern SynthState synthState;
-extern float userWaveform[6][1024];
 extern int ili9341NumberOfErrors;
 extern uint16_t tftMemory[240 * 320];
 extern DMA2D_HandleTypeDef hdma2d;
@@ -1301,21 +1299,13 @@ void startTextDump(uint8_t target) {
     sendWriter();
 }
 
-void startUserDump(uint8_t target) {
+void startUserDump(uint8_t target, DumpKind kind) {
     uint16_t count = 0;
-    if (target >= 21 && target <= 26) {
-        count = (uint16_t)(waveTables[target - 21 + 8].max + 1);
-        dumpKind = DUMP_WAVE;
-    } else if (target >= 31 && target <= 34) {
-        count = 64;
-        dumpKind = DUMP_ENV;
-    } else if (target >= 41 && target <= 46) {
-        count = (uint16_t)(waveTables[target - 41].max + 1);
-        dumpKind = DUMP_BUILTIN;
-    } else {
+    if (!pfm3DumpSize(target, &count)) {
         sendStr(kErrDumpTarget);
         return;
     }
+    dumpKind = kind;
     dumpActive = true;
     dumpTarget = target;
     dumpCount = count;
@@ -1339,7 +1329,7 @@ void cmdDump(const char* arg) {
         } else if (target.kind == DUMP_TEXT) {
             startTextDump(target.target);
         } else if (target.kind == DUMP_WAVE || target.kind == DUMP_ENV || target.kind == DUMP_BUILTIN) {
-            startUserDump(target.target);
+            startUserDump(target.target, target.kind);
         } else {
             sendStr(kErrDumpTarget);
         }
@@ -1386,15 +1376,6 @@ void cmdFirmware(const char* arg) {
         rebootPending = true;
     } else {
         sendStr("ERR usage: firmware dump|flash\n");
-    }
-}
-
-void finalizeBuiltinWaveform(int index, int sampleCount) {
-    waveTables[index].max = sampleCount - 1;
-    waveTables[index].precomputedValue = (float)sampleCount * waveTables[index].useFreq * PREENFM_FREQUENCY_INVERSED;
-    waveTables[index].phaseMul = 1.f / (float)sampleCount;
-    if (index == 0) {
-        sinTableSize = (uint16_t)sampleCount;
     }
 }
 
@@ -1479,16 +1460,13 @@ void cmdWrite(const char* arg) {
         return;
     }
 
-    Storage* storage = synthState.getStorage();
-    bool ok;
-    if (target >= 21 && target <= 26) {
-        ok = storage->getUserWaveform()->saveUserWaveform((int)(target - 21));
-    } else if (target >= 31 && target <= 34) {
-        ok = storage->getUserEnvCurve()->saveUserEnvCurve((int)(target - 31));
-    } else {
+    const bool userWave = target >= 21 && target <= 26;
+    const bool userEnv = target >= 31 && target <= 34;
+    if (!userWave && !userEnv) {
         sendStr(kErrTarget);
         return;
     }
+    bool ok = pfm3Save(target);
 
     sendStr(ok ? "OK\n" : kErrSd);
 }
@@ -2346,9 +2324,8 @@ void buildUserDumpBatch() {
     }
     if (dumpStage == DUMP_STAGE_USER_BODY) {
         while (dumpOrdinal < dumpCount && writer.remaining() >= 4) {
-            float value = (dumpKind == DUMP_WAVE)  ? userWaveform[index][dumpOrdinal]
-                          : (dumpKind == DUMP_ENV) ? userEnvCurves[index][dumpOrdinal]
-                                                   : waveTables[index].table[dumpOrdinal];
+            float value = 0.0f;
+            pfm3DumpSample(dumpTarget, dumpOrdinal, &value);
             writer.f32le(value);
             ++dumpOrdinal;
             queued = true;
@@ -2634,22 +2611,8 @@ void processPush() {
                                 ((uint32_t)pushFloatBytes[3] << 24);
                 float value;
                 memcpy(&value, &bits, sizeof(value));
-                int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushKind == DUMP_ENV) ? (pushTarget - 31) : (pushTarget - 41);
                 if (pushSampleIndex < pushSampleCount) {
-                    if (pushKind == DUMP_WAVE) {
-                        synthState.getStorage()->getUserWaveform()->setUserWaveformSample(index, pushSampleIndex, value);
-                    } else if (pushKind == DUMP_ENV) {
-                        synthState.getStorage()->getUserEnvCurve()->setUserEnvCurveSample(index, pushSampleIndex, value);
-                    } else {
-                        if (value != value) {
-                            value = 0.0f;
-                        } else if (value < -1.0f) {
-                            value = -1.0f;
-                        } else if (value > 1.0f) {
-                            value = 1.0f;
-                        }
-                        ((float*)waveTables[index].table)[pushSampleIndex] = value;
-                    }
+                    pfm3PushSample(pushTarget, pushSampleIndex, value);
                 }
                 ++pushSampleIndex;
                 pushFloatFill = 0;
@@ -2662,16 +2625,8 @@ void processPush() {
     }
 
     if (pushRemaining == 0) {
-        int index = (pushKind == DUMP_WAVE) ? (pushTarget - 21) : (pushKind == DUMP_ENV) ? (pushTarget - 31) : (pushTarget - 41);
         if (pushSampleIndex == pushSampleCount) {
-            if (pushKind == DUMP_WAVE) {
-                synthState.getStorage()->getUserWaveform()->finalizeUserWaveform(index, (const char*)pushName, pushSampleCount);
-            } else if (pushKind == DUMP_ENV) {
-                synthState.getStorage()->getUserEnvCurve()->finalizeUserEnvCurve(index, (const char*)pushName);
-            } else {
-                setBuiltinShapeName(index, (const char*)pushName);
-                finalizeBuiltinWaveform(index, pushSampleCount);
-            }
+            pfm3PushFinalize(pushTarget, (const char*)pushName, pushSampleCount);
             synthState.notifyDisplayNeedsRefresh();
             sendStr("OK\n");
         } else {

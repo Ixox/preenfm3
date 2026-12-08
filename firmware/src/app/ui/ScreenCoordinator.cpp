@@ -39,8 +39,6 @@
 // Slow ticks the mixer note marker stays lit (2 x 250 ms).
 #define NOTE_TICKS 2
 
-extern struct WaveTable waveTables[NUMBER_OF_WAVETABLES];
-
 int getLength(const char* str) {
     int length = 0;
     for (const char* c = str; *c != '\0'; c++) {
@@ -56,10 +54,6 @@ ScreenCoordinator::~ScreenCoordinator() {
 }
 
 void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
-
-    for (int w = 0; w < NUMBER_OF_WAVETABLES; w++) {
-        tft->initWaveFormExt(w, waveTables[w].table, waveTables[w].max);
-    }
 
     refreshStatus_ = 0;
     endRefreshStatus_ = 0;
@@ -481,9 +475,6 @@ void ScreenCoordinator::newScreenPage(FullState* fullState) {
 }
 
 void ScreenCoordinator::refreshOscilloBG() {
-    for (int w = 0; w < NUMBER_OF_WAVETABLES; w++) {
-        tft_->initWaveFormExt(w, waveTables[w].table, waveTables[w].max);
-    }
     editor_->refreshOscilloBG();
 }
 

@@ -24,6 +24,7 @@
 #ifdef IMAGE_PFM3
 #include "Pfm3Logo.h"
 #endif
+#include "Pfm3DspTables.h"
 #include "Pfm3ParamUiData.h"
 #include "Pfm3Preset.h"
 #include "ScreenEditor.h"
@@ -606,7 +607,18 @@ void EditorPfm3::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftD
     tft_ = tft;
     parent->insertEditor(this);
 
+    registerOscilloTables();
+
     EditorPfm3Algo::init();
+}
+
+// Hand the oscillator shapes and the envelope curve tables to the display: it
+// draws the selected shape and non-linear envelope segments from them.
+void EditorPfm3::registerOscilloTables() {
+    for (int w = 0; w < NUMBER_OF_WAVETABLES; w++) {
+        tft_->initWaveFormExt(w, waveTables[w].table, waveTables[w].max);
+    }
+    tft_->setLfoCurves(allLfoTables);
 }
 
 SynthEngineType EditorPfm3::getEngineType() const {
@@ -1417,6 +1429,8 @@ bool EditorPfm3::isInModulatorPage(uint8_t pageNumber) {
 }
 
 void EditorPfm3::refreshOscilloBG() {
+    // A pushed user waveform can change a shape's sample count.
+    registerOscilloTables();
     if (synthState_->fullState_.mainPage == 1) {
         if (editPage_ == 0) {
             refreshOscillatorOperatorShape();
@@ -1517,6 +1531,7 @@ void EditorPfm3::refreshOscillatorOperatorEnvelope() {
 
 void EditorPfm3::newTimbre() {
     if (getEngineType() == parent_->currentEngineType()) {
+        registerOscilloTables();
         checkOperatorNumber();
     }
 }

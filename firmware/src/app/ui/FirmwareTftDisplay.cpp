@@ -17,7 +17,7 @@
 
 #include "FirmwareTftDisplay.h"
 #include "Common.h"
-#include "engine/pfm3/Env.h"
+#include "SynthState.h"
 
 extern DMA2D_HandleTypeDef hdma2d;
 extern RNG_HandleTypeDef hrng;
@@ -492,9 +492,10 @@ void FirmwareTftDisplay::oscilloBgSetLfo(float shape, float freq, float kSyn, fl
 }
 
 void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color, int8_t curve) {
-    if (curve == CURVE_TYPE_LIN || x1 == x2) {
+    if (lfoCurves_ == nullptr || curve == CURVE_TYPE_LIN || x1 == x2) {
         oscilloBgDrawLine(x1, y1, x2, y2, color);
     } else {
+        const float* curveTable = lfoCurves_[curve].table;
         int indexLow = baselineRow() * OSCILLO_MAX_WIDTH + 1;
         float width = x2 - x1;
         float invWidth = 1.0f / width;
@@ -503,7 +504,7 @@ void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2
         int py;
         for (int x = x1; x <= x2; x++) {
             if (unlikely(x == x2)) {
-                py = allLfoTables[curve].table[63] * height + y1;
+                py = curveTable[63] * height + y1;
             } else {
                 int indexInt = x - x1;
                 // Let's take only 62 value because we use index+1 bellow
@@ -511,8 +512,8 @@ void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2
                 // Linear interpolation
                 int index2 = (int)index;
                 float indexRest = index - index2;
-                float yValue1 = allLfoTables[curve].table[(int)index];
-                float yValue2 = allLfoTables[curve].table[(int)index + 1];
+                float yValue1 = curveTable[(int)index];
+                float yValue2 = curveTable[(int)index + 1];
                 float yInterpolated = yValue1 * (1 - indexRest) + yValue2 * indexRest;
                 py = yInterpolated * height + y1;
             }

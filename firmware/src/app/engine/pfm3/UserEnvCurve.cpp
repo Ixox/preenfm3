@@ -19,10 +19,9 @@
 #define LINE_BUFFER_SIZE 64
 extern char lineBuffer[1024];
 
-// User curves
-extern float userEnvCurves[4][64];
 extern char* envCurveNames[];
 
+#include "Pfm3DspTables.h"
 #include "UserEnvCurve.h"
 #include "stm32h7xx_hal.h"
 

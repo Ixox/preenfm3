@@ -40,5 +40,6 @@ extern const EngineDescriptor tb303EngineDescriptor = {
     tb303EngineFor,
     nullptr,
     nullptr,
-    tb303EditorFactory
+    tb303EditorFactory,
+    nullptr
 };

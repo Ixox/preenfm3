@@ -55,6 +55,7 @@ public:
     void buttonPressed(int button) override;
     void buttonLongPressed(int instrument, int button) override;
     void refreshOscilloBG() override;
+    void registerOscilloTables();
     void newTimbre() override;
 
 private:

@@ -18,6 +18,7 @@
 #pragma once
 
 #include "Matrix.h"
+#include "Pfm3DspTables.h"
 #include "SynthStateAware.h"
 
 extern "C" {
@@ -33,7 +34,6 @@ struct OscState {
     float nextFrequency;
 };
 
-extern struct WaveTable waveTables[];
 extern float exp2_harm[];
 
 class Osc : public SynthStateAware {

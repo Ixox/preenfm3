@@ -16,12 +16,10 @@
  */
 
 #include "Osc.h"
+#include "Pfm3DspTables.h"
 #include "waves.h"
 
 #define INV440 .002272727272727f
-
-// Defined in synth/DspTables.cpp (shared with the framework).
-extern float silence[1];
 
 float* Osc::oscValues[5];
 float oscValues1[32];

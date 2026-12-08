@@ -111,8 +111,8 @@ the per-timbre shared parameters, not in a global table
 [Pfm3Params.h](../firmware/src/app/engine/pfm3/Pfm3Params.h#L73)). They are part
 of the `dump <timbre>` preset snapshot and are addressed by common ordinals
 (`1000..1163`). The user oscillators and envelopes are global arrays
-([UserWaveform.cpp](../firmware/src/app/storage/UserWaveform.cpp#L24),
-[UserEnvCurve.cpp](../firmware/src/app/storage/UserEnvCurve.cpp#L23)).
+([UserWaveform.cpp](../firmware/src/app/engine/pfm3/Pfm3DspTables.cpp#L26),
+[UserEnvCurve.cpp](../firmware/src/app/engine/pfm3/Pfm3DspTables.cpp#L162)).
 
 ## Dump command
 
@@ -500,7 +500,7 @@ Finalize after the payload is complete:
 
 - Waveform: update the name and
   `waveTables[i + 8].max` / `precomputedValue` as
-  [loadUserWaveformFromBin()](../firmware/src/app/storage/UserWaveform.cpp#L168)
+  [loadUserWaveformFromBin()](../firmware/src/app/engine/pfm3/UserWaveform.cpp#L217)
   does, then refresh `oscShapeNames[8 + i]`. The samples were written in place
   during the push.
 - Envelope: update the name and refresh `envCurveNames[3 + i]`. The samples were
@@ -549,11 +549,11 @@ the UI may freeze for a few tens of milliseconds.
 - `write 21..26`: `0:/pfm3/waveform/usr<N>.bin`, existing format:
   `name[4]`, `numberOfSample` (int32 LE), samples (float32 LE)
   ([PreenFMFileType.h](../firmware/src/app/storage/PreenFMFileType.h#L35),
-  [UserWaveform.cpp](../firmware/src/app/storage/UserWaveform.cpp#L189)).
+  [UserWaveform.cpp](../firmware/src/app/engine/pfm3/UserWaveform.cpp#L277)).
 - `write 31..34`: `0:/pfm3/envcurve/usr<N>.bin`, existing format:
   `name[4]`, `numberOfSample` (uint16 LE = 64), 64 floats
   ([PreenFMFileType.h](../firmware/src/app/storage/PreenFMFileType.h#L38),
-  [UserEnvCurve.cpp](../firmware/src/app/storage/UserEnvCurve.cpp#L97)).
+  [UserEnvCurve.cpp](../firmware/src/app/engine/pfm3/UserEnvCurve.cpp#L129)).
 
 Arp patterns are outside `write`: they are persisted only through the existing
 preset save path and read back through the `dump <timbre>` preset dump.
@@ -610,7 +610,7 @@ Current entry points:
 ### `UserWaveform`
 
 Add public methods (current class:
-[UserWaveform.h](../firmware/src/app/storage/UserWaveform.h#L23)):
+[UserWaveform.h](../firmware/src/app/engine/pfm3/UserWaveform.h#L23)):
 
 ```cpp
 void setUserWaveformSample(int index, int position, float value);
@@ -631,7 +631,7 @@ bool saveUserWaveform(int index);
 ### `UserEnvCurve`
 
 Add public methods (current class:
-[UserEnvCurve.h](../firmware/src/app/storage/UserEnvCurve.h#L24)):
+[UserEnvCurve.h](../firmware/src/app/engine/pfm3/UserEnvCurve.h#L24)):
 
 ```cpp
 void setUserEnvCurveSample(int index, int position, float value);
@@ -872,9 +872,9 @@ Checkpoint: page connect, dump target 1, screenshot.
 |---|---|
 | `firmware/src/platform/usb/usb_console.cpp` | targets, dump state, text/wave/env builders, push state, write, dispatch, help |
 | `firmware/src/platform/usb/usb_console.h` | only if a new C API is needed; likely none |
-| `firmware/src/app/storage/UserWaveform.h/.cpp` | set/save APIs |
-| `firmware/src/app/storage/UserEnvCurve.h/.cpp` | set/save APIs |
-| `firmware/src/app/storage/Storage.cpp` | wire `userEnvCurve_`, create the waveform/env directories |
+| `firmware/src/app/engine/pfm3/UserWaveform.h/.cpp` | set/save APIs |
+| `firmware/src/app/engine/pfm3/UserEnvCurve.h/.cpp` | set/save APIs |
+| `firmware/src/platform/usb/usb_console_pfm3.cpp` | table access (`#if ENGINE_ENABLED_PFM3`) |
 | `scripts/preenfm3-console.html` | commands and `preset`/`text`/`wave`/`env` parsing |
 | `doc/preenfm3_usb_console.md` | new protocol |
 | `doc/preenfm3_usb_console_plus.md` | this plan |

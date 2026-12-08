@@ -36,6 +36,14 @@ foreach(folder IN LISTS ENGINE_FOLDERS)
     add_subdirectory("${FIRMWARE_DIR}/src/app/engine/${folder}")
 endforeach()
 
+# Code that must know whether an engine is in the build tests ENGINE_ENABLED_<ENUM>,
+# e.g. #if ENGINE_ENABLED_PFM3 in firmware/src/platform/usb/usb_console_pfm3.cpp.
+foreach(line IN LISTS ENGINE_LINES)
+    string(REGEX REPLACE "^X\\(([^,]*),.*$" "\\1" engine_enum "${line}")
+    string(STRIP "${engine_enum}" engine_enum)
+    target_compile_definitions(preenfm3_firmware PRIVATE ENGINE_ENABLED_${engine_enum})
+endforeach()
+
 # Engine-neutral parameter model (Arp/Fx/preset name). Always built: it does
 # not depend on any engine being listed in EngineList.def.
 add_subdirectory("${FIRMWARE_DIR}/src/app/engine/common")

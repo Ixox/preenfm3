@@ -8,11 +8,6 @@ extern "C" {
 #endif
 
 extern float sinTable[];
-extern float squareTable[];
-extern float sawTable[];
-extern float sinPosTable[];
-extern float sinOrZeroTable[];
-extern float sinSquareTable[];
 
 // Live sample count of sinTable (power of two, <= 2048). Pushing waveform 41
 // from the USB console can shrink it; the LFO and the FX must follow.

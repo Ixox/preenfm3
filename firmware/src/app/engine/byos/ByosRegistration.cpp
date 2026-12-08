@@ -39,5 +39,6 @@ extern const EngineDescriptor byosEngineDescriptor = {
     byosEngineFor,
     nullptr,
     nullptr,
-    byosEditorFactory
+    byosEditorFactory,
+    nullptr
 };

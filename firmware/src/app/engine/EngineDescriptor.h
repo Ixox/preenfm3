@@ -15,6 +15,7 @@
 
 class SynthEngine;
 class EditorEngine;
+class Storage;
 
 /*
  * Everything the firmware needs to know about one engine. The table built from
@@ -38,6 +39,9 @@ struct EngineDescriptor {
     // SynthEngine::mainLoopTask(), which is per timbre.
     void (*mainLoop)();
     EditorEngine* (*editor)();
+    // One-time load of the engine-owned SD data (user tables, samples), after
+    // Storage is initialized and before the first note.
+    void (*bootLoad)(Storage*);
 };
 
 #endif /* ENGINE_DESCRIPTOR_H_ */

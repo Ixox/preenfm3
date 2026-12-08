@@ -20,17 +20,15 @@
  #include "LiquidCrystal.h"
 extern LiquidCrystal      lcd;
 */
-// User waveforms
-extern float userWaveform[6][1024];
-
 extern char lineBuffer[1024];
 #define LINE_BUFFER_SIZE 512
 
 extern char* oscShapeNames[];
-extern struct WaveTable waveTables[];
 
+#include "Pfm3DspTables.h"
 #include "UserWaveform.h"
 #include "stm32h7xx_hal.h"
+
 
 UserWaveform::UserWaveform() {
     for (int k = 0; k < 6; k++) {

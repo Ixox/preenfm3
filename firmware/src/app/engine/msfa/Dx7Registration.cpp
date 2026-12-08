@@ -43,5 +43,6 @@ extern const EngineDescriptor dx7EngineDescriptor = {
     dx7EngineFor,
     dx7InitDsp,
     nullptr,
-    dx7EditorFactory
+    dx7EditorFactory,
+    nullptr
 };

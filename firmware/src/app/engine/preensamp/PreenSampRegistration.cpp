@@ -54,5 +54,6 @@ extern const EngineDescriptor preensampEngineDescriptor = {
     preensampEngineFor,
     preensampInitDsp,
     preensampMainLoop,
-    preensampEditorFactory
+    preensampEditorFactory,
+    nullptr
 };

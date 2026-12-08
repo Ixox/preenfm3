@@ -51,7 +51,6 @@ struct EnvData {
 extern float envExponential[];
 extern float envLinear[];
 extern float envLog[];
-extern float userEnvCurves[4][64];
 
 extern struct table allLfoTables[CURVE_TYPE_MAX];
 

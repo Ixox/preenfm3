@@ -16,6 +16,7 @@ class Timbre;
 class SynthState;
 class SynthEngine;
 class Preenfm3Engine;
+class Storage;
 struct EngineDescriptor;
 enum class FileChangeType : uint8_t;
 
@@ -36,6 +37,8 @@ public:
 
     // One-time DSP table initialization, before any engine/voice init.
     static void initDsp();
+    // One-time load of the engine-owned SD data, once Storage is ready.
+    static void bootLoad(Storage* storage);
     // Engine-wide main-loop service, called once per main loop pass. Engines
     // that need slow global work (sample streaming, USB recording) register a
     // hook here; per-timbre work stays in SynthEngine::mainLoopTask().

@@ -9,6 +9,7 @@
 
 #include "SynthEngineFactory.h"
 #include "PersistenceMagic.h"
+#include "Storage.h"
 #include "SynthEngine.h"
 #include "Timbre.h"
 #include "engine/EngineDescriptor.h"
@@ -120,6 +121,14 @@ void SynthEngineFactory::initDsp() {
     for (int i = 0; i < kDescriptorCount; ++i) {
         if (descriptors[i]->initDsp != nullptr) {
             descriptors[i]->initDsp();
+        }
+    }
+}
+
+void SynthEngineFactory::bootLoad(Storage* storage) {
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        if (descriptors[i]->bootLoad != nullptr) {
+            descriptors[i]->bootLoad(storage);
         }
     }
 }

@@ -643,8 +643,8 @@ void dependencyInjection() {
     sdCard.getConfigurationFile()->loadConfig(synthState.fullState_.midiConfigValue);
     sdCard.getMixerBank()->loadDefaultMixer();
     sdCard.getSequenceBank()->loadDefaultSequence();
-    sdCard.getUserWaveform()->loadUserWaveforms();
-    sdCard.getUserEnvCurve()->loadUserEnvCurves();
+    // Engine-owned SD data (PFM3 user waveforms and envelope curves).
+    SynthEngineFactory::bootLoad(&sdCard);
     synthState.propagateAfterNewMixerLoad();
 
     // To call after config loaded

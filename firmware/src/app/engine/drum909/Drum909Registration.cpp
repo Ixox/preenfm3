@@ -39,5 +39,6 @@ extern const EngineDescriptor drum909EngineDescriptor = {
     drum909EngineFor,
     nullptr,
     nullptr,
-    drum909EditorFactory
+    drum909EditorFactory,
+    nullptr
 };
