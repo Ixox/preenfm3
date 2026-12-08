@@ -173,9 +173,8 @@ void sampLoadReset();
 int sampLastLoadError(int sample);
 
 // Frames the audio ISR asked for that the stream window did not hold: audible
-// holes in sample playback.
-uint32_t sampStreamMisses();
-void sampClearStreamMisses();
+// holes in sample playback. The counter lives in the framework
+// (synth/stream_stats.h) so the console can read it without this engine.
 // --- Sample browser (0:/samples) ---
 #define PREENSAMP_MAX_FILES 32
 // Folder name relative to the volume root, as used by notifyFileChanged().

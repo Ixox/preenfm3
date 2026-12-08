@@ -326,27 +326,11 @@ void ScreenCoordinator::drawClockGlyph(bool on) {
 
 // Per-timbre MIDI input indicator. Only the Mixer shows it: a small dark red 'o'
 // right under the big instrument number. Every other screen draws nothing.
-// Per-timbre MIDI input marker. Runs in the audio ISR (MidiDecoder), so it only
-// records the event: slowTick() draws it from the main loop. Drawing here raced
-// with the main loop on the TFT action ring, and a lost "off" action left the
-// marker stuck on screen.
+// Runs in the audio ISR (MidiDecoder), so it only records the event: slowTick()
+// draws it from the main loop. Drawing here raced with the main loop on the TFT
+// action ring, and a lost "off" action left the marker stuck on screen.
 void ScreenCoordinator::noteOn(int timbre, bool show) {
-    const bool firstInWindow = (noteOnCounter_[timbre] == 0);
-    if (show) {
-        noteOnCounter_[timbre] = NOTE_TICKS;
-    } else {
-        noteOnCounter_[timbre] = 0;
-    }
-    if (likely(this->synthState_->fullState_.synthMode == SYNTH_MODE_SEQUENCER)) {
-        // special case for SEQUENCER
-        if (show) {
-            if (firstInWindow) {
-                sequencer_->noteOn(timbre, show);
-            }
-        } else {
-            sequencer_->noteOn(timbre, show);
-        }
-    }
+    noteOnCounter_[timbre] = show ? NOTE_TICKS : 0;
 }
 
 // Main loop only. Draws the marker under the instrument number on the Mixer
@@ -355,7 +339,7 @@ void ScreenCoordinator::drawNoteMarker(int timbre, bool lit) {
     if (this->synthState_->fullState_.synthMode != SYNTH_MODE_MIXER) {
         return;
     }
-    tft_->setCursorInPixel(3, Y_MIXER + timbre * HEIGHT_MIXER_LINE + Font_Large.height - 1);
+    tft_->setCursorInPixel(3, Y_MIXER + timbre * HEIGHT_MIXER_LINE + Font_Large.height);
     tft_->setCharBackgroundColor(COLOR_BLACK);
     tft_->setCharColor(COLOR_CYAN);
     tft_->printSmallChar(lit ? (char)126 : ' ');

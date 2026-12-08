@@ -23,8 +23,21 @@ static EditorEngine* drum909EditorFactory() {
 }
 
 static const PresetMagicInfo drum909Magics[] = {
-    {DRUM909_PRESET_MAGIC, SYNTH_ENGINE_DRUM909, "909"},
+    {
+        DRUM909_PRESET_MAGIC,
+        SYNTH_ENGINE_DRUM909,
+        "909"
+    },
 };
 
-extern const EngineDescriptor drum909EngineDescriptor = {SYNTH_ENGINE_DRUM909, "909",   drum909Magics, 1,      drum909EngineFor, nullptr,
-                                                  drum909EditorFactory, nullptr, nullptr,       nullptr};
+extern const EngineDescriptor drum909EngineDescriptor = {
+    SYNTH_ENGINE_DRUM909,
+    "909",
+    drum909Magics,
+    1,
+    0,
+    drum909EngineFor,
+    nullptr,
+    nullptr,
+    drum909EditorFactory
+};

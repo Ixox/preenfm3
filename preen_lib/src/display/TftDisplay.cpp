@@ -1612,7 +1612,7 @@ void TftDisplay::drawButtonBiState(uint16_t y, uint8_t dyLine2, uint8_t buttonNu
         if (unlikely(drawnSubButton >= 9)) {
             cursorX -= 5;
         }
-        setCursorInPixel(cursorX, y + 1);
+        setCursorInPixel(cursorX, y + 2);
         print(drawnSubButton + 1);
 
         // Draw the state bar after the character so the glyph cannot clip it.
@@ -1633,16 +1633,18 @@ void TftDisplay::drawSimpleBorderButton(const char* label, uint16_t y, uint8_t d
     fillArea(x - BUTTON_WIDTH / 2 + 1, y + 1, BUTTON_WIDTH - 2, 21 - 2, COLOR_BLACK);
     setCharBackgroundColor(COLOR_BLACK);
 
-    int len = -1;
-    while (label[++len] != 0)
-        ;
+    if (label != nullptr) {
+        int len = -1;
+        while (label[++len] != 0) 
+            ;
 
-    x = x - len * Font_Large.stepX / 2;
-    y = y + 3;
+        x = x - len * Font_Large.stepX / 2;
+        y = y + 3;
 
-    setCharColor(color);
-    setCursorInPixel(x, y);
-    print(label);
+        setCharColor(color);
+        setCursorInPixel(x, y);
+        print(label);
+    }
 }
 
 void TftDisplay::printValueWithSpace(int value) {

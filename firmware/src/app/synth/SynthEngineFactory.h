@@ -30,9 +30,16 @@ public:
     static const EngineDescriptor* at(int index);
     static bool isEnabled(SynthEngineType type);
     static int indexOf(SynthEngineType type); // -1 when not built
+    // Engine used when a timbre has no valid engine: the first entry of
+    // EngineList.def (SYNTH_ENGINE_INVALID when the list is empty).
+    static SynthEngineType defaultType();
 
     // One-time DSP table initialization, before any engine/voice init.
     static void initDsp();
+    // Engine-wide main-loop service, called once per main loop pass. Engines
+    // that need slow global work (sample streaming, USB recording) register a
+    // hook here; per-timbre work stays in SynthEngine::mainLoopTask().
+    static void mainLoop();
     static void init(Timbre* timbre, SynthState* synthState);
     static SynthEngine* get(SynthEngineType type, int timbreNumber);
     static Preenfm3Engine* getPfm3(int timbreNumber);

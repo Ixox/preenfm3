@@ -116,8 +116,9 @@ public:
     void afterNewParamsLoad(int timbre);
     void afterNewMixerLoad();
 
-    // Re-apply the voice cap of every PreenSamp timbre after one of them changed
-    // its count: their maximum is derived from what the others hold.
+    // Re-apply the voice cap of every timbre using an engine with a shared voice
+    // pool, after one of them changed its count: their maximum is derived from
+    // what the others hold.
     void reclampSharedVoices(int changedTimbre);
     void showAlgo() {
     }

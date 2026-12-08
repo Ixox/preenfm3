@@ -23,8 +23,21 @@ static EditorEngine* byosEditorFactory() {
 }
 
 static const PresetMagicInfo byosMagics[] = {
-    {BYOS_PRESET_MAGIC, SYNTH_ENGINE_BYOS, "BYOS"},
+    {
+        BYOS_PRESET_MAGIC,
+        SYNTH_ENGINE_BYOS,
+        "BYOS"
+    },
 };
 
-extern const EngineDescriptor byosEngineDescriptor = {SYNTH_ENGINE_BYOS, "BYOS",  byosMagics, 1,      byosEngineFor, nullptr,
-                                               byosEditorFactory, nullptr, nullptr,    nullptr};
+extern const EngineDescriptor byosEngineDescriptor = {
+    SYNTH_ENGINE_BYOS,
+    "BYOS",
+    byosMagics,
+    1,
+    0,
+    byosEngineFor,
+    nullptr,
+    nullptr,
+    byosEditorFactory
+};

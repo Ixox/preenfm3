@@ -14,6 +14,7 @@
 #include "SelectionSort.h"
 #include "fatfs.h"
 #include "sd_profiler.h"
+#include "stream_stats.h"
 #include "stm32h7xx_hal.h"
 
 // Sample buffers live in RAM_D1 (cacheable, CPU-written). WAV bytes are read via
@@ -629,18 +630,6 @@ static NeededGap measureNeeded(const PreenSampSample& s, const PreenSampVoiceSta
     return result;
 }
 
-static volatile uint32_t sampStreamMissCount = 0;
-
-// Frames the audio ISR asked for and the stream window did not hold: those are
-// audible holes in sample playback, independent of the USB path.
-uint32_t sampStreamMisses() {
-    return sampStreamMissCount;
-}
-
-void sampClearStreamMisses() {
-    sampStreamMissCount = 0;
-}
-
 bool sampReadFrame(int v, uint32_t frame, int16_t& out) {
     if (v < 0 || v >= PREENSAMP_MAX_VOICES) {
         return false;
@@ -668,7 +657,7 @@ bool sampReadFrame(int v, uint32_t frame, int16_t& out) {
         }
         // A frame the head asked for is missing with no re-anchor in progress:
         // a genuine underrun.
-        sampStreamMissCount++;
+        audioStreamMissCount++;
         raiseLoad(PREENSAMP_STREAM_HALF, PREENSAMP_STREAM_HALF);
         return false;
     }

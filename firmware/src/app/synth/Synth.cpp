@@ -18,6 +18,8 @@
 #include "Synth.h"
 #include "Menu.h"
 #include "Sequencer.h"
+#include "SynthEngineFactory.h"
+#include "engine/EngineDescriptor.h"
 #include "stm32h7xx_hal.h"
 #include "waves.h"
 
@@ -554,30 +556,39 @@ void Synth::afterNewParamsLoad(int timbre) {
     }
 }
 
-// Every PreenSamp timbre shares one four-voice pool, so its getMaxVoices() is
-// derived from the others. After any change to one timbre's count, the others
-// must be re-clamped: a timbre that just took more voices can push a neighbour
-// down to zero (silent, as if it had no engine), and one that gave voices back
-// lets a neighbour grow again.
+// Engines that share one voice pool across their timbres derive each timbre's
+// maximum from what the others hold. After any change to one timbre's count the
+// others must be re-clamped: a timbre that just took more voices can push a
+// neighbour down to zero (silent, as if it had no engine), and one that gave
+// voices back lets a neighbour grow again. Which engines have such a pool, and
+// how large it is, comes from the engine descriptor (sharedVoicePool).
 void Synth::reclampSharedVoices(int changedTimbre) {
     (void)changedTimbre;
-    // Sequential resolution in timbre order, not the derived formula: with two
-    // stored values of 4 each, "what the others left" is 0 for both and the pool
-    // would deadlock at zero. Walking the timbres with a running total gives the
-    // first one its four voices and the rest what is left.
-    int used = 0;
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        if (synthState_->mixerState_.instrumentState_[t].engine != SYNTH_ENGINE_PREENSAMP) {
+    for (int i = 0; i < SynthEngineFactory::count(); ++i) {
+        const EngineDescriptor* descriptor = SynthEngineFactory::at(i);
+        const SynthEngineType type = descriptor->type;
+        const int pool = descriptor->sharedVoicePool;
+        if (pool <= 0) {
             continue;
         }
-        MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[t];
-        const int left = PREENSAMP_MAX_VOICES - used;
-        const int capped = (int)inst.numberOfVoices > left ? left : (int)inst.numberOfVoices;
-        if (capped != (int)inst.numberOfVoices) {
-            inst.numberOfVoices = (uint8_t)capped;
-            timbres_[t].numberOfVoicesChanged((uint8_t)capped);
+        // Sequential resolution in timbre order, not the derived formula: with
+        // two stored values of 4 each, "what the others left" is 0 for both and
+        // the pool would deadlock at zero. Walking the timbres with a running
+        // total gives the first one its share and the rest what is left.
+        int used = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            MixerInstrumentState& inst = synthState_->mixerState_.instrumentState_[t];
+            if (inst.engine != (uint8_t)type) {
+                continue;
+            }
+            const int left = pool - used;
+            const int capped = (int)inst.numberOfVoices > left ? left : (int)inst.numberOfVoices;
+            if (capped != (int)inst.numberOfVoices) {
+                inst.numberOfVoices = (uint8_t)capped;
+                timbres_[t].numberOfVoicesChanged((uint8_t)capped);
+            }
+            used += capped;
         }
-        used += capped;
     }
 }
 
@@ -609,8 +620,8 @@ void Synth::afterNewMixerLoad() {
     }
 
     // The per-timbre loop above clamps in timbre order, so a stored mixer whose
-    // PreenSamp voices sum to more than four is resolved one timbre at a time.
-    // One more pass settles the derived maxima for every order.
+    // shared-pool voices sum to more than the pool is resolved one timbre at a
+    // time. One more pass settles the derived maxima for every order.
     reclampSharedVoices(-1);
 
     // Update MPE

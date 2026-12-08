@@ -27,8 +27,21 @@ static EditorEngine* dx7EditorFactory() {
 }
 
 static const PresetMagicInfo dx7Magics[] = {
-    {PRESET_DX7, SYNTH_ENGINE_DX7, "DX7"},
+    {
+        PRESET_DX7,
+        SYNTH_ENGINE_DX7,
+        "DX7"
+    },
 };
 
-extern const EngineDescriptor dx7EngineDescriptor = {SYNTH_ENGINE_DX7, "DX7",   dx7Magics, 1,      dx7EngineFor, dx7InitDsp,
-                                              dx7EditorFactory, nullptr, nullptr,   nullptr};
+extern const EngineDescriptor dx7EngineDescriptor = {
+    SYNTH_ENGINE_DX7,
+    "DX7",
+    dx7Magics,
+    1,
+    0,
+    dx7EngineFor,
+    dx7InitDsp,
+    nullptr,
+    dx7EditorFactory
+};

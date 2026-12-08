@@ -35,6 +35,20 @@ struct MidiParamMessage {
     uint16_t nrpnValue;
 };
 
+// Wire encoding of one USB console parameter.
+enum class ConsoleParamAccess : uint8_t { FloatGrid = 0, Raw = 1 };
+enum : uint8_t { CONSOLE_PARAM_READ_ONLY = 0x01 };
+
+struct ConsoleParamDesc {
+    uint16_t id;        // engine param id, as used by engineParamChanged()
+    uint8_t context;    // engine-defined: operator, drum group, 0
+    uint8_t access;     // ConsoleParamAccess
+    uint8_t flags;      // CONSOLE_PARAM_READ_ONLY, ...
+    float min;
+    float max;
+    float increment;    // 0 => the wire value is the raw integer value
+};
+
 /*
  * Per-timbre sound engine interface.
  *
@@ -130,6 +144,60 @@ public:
 
     // Generic engine-owned parameter change (engine-specific paramId).
     virtual void engineParamChanged(int paramId, int context, float oldValue, float newValue) {
+    }
+
+    /*
+     * USB console parameter interface.
+     *
+     * An engine exposes its parameters as a dense ordinal space
+     * 0 .. consoleParamCount()-1. The shared Arp/Fx/preset-name parameters are
+     * NOT part of it: they live in TimbreSharedParams and the console addresses
+     * them from PFM3_COMMON_BASE for every engine.
+     *
+     * The defaults describe an engine with no console parameters: its timbre
+     * then exposes only the shared parameters, so an engine becomes console
+     * compatible by implementing the overrides, with no other change.
+     *
+     * consoleParamIndex() may run in the audio ISR (a MIDI or UI parameter
+     * change), so it must be a pure table lookup: no I/O, no allocation.
+     */
+    virtual uint16_t consoleParamCount() const {
+        return 0;
+    }
+    virtual bool consoleParamDesc(uint16_t index, ConsoleParamDesc& out) const {
+        (void)index;
+        (void)out;
+        return false;
+    }
+    virtual float consoleParamValue(uint16_t index) const {
+        (void)index;
+        return 0.0f;
+    }
+    virtual const char* consoleParamName(uint16_t index) const {
+        (void)index;
+        return nullptr;
+    }
+    // Reverse map: engine id/context -> ordinal, or 0xFFFF when the pair does
+    // not describe a console parameter. Reached from the audio ISR.
+    virtual uint16_t consoleParamIndex(uint16_t id, uint8_t context) const {
+        (void)id;
+        (void)context;
+        return 0xFFFF;
+    }
+    // Write one engine ordinal. Return false to let the console use the
+    // generic propagation path with desc.id / desc.context.
+    virtual bool consoleParamSet(uint16_t index, float value) {
+        (void)index;
+        (void)value;
+        return false;
+    }
+    // Write one shared (Arp/Fx/name) parameter. Return false to let the console
+    // write the live TimbreSharedParams field itself. Only an engine that keeps
+    // a mirror of the shared params needs this.
+    virtual bool consoleCommonParamSet(uint16_t id, float value) {
+        (void)id;
+        (void)value;
+        return false;
     }
 
     // Engine-owned editor/patch memory (nullptr/0 when the engine has none).

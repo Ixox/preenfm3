@@ -57,12 +57,11 @@ struct EngineDescriptor {
     const char* displayName;
     const PresetMagicInfo* magics;
     uint8_t magicCount;
+    uint8_t sharedVoicePool;
     SynthEngine* (*engineFor)(int timbre);
     void (*initDsp)();
+    void (*mainLoop)();
     EditorEngine* (*editor)();
-    const EngineUiHooks* ui;
-    const EngineStorageHooks* storage;
-    const EngineConsoleHooks* console;
 };
 ```
 

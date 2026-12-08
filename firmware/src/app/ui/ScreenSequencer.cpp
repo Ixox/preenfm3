@@ -984,9 +984,9 @@ void ScreenSequencer::drawPlayButton() {
 
     // Frame first (empty label), then the icons on top so each one can have its
     // own colour.
-    tft_->drawSimpleBorderButton("", SEQ_TABS_Y, SEQ_TABS_DY, 3, SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+    tft_->drawSimpleBorderButton(nullptr, SEQ_TABS_Y, SEQ_TABS_DY, 3, SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
 
-    int y = SEQ_TABS_Y + SEQ_TABS_DY + 1;
+    int y = SEQ_TABS_Y + SEQ_TABS_DY + 3;
     char playIcon[2] = {(char)129, 0};
     char recIcon[2] = {(char)130, 0};
 
@@ -1064,7 +1064,7 @@ void ScreenSequencer::drawBottomButton(int index) {
             char label[2] = {(char)132, 0};
             tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, 4, editAltMode_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
         } else {
-            tft_->drawSimpleBorderButton("", SEQ_TABS_Y, SEQ_TABS_DY, 4, SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+            tft_->drawSimpleBorderButton(nullptr, SEQ_TABS_Y, SEQ_TABS_DY, 4, SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
         }
         break;
     }
@@ -1579,11 +1579,6 @@ void ScreenSequencer::refreshEditedSteps(int firstStep, int lastStep) {
     }
 
     drawStepReadout();
-}
-
-void ScreenSequencer::noteOn(int instrument, bool show) {
-    (void)instrument;
-    (void)show;
 }
 
 void ScreenSequencer::displayBeat() {

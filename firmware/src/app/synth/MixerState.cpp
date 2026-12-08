@@ -161,7 +161,7 @@ void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNu
         // FX send
         buffer[index++] = 0;
         // Synth engine
-        buffer[index++] = SYNTH_ENGINE_PFM3;
+        buffer[index++] = SynthEngineFactory::defaultType();
         // Compressor threshold
         buffer[index++] = DEFAULT_COMPRESSOR_THRESHOLD;
     }
@@ -241,7 +241,7 @@ void MixerState::setDefaultValues() {
         instrumentState_[t].compressorType = 0;
         instrumentState_[t].thresholdDb = DEFAULT_COMPRESSOR_THRESHOLD;
         instrumentState_[t].volume = 0.0f;
-        instrumentState_[t].engine = SYNTH_ENGINE_PFM3;
+        instrumentState_[t].engine = SynthEngineFactory::defaultType();
     }
     // Let's set instrument 1 to Medium comp by default
     instrumentState_[0].compressorType = 2;
@@ -609,7 +609,7 @@ void MixerState::restoreFullStateVersion7(char* buffer) {
         instrumentState_[t].compressorType = buffer[index++];
         instrumentState_[t].send = 0.01f * buffer[index++];
         uint8_t engine = buffer[index++];
-        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SynthEngineFactory::defaultType();
         instrumentState_[t].thresholdDb = DEFAULT_COMPRESSOR_THRESHOLD;
     }
 
@@ -708,7 +708,7 @@ void MixerState::restoreFullStateVersion8(char* buffer) {
         instrumentState_[t].compressorType = buffer[index++];
         instrumentState_[t].send = 0.01f * buffer[index++];
         uint8_t engine = buffer[index++];
-        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SynthEngineFactory::defaultType();
         instrumentState_[t].thresholdDb = buffer[index++];
     }
 
@@ -785,7 +785,7 @@ void MixerState::restoreFullStateVersion9(char* buffer) {
         instrumentState_[t].compressorType = buffer[index++];
         instrumentState_[t].send = 0.01f * buffer[index++];
         uint8_t engine = buffer[index++];
-        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SYNTH_ENGINE_PFM3;
+        instrumentState_[t].engine = SynthEngineFactory::isEnabled((SynthEngineType)engine) ? engine : SynthEngineFactory::defaultType();
         instrumentState_[t].thresholdDb = buffer[index++];
     }
 

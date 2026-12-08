@@ -398,7 +398,8 @@ bool ScreenEditor::getMeterVertical(int timbre) {
 }
 
 struct Pfm3Preset* ScreenEditor::pfm3Preset() const {
-    return SynthEngineFactory::getPfm3(currentTimbre_)->getPfm3Preset();
+    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(currentTimbre_);
+    return engine != nullptr ? engine->getPfm3Preset() : nullptr;
 }
 
 void ScreenEditor::displayPreset() {

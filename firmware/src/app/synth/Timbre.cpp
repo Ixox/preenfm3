@@ -294,7 +294,7 @@ const float delayBufStereoSizeInv = 1.0f / delayBufStereoSize;
 Timbre::Timbre() {
 
     synthState_ = nullptr;
-    engine_ = SYNTH_ENGINE_PFM3;
+    engine_ = SynthEngineFactory::defaultType();
     engineImpl_ = nullptr;
     maxVoices_ = 0;
     numberOfVoices_ = 0.0f;
@@ -441,7 +441,13 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
     sharedParams().effect2 = preenMainPreset.effect2;
 
     engineImpl_->loadDx7Patch(packedPatch);
-    SynthEngineFactory::get(SYNTH_ENGINE_PFM3, timbreNumber_)->loadHexterPatch(packedPatch);
+
+    // Mirror the DX7 patch into the PFM3 preset so switching engines keeps the
+    // sound. Resolved through SynthEngine so this links without PFM3.
+    SynthEngine* pfm3 = SynthEngineFactory::getForStorageMagic(PRESET_VERSION2, timbreNumber_);
+    if (pfm3 != nullptr) {
+        pfm3->loadHexterPatch(packedPatch);
+    }
 
     // Use the DX7 voice name (program bytes 145..154). Done last so it wins
     // over the PFM3 mirror's default name. Only when the DX7 engine is active:

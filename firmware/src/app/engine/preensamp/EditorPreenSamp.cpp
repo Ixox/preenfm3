@@ -605,7 +605,7 @@ void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* edit
         } else if (button == BUTTON_SWITCH_2 && sampRecorderActive()) {
             tft_->drawSimpleBorderButton("Cancel", 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
         } else {
-            tft_->drawSimpleBorderButton("", 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
+            tft_->drawSimpleBorderButton(nullptr, 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
         }
         return;
     }

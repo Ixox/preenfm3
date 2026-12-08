@@ -16,10 +16,6 @@
 class SynthEngine;
 class EditorEngine;
 
-struct EngineUiHooks;
-struct EngineStorageHooks;
-struct EngineConsoleHooks;
-
 /*
  * Everything the firmware needs to know about one engine. The table built from
  * EngineList.def is the single runtime registry; an engine is present in the
@@ -30,12 +26,18 @@ struct EngineDescriptor {
     const char* displayName;
     const PresetMagicInfo* magics;
     uint8_t magicCount;
+    // Voice pool shared by every timbre using this engine, or 0 when the engine
+    // has none. When non-zero, Synth re-resolves the stored per-timbre counts
+    // after any of them changes.
+    uint8_t sharedVoicePool;
     SynthEngine* (*engineFor)(int timbre);
+    // One-time DSP table initialization, before any engine/voice init.
     void (*initDsp)();
+    // Engine-wide main-loop service: called once per main loop pass, whatever
+    // the timbres have selected. Not to be confused with
+    // SynthEngine::mainLoopTask(), which is per timbre.
+    void (*mainLoop)();
     EditorEngine* (*editor)();
-    const EngineUiHooks* ui;
-    const EngineStorageHooks* storage;
-    const EngineConsoleHooks* console;
 };
 
 #endif /* ENGINE_DESCRIPTOR_H_ */

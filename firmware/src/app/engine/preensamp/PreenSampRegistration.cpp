@@ -9,11 +9,26 @@
 
 #include "EditorPreenSamp.h"
 #include "PreenSampEngine.h"
+#include "PreenSampRecorder.h"
+#include "PreenSampSample.h"
 #include "engine/EngineDescriptor.h"
 
 static SynthEngine* preensampEngineFor(int timbre) {
     static PreenSampEngine engines[NUMBER_OF_TIMBRES];
     return &engines[timbre];
+}
+
+// Engine-wide main-loop service: one recording state machine and one streaming
+// pass over the shared voice pool, so it runs once per loop, not per timbre.
+static void preensampMainLoop() {
+    sampRecorderTask();
+    sampGlobalTask();
+}
+
+// Boot-time: register the USB input tap ring, which lives in this engine's
+// folder. With PreenSamp out of the build the ring is not linked at all.
+static void preensampInitDsp() {
+    sampRecorderInit();
 }
 
 static EditorPreenSamp editorPreenSampInstance;
@@ -23,8 +38,21 @@ static EditorEngine* preensampEditorFactory() {
 }
 
 static const PresetMagicInfo sampMagics[] = {
-    {PREENSAMP_PRESET_MAGIC, SYNTH_ENGINE_PREENSAMP, "PSMP"},
+    {
+        PREENSAMP_PRESET_MAGIC,
+        SYNTH_ENGINE_PREENSAMP,
+        "PSMP"
+    },
 };
 
-extern const EngineDescriptor preensampEngineDescriptor = {SYNTH_ENGINE_PREENSAMP, "PSAM", sampMagics, 1, preensampEngineFor, nullptr,
-                                                           preensampEditorFactory, nullptr, nullptr, nullptr};
+extern const EngineDescriptor preensampEngineDescriptor = {
+    SYNTH_ENGINE_PREENSAMP,
+    "PSAM",
+    sampMagics,
+    1,
+    PREENSAMP_MAX_VOICES,
+    preensampEngineFor,
+    preensampInitDsp,
+    preensampMainLoop,
+    preensampEditorFactory
+};

@@ -2,25 +2,25 @@
 
 #include "stm32h7xx_hal.h"
 
-/* 4096 stereo frames = 16 KiB = 85 ms at 48 kHz. The ring is a stall buffer:
-   it only has to cover the longest main-loop stall while the recorder cannot
-   drain it, not the audio latency. The recorder is blocked for the whole
-   f_write() (4096 B), and the SD wait hook deliberately does not touch this
-   ring, so the depth must exceed that stall.
+/*
+ * The ring storage is provided by whichever subsystem wants the tap (see
+ * usbInputSetRing()). With no ring registered the producer and the readers
+ * return immediately, so a build without a consumer spends no RAM on it.
+ *
+ * Frames are 48 kHz mono int16; the producer downmixes the stereo host stream.
+ *
+ * Size guidance for a consumer: 4096 mono frames = 8 KiB = 85 ms at 48 kHz.
+ * The ring is a stall buffer, not audio latency: it only has to cover the
+ * longest main-loop stall while the reader cannot drain it. Measured worst
+ * f_write() on a real card was 39 ms, so 85 ms leaves a 2.2x margin; the
+ * dropped counter says whether that is still enough on a given card.
+ *
+ * The frame count must be a power of two: indices use masks, not modulo.
+ */
 
-   Sized from measurement: 1928 writes (~8 MB, 123 s of audio) gave a worst
-   f_write() of 39 ms (sdprof, slow=0). 85 ms leaves a 2.2x margin; tap_dropped
-   is the counter that says whether that is still enough on a given card.
-
-   Must stay a power of two: indices use masks, not modulo. */
-#define USB_INPUT_RING_FRAMES 4096
-
-#define USB_INPUT_RING_INTS (USB_INPUT_RING_FRAMES * 2u)
-#define USB_INPUT_RING_MASK (USB_INPUT_RING_INTS - 1u)
-
-#define RAM_D1_SECTION __attribute__((section(".ram_d1")))
-
-static int16_t usbInputRing[USB_INPUT_RING_FRAMES * 2] RAM_D1_SECTION __attribute__((aligned(32)));
+static int16_t* usbInputRing = 0;
+static uint32_t usbInputRingFrameCount = 0;
+static uint32_t usbInputRingMask = 0;
 
 static volatile uint32_t usbInputWrite = 0;
 static volatile uint16_t usbInputPeakValue = 0;
@@ -38,28 +38,43 @@ static uint16_t abs16(int16_t v) {
     return (uint16_t)(v < 0 ? -(int32_t)v : (int32_t)v);
 }
 
+bool usbInputSetRing(int16_t* ring, uint32_t frames) {
+    if (ring == 0 || frames == 0 || (frames & (frames - 1u)) != 0) {
+        return false;
+    }
+    /* Boot-time only: no traffic may be in flight while this is called. */
+    usbInputRing = ring;
+    usbInputRingFrameCount = frames;
+    usbInputRingMask = frames - 1u;
+    usbInputWrite = 0;
+    usbInputPeakValue = 0;
+    usbInputAttachedMask = 0;
+    for (int i = 0; i < USB_INPUT_CONSUMER_COUNT; i++) {
+        usbInputConsumers[i].readPos = 0;
+        usbInputConsumers[i].dropped = 0;
+        usbInputConsumers[i].attached = 0;
+    }
+    return true;
+}
+
 bool usbInputHasConsumers(void) {
     return usbInputAttachedMask != 0;
 }
 
-void usbInputPushFrames(const int16_t* interleavedStereo, uint32_t frames) {
-    if (usbInputAttachedMask == 0 || interleavedStereo == 0 || frames == 0) {
+void usbInputPushFrames(const int16_t* monoFrames, uint32_t frames) {
+    if (usbInputRing == 0 || usbInputAttachedMask == 0 || monoFrames == 0 || frames == 0) {
         return;
     }
 
     uint32_t w = usbInputWrite;
-    uint32_t idx = (w & (USB_INPUT_RING_FRAMES - 1u)) * 2u;
+    uint32_t idx = w & (usbInputRingFrameCount - 1u);
     uint16_t peak = usbInputPeakValue;
 
     for (uint32_t i = 0; i < frames; i++) {
-        const int16_t left = interleavedStereo[2 * i];
-        const int16_t right = interleavedStereo[2 * i + 1];
-        usbInputRing[idx] = left;
-        usbInputRing[idx + 1] = right;
-        idx = (idx + 2u) & USB_INPUT_RING_MASK;
-        const uint16_t l = abs16(left);
-        const uint16_t r = abs16(right);
-        const uint16_t framePeak = l > r ? l : r;
+        const int16_t sample = monoFrames[i];
+        usbInputRing[idx] = sample;
+        idx = (idx + 1u) & usbInputRingMask;
+        const uint16_t framePeak = abs16(sample);
         if (framePeak > peak) {
             peak = framePeak;
         }
@@ -74,7 +89,7 @@ void usbInputPushFrames(const int16_t* interleavedStereo, uint32_t frames) {
 
 void usbInputAttach(int consumer) {
     struct UsbInputConsumer* c;
-    if (consumer < 0 || consumer >= USB_INPUT_CONSUMER_COUNT) {
+    if (consumer < 0 || consumer >= USB_INPUT_CONSUMER_COUNT || usbInputRing == 0) {
         return;
     }
     c = &usbInputConsumers[consumer];
@@ -104,13 +119,13 @@ uint32_t usbInputAvailable(int consumer) {
         return 0;
     }
     avail = usbInputWrite - c->readPos;
-    if (avail > USB_INPUT_RING_FRAMES) {
-        avail = USB_INPUT_RING_FRAMES;
+    if (avail > usbInputRingFrameCount) {
+        avail = usbInputRingFrameCount;
     }
     return avail;
 }
 
-uint32_t usbInputRead(int consumer, int16_t* dstStereo, uint32_t maxFrames) {
+uint32_t usbInputRead(int consumer, int16_t* dstMono, uint32_t maxFrames) {
     struct UsbInputConsumer* c;
     uint32_t r;
     uint32_t w;
@@ -119,7 +134,7 @@ uint32_t usbInputRead(int consumer, int16_t* dstStereo, uint32_t maxFrames) {
     uint32_t idx;
     uint32_t i;
 
-    if (consumer < 0 || consumer >= USB_INPUT_CONSUMER_COUNT || dstStereo == 0) {
+    if (consumer < 0 || consumer >= USB_INPUT_CONSUMER_COUNT || dstMono == 0 || usbInputRing == 0) {
         return 0;
     }
     c = &usbInputConsumers[consumer];
@@ -132,11 +147,11 @@ uint32_t usbInputRead(int consumer, int16_t* dstStereo, uint32_t maxFrames) {
     avail = w - r;
 
     /* Overrun: drop the oldest frames so the reader resumes near the head. */
-    if (avail > USB_INPUT_RING_FRAMES) {
-        const uint32_t skip = avail - USB_INPUT_RING_FRAMES;
+    if (avail > usbInputRingFrameCount) {
+        const uint32_t skip = avail - usbInputRingFrameCount;
         c->dropped += skip;
         r += skip;
-        avail = USB_INPUT_RING_FRAMES;
+        avail = usbInputRingFrameCount;
     }
 
     n = (avail < maxFrames) ? avail : maxFrames;
@@ -149,11 +164,10 @@ uint32_t usbInputRead(int consumer, int16_t* dstStereo, uint32_t maxFrames) {
     c->readPos = r + n;
     __DMB();
 
-    idx = (r & (USB_INPUT_RING_FRAMES - 1u)) * 2u;
+    idx = r & (usbInputRingFrameCount - 1u);
     for (i = 0; i < n; i++) {
-        dstStereo[2 * i] = usbInputRing[idx];
-        dstStereo[2 * i + 1] = usbInputRing[idx + 1];
-        idx = (idx + 2u) & USB_INPUT_RING_MASK;
+        dstMono[i] = usbInputRing[idx];
+        idx = (idx + 1u) & usbInputRingMask;
     }
     return n;
 }
@@ -185,5 +199,5 @@ bool usbInputStreaming(void) {
 }
 
 uint32_t usbInputRingFrames(void) {
-    return USB_INPUT_RING_FRAMES;
+    return usbInputRingFrameCount;
 }

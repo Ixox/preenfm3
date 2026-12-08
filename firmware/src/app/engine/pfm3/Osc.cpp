@@ -20,8 +20,8 @@
 
 #define INV440 .002272727272727f
 
-float silence[1];
-float noise[32];
+// Defined in synth/DspTables.cpp (shared with the framework).
+extern float silence[1];
 
 float* Osc::oscValues[5];
 float oscValues1[32];
@@ -30,127 +30,6 @@ float oscValues3[32];
 float oscValues4[32];
 float oscValuesFeedback[32];
 int Osc::oscValuesCpt = 1;
-
-// User waveforms (DTCM).
-float userWaveform[6][1024] __attribute__((section(".instruction_ram")));
-
-// clang-format off
-struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
-        //		OSC_SHAPE_SIN = 0,
-        {
-                sinTable,
-                0x7ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //		OSC_SHAPE_SAW,
-        {
-                sawTable,
-                0x7ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //		OSC_SHAPE_SQUARE,
-        {
-                squareTable,
-                0x7ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //		OSC_SHAPE_SIN_SQUARE,
-        {
-                sinSquareTable,
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //		OSC_SHAPE_SIN_ZERO,
-        {
-                sinOrZeroTable,
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //		OSC_SHAPE_SIN_POS,
-        {
-                sinPosTable,
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //		OSC_SHAPE_RAND,
-        {
-                noise,
-                0x1f,
-                0.0f,
-                1.0f,
-                0.0f
-        },
-        //	OSC_SHAPE_OFF,
-        {
-                silence,
-                0x00, // Must be 0 to reset index when switching from an other shape.
-                0.0f,
-                0.0f,
-                0.0f
-        },
-        //  USER waveform 1
-        {
-                userWaveform[0],
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //  USER waveform 2
-        {
-                userWaveform[1],
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //  USER waveform 3
-        {
-                userWaveform[2],
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //  USER waveform 4
-        {
-                userWaveform[3],
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //  USER waveform 5
-        {
-                userWaveform[4],
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        },
-        //  USER waveform 6
-        {
-                userWaveform[5],
-                0x3ff,
-                1.0f,
-                0.0f,
-                0.0f
-        }
-
-};
-// clang-format on
 
 void Osc::init(SynthState* synthState, struct OscillatorParams* oscParams, DestinationEnum df) {
 

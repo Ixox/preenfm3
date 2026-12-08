@@ -16,7 +16,7 @@
  */
 
 #include "Common.h"
-#include "Pfm3Preset.h"
+#include "engine/pfm3/Pfm3Preset.h"
 #include "SynthState.h"
 
 // clang-format off

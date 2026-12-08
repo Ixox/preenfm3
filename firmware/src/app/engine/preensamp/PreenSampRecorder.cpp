@@ -24,14 +24,30 @@
 #define REC_STEP      ((uint32_t)((3u * REC_PHASE_ONE) / 2u))
 
 // Staging halves borrowed from sampStream (PREENSAMP_SAMPLER_STAGING int16
-// each): 1024 stereo frames in, 2048 mono frames out.
-#define REC_IN_FRAMES (PREENSAMP_SAMPLER_STAGING / 2)
+// each): 2048 mono frames in, 2048 mono frames out. The tap is already mono, so
+// input and output staging are the same size.
+#define REC_IN_FRAMES PREENSAMP_SAMPLER_STAGING
 #define REC_OUT_MAX   PREENSAMP_SAMPLER_STAGING
 
 // WAV header is padded to 512 bytes so the PCM data starts sector-aligned and
 // FatFs can use direct multi-sector writes.
 #define REC_HEADER_BYTES 512
 #define REC_MAX_ATTEMPTS 99
+
+/*
+ * Storage for the USB input tap. The tap is 48 kHz mono, so 4096 frames = 8 KiB
+ * = 85 ms: a stall buffer for the longest main-loop stall while the recorder
+ * cannot drain it (worst measured f_write() was 39 ms). It lives here, in the
+ * engine that consumes it, and is registered at boot, so a build without
+ * PreenSamp does not reserve the RAM at all.
+ */
+#define REC_INPUT_RING_FRAMES 4096
+#define RAM_D1_SECTION __attribute__((section(".ram_d1")))
+static int16_t recInputRing[REC_INPUT_RING_FRAMES] RAM_D1_SECTION __attribute__((aligned(32)));
+
+void sampRecorderInit() {
+    usbInputSetRing(recInputRing, REC_INPUT_RING_FRAMES);
+}
 
 #define RAM_D2C_SECTION __attribute__((section(".ram_d2c")))
 
@@ -304,11 +320,9 @@ static bool refillInput() {
     return recInCount > 0;
 }
 
+// The tap already downmixed the host stream to mono, so this is a plain copy.
 static int16_t takeMonoFrame() {
-    const int16_t l = recIn[recInPos * 2];
-    const int16_t r = recIn[recInPos * 2 + 1];
-    recInPos++;
-    return (int16_t)(((int32_t)l + (int32_t)r) >> 1);
+    return recIn[recInPos++];
 }
 
 static void pushSilence(uint32_t frames) {

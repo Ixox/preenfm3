@@ -104,6 +104,12 @@ struct WaveTable {
     float phaseMul;
 };
 
+// A waveform table and its last index (1 for a two-point curve).
+struct table {
+    float* table;
+    uint8_t size;
+};
+
 struct AlgoInformation {
     unsigned char osc;
     unsigned char im;

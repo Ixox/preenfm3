@@ -35,8 +35,6 @@
 #include "usb_console.h"
 #include "usb_glue.h"
 
-#include "PreenSampRecorder.h"
-#include "PreenSampSample.h"
 #include "sd_profiler.h"
 
 extern UART_HandleTypeDef huart1;
@@ -199,13 +197,9 @@ void preenfm3Loop() {
         synth.getTimbre(t)->mainLoopTask();
     }
 
-    // USB sampler: open/write/close the WAV in the main loop (FatFs).
-    sampRecorderTask();
-
-    // PreenSamp: preload maintenance for every sample plus one streaming pass
-    // over the shared voice pool. Global on purpose: the pool belongs to the
-    // engine, not to a timbre.
-    sampGlobalTask();
+    // Engine-wide main-loop work (sample streaming, USB recorder). Runs once
+    // per pass, independent of which engines the timbres selected.
+    SynthEngineFactory::mainLoop();
 
     // Always process actions if any from the encoders and button
     encoders.processActions();

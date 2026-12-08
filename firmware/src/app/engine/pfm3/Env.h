@@ -48,11 +48,6 @@ struct EnvData {
     float stateIncDecay;
 };
 
-struct table {
-    float* table;
-    uint8_t size;
-};
-
 extern float envExponential[];
 extern float envLinear[];
 extern float envLog[];

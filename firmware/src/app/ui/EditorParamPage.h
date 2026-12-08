@@ -30,9 +30,10 @@ enum class EditorActionId : uint8_t { LfoSync = 0, StepSync = 1 };
 enum class EditorCustomContext : uint8_t { ArpPattern = 0, ArpAdvanced = 1, StepSeq = 2 };
 
 /*
- * Generic menu/encoder page mechanics over the flat Pfm3Preset model.
- * Used by the PFM3 editor and by the shared Arp/Fx page. Engine-specific
- * pages override the drawing/editing hooks they need.
+ * Generic menu/encoder page mechanics over the engine-neutral parameter model
+ * (the shared Arp/Fx blocks in TimbreSharedParams). Used by the shared Arp/Fx
+ * page and as the base of engine editors. Engine-specific pages override the
+ * hooks they need; nothing here names an engine.
  */
 class EditorParamPage : public EditorEngine {
 public:
@@ -55,7 +56,8 @@ public:
     }
 
     // Bridge from the physical encoder index to the generic slot model.
-    EditorParamInfo paramInfoFor(int encoder) const;
+    // Engine editors override it to describe their own parameters.
+    virtual EditorParamInfo paramInfoFor(int encoder) const;
 
 protected:
     void encoderTurnedForCustom(int encoder, const EditorSlot& slot, int ticks);
@@ -67,18 +69,23 @@ protected:
     void queueArpStepsBg();
     void queueArpStepsBg(const ArpBgUpdate& update);
     void notifyCommonChanged(CommonParamId cid, float oldValue);
-    struct Pfm3Preset* pfm3Preset() const;
     // Current arp pattern, read from TimbreSharedParams (the owner).
     int arpPatternIndex() const;
     const TimbreSharedParams& sharedParams() const;
-    void encoderTurnedFlat(int flatIndex, int ticks);
-    void encoderTurnedCustomAction(EditorActionId action, int ticks);
-    void applyTicks(int flatIndex, int ticks);
-    void updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue, float newFloatValue);
+    // Shared (Arp/Fx/name) parameter edit: read the owner, apply the tick math,
+    // propagate. Engine parameters are the engine editor's job.
+    void applyCommonTicks(CommonParamId cid, int ticks);
+    /*
+     * Encoder tick math over one descriptor: valueOrder, string acceleration,
+     * LFO slow-down, clamping. Returns false when the value does not change.
+     * `ticks` is narrowed for string parameters, hence the reference.
+     */
+    static bool computeTicks(const ParamDesc& desc, const ParamUiDesc& ui, float maxValue, float value, int& ticks, float& newValue);
+    virtual void updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue,
+                                                 float newFloatValue);
     void resetHideParams();
 
     bool hideParam_[NUMBER_OF_ENCODERS];
-    float lfoFreqPreviousValue_[5];
     char patternSelect_;
     arp_pattern_t arpPatternBuffer_;
     uint8_t arpStepModesBuffer_[16];

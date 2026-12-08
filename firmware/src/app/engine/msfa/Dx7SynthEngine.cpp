@@ -13,7 +13,6 @@
 #include "Dx7Engine.h"
 #include "Dx7Params.h"
 #include "Dx7SynthEngine.h"
-#include "Hexter.h"
 #include "MidiControlChange.h"
 #include "SynthState.h"
 #include "Timbre.h"
@@ -438,11 +437,52 @@ void Dx7SynthEngine::loadNewPreset() {
     afterNewParamsLoad();
 }
 
+// 128-byte packed DX7 voice -> 155-byte program layout. The same unpacking the
+// PFM3 patch importer uses; kept here so the DX7 engine does not depend on the
+// PFM3 engine folder.
+static void dx7PatchUnpack(const uint8_t* packed_patch, uint8_t* unpacked_patch) {
+    const uint8_t* pp = packed_patch;
+    uint8_t* up = unpacked_patch;
+    int i, j;
+
+    /* ugly because it used to be 68000 assembly... */
+    for (i = 6; i > 0; i--) {
+        for (j = 11; j > 0; j--) {
+            *up++ = *pp++;
+        } /* through rd */
+        *up++ = (*pp) & 0x03;     /* lc */
+        *up++ = (*pp++) >> 2;     /* rc */
+        *up++ = (*pp) & 0x07;     /* rs */
+        *(up + 6) = (*pp++) >> 3; /* pd */
+        *up++ = (*pp) & 0x03;     /* ams */
+        *up++ = (*pp++) >> 2;     /* kvs */
+        *up++ = *pp++;            /* ol */
+        *up++ = (*pp) & 0x01;     /* m */
+        *up++ = (*pp++) >> 1;     /* fc */
+        *up = *pp++;              /* ff */
+        up += 2;
+    } /* operator done */
+    for (i = 9; i > 0; i--) {
+        *up++ = *pp++;
+    } /* through algorithm */
+    *up++ = (*pp) & 0x07; /* feedback */
+    *up++ = (*pp++) >> 3; /* oks */
+    for (i = 4; i > 0; i--) {
+        *up++ = *pp++;
+    } /* through lamd */
+    *up++ = (*pp) & 0x01;        /* lfo ks */
+    *up++ = ((*pp) >> 1) & 0x07; /* lfo wave */
+    *up++ = (*pp++) >> 4;        /* lfo pms */
+    for (i = 11; i > 0; i--) {
+        *up++ = *pp++;
+    }
+}
+
 void Dx7SynthEngine::loadDx7Patch(const uint8_t* packedPatch) {
     uint8_t* packed = packedPatch_[timbreNumber_];
     uint8_t* program = program_[timbreNumber_];
     memcpy(packed, packedPatch, DX7_PACKED_PATCH_SIZE);
-    Hexter::patchUnpack(packed, program);
+    dx7PatchUnpack(packed, program);
     // Dexed expects a 156th byte holding the operator on/off bitmask.
     program[155] = 0x3F;
     afterNewParamsLoad();

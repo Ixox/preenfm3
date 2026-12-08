@@ -8,6 +8,7 @@
  */
 
 #include "EditorPfm3.h"
+#include "Pfm3Param.h"
 #include "Preenfm3Engine.h"
 #include "engine/EngineDescriptor.h"
 
@@ -23,9 +24,26 @@ static EditorEngine* pfm3EditorFactory() {
 }
 
 static const PresetMagicInfo pfm3Magics[] = {
-    {PRESET_VERSION1, SYNTH_ENGINE_PFM3, "preenfm3"},
-    {PRESET_VERSION2, SYNTH_ENGINE_PFM3, "preenfm3"},
+    {
+        PRESET_VERSION1,
+        SYNTH_ENGINE_PFM3,
+        "preenfm3"
+    },
+    {
+        PRESET_VERSION2,
+        SYNTH_ENGINE_PFM3,
+        "preenfm3"
+    },
 };
 
-extern const EngineDescriptor pfm3EngineDescriptor = {SYNTH_ENGINE_PFM3, "PFM3",  pfm3Magics, 2,      pfm3EngineFor, nullptr,
-                                               pfm3EditorFactory, nullptr, nullptr,    nullptr};
+extern const EngineDescriptor pfm3EngineDescriptor = {
+    SYNTH_ENGINE_PFM3,
+    "PFM3",
+    pfm3Magics,
+    2,
+    0,
+    pfm3EngineFor,
+    pfm3InitTables,
+    nullptr,
+    pfm3EditorFactory
+};

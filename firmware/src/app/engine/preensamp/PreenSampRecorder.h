@@ -62,4 +62,9 @@ const char* sampRecorderNextName();
 // Main-loop service: open/write/close. Call once per preenfm3Loop().
 void sampRecorderTask();
 
+// Register the USB input tap ring. Called once at boot (from the engine
+// descriptor's initDsp hook) so the RAM is only reserved when PreenSamp is
+// part of the build.
+void sampRecorderInit();
+
 #endif

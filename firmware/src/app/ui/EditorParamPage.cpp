@@ -23,7 +23,6 @@
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "Timbre.h"
-#include "engine/pfm3/Preenfm3Engine.h"
 #include "preenfm3.h"
 #include <FirmwareTftDisplay.h>
 
@@ -49,10 +48,6 @@ struct FilterRowDisplay fx2RowDisplay[FILTER2_LAST] = {
     {"Ptch", "Feed", "Mix "}, {"Ptc1", "Ptc2", "Mix "}, {"Freq", "Feed", "Mix "}, {"Time", "Feed", "Mix "}, {"Time", "Feed", "Mix "},
     {"Time", "Feed", "Mix "}, {"Size", "Sprd", "Mix "}, {"Tune", "Sprd", "Mix "}, {"Freq", "Reso", "Mix "}};
 
-struct Pfm3Preset* EditorParamPage::pfm3Preset() const {
-    return SynthEngineFactory::getPfm3(currentTimbre())->getPfm3Preset();
-}
-
 // Arp pattern index: Arp/Fx are engine-neutral, so the owner is the source of
 // truth, not the PFM3 preset mirror.
 int EditorParamPage::arpPatternIndex() const {
@@ -67,9 +62,6 @@ const TimbreSharedParams& EditorParamPage::sharedParams() const {
 EditorParamPage::EditorParamPage() {
     for (int i = 0; i < NUMBER_OF_ENCODERS; i++) {
         hideParam_[i] = false;
-    }
-    for (int l = 0; l < 5; l++) {
-        lfoFreqPreviousValue_[l] = -1.0f;
     }
     patternSelect_ = 0;
     arpPatternBuffer_ = 0;
@@ -554,6 +546,10 @@ void EditorParamPage::displayParamValueImpl(int encoder, bool changed) {
         }
         return;
     }
+    if (slot.context != (uint8_t)CONTEXT_COMMON) {
+        // Engine parameters are drawn by the engine editor.
+        return;
+    }
     uint16_t flatIndex = commonFlatIndex((CommonParamId)slot.id);
     if (flatIndex == 0xFFFF) {
         return;
@@ -564,8 +560,7 @@ void EditorParamPage::displayParamValueImpl(int encoder, bool changed) {
     EditorParamInfo info = paramInfoFor(encoder);
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
     tft_->setCharColor(color);
-    updateEncoderValueWithoutCursor((int)(flatIndex % PFM3_PARAMS_PER_ROW),
-                                    (slot.context == 0) ? (int)pfm3ParamElementOf((Pfm3Param)slot.id) : 0, info, value, value);
+    updateEncoderValueWithoutCursor((int)(flatIndex % PFM3_PARAMS_PER_ROW), 0, info, value, value);
     return;
 }
 
@@ -574,11 +569,11 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
     (void)timbre;
     (void)oldValue;
 
-    if (context == 0 && pfm3ParamBlockOf((Pfm3Param)paramId) == (uint8_t)Pfm3Block::StepSeq) {
-        displayParamValue(3);
+    if (context != CONTEXT_COMMON) {
+        // Engine parameters are handled by the engine editor.
         return;
     }
-    if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::ArpPattern) {
+    if (commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::ArpPattern) {
         const EditorSlot gridSlot = slotForEncoder(2);
         if (gridSlot.kind == EditorSlotKind::Custom && gridSlot.context == (uint8_t)EditorCustomContext::ArpPattern) {
             for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
@@ -588,7 +583,7 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
         }
         return;
     }
-    if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::Arp2) {
+    if (commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::Arp2) {
         // Arp2 custom fields (user lengths, seed, swing, groove, humanize) are
         // edited through Custom slots, not Param slots. Redraw the slot that
         // shows the changed field, e.g. after a console/MIDI set.
@@ -648,7 +643,7 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
         refreshStatus = 11;
     }
 
-    uint16_t flatIndex = (context == 0) ? pfm3FlatIndex((Pfm3Param)paramId) : commonFlatIndex((CommonParamId)paramId);
+    uint16_t flatIndex = commonFlatIndex((CommonParamId)paramId);
     if (flatIndex == 0xFFFF) {
         return;
     }
@@ -658,8 +653,7 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
     tft_->setCharColor(getTheme().paramValueColor);
     EditorParamInfo info = paramInfoFor(encoder);
-    updateEncoderValueWithoutCursor(encoderInRow, (context == 0) ? (int)pfm3ParamElementOf((Pfm3Param)paramId) : 0, info, oldValue,
-                                    newValue);
+    updateEncoderValueWithoutCursor(encoderInRow, 0, info, oldValue, newValue);
 }
 
 void EditorParamPage::slowTick() {
@@ -671,118 +665,27 @@ void EditorParamPage::encoderTurned(int encoder, int ticks) {
         encoderTurnedForCustom(encoder, slot, ticks);
         return;
     }
-    if (slot.kind == EditorSlotKind::Param) {
-        uint16_t flatIndex = commonFlatIndex((CommonParamId)slot.id);
-        if (flatIndex != 0xFFFF) {
-            encoderTurnedFlat((int)flatIndex, ticks);
-        }
+    if (slot.kind == EditorSlotKind::Param && slot.context == (uint8_t)CONTEXT_COMMON) {
+        applyCommonTicks((CommonParamId)slot.id, ticks);
     }
 }
 
-void EditorParamPage::encoderTurnedFlat(int flatIndex, int ticks) {
-    applyTicks(flatIndex, ticks);
-}
-
-void EditorParamPage::encoderTurnedCustomAction(EditorActionId action, int ticks) {
-    int flatIndex;
-    if (action == EditorActionId::LfoSync) {
-        // Simulate we're Osc freq
-        int lfoButtonState = synthState_->fullState_.buttonState[BUTTONID_EDIT_LFOS];
-
-        flatIndex = (int)pfm3FlatIndex(pfm3Param(Pfm3Block::LfoOsc, lfoButtonState, 1));
-
-        // Block if necessary
-        if ((ticks > 0 && ((float*)pfm3Preset())[flatIndex] > 99.95f) || (ticks < 0 && ((float*)pfm3Preset())[flatIndex] < 99.95f)) {
-            return;
-        }
-
-        float freqToSet;
-        if (lfoFreqPreviousValue_[lfoButtonState] == -1.0f) {
-            freqToSet = ticks > 0 ? 100.4f : 2.0f;
-        } else {
-            freqToSet = lfoFreqPreviousValue_[lfoButtonState];
-            // User arrive in Ext/Int area with Freq encoder ?
-            if (ticks < 0 && freqToSet > 99.95f) {
-                freqToSet = 99.9f;
-            } else if (ticks > 0 && freqToSet < 99.95f) {
-                freqToSet = 100.0f;
-            }
-        }
-        lfoFreqPreviousValue_[lfoButtonState] = ((float*)pfm3Preset())[flatIndex];
-
-        if (ticks > 0) {
-            ticks = 20;
-            ((float*)pfm3Preset())[flatIndex] = freqToSet - .1f * ticks;
-        } else {
-            ticks = -1000;
-            ((float*)pfm3Preset())[flatIndex] = freqToSet - .1f * ticks;
-        }
-    } else if (action == EditorActionId::StepSync) {
-        // Simulate we're Osc freq
-        int stepButtonState = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
-
-        flatIndex = (int)pfm3FlatIndex(pfm3Param(Pfm3Block::LfoSeq, stepButtonState, 0));
-
-        // Block if necessary
-        if ((ticks > 0 && ((float*)pfm3Preset())[flatIndex] > 240.5f) || (ticks < 0 && ((float*)pfm3Preset())[flatIndex] < 240.5f)) {
-            return;
-        }
-
-        float bpmToSet;
-        if (lfoFreqPreviousValue_[3 + stepButtonState] == -1.0f) {
-            bpmToSet = ticks > 0 ? 243.0f : 120.0f;
-        } else {
-            bpmToSet = lfoFreqPreviousValue_[3 + stepButtonState];
-            // User arrive in Ext/Int area with BPM encoder ?
-            if (ticks < 0 && bpmToSet > 240.5f) {
-                bpmToSet = 240.0f;
-            } else if (ticks > 0 && bpmToSet < 240.5f) {
-                bpmToSet = 241.0f;
-            }
-        }
-        lfoFreqPreviousValue_[3 + stepButtonState] = ((float*)pfm3Preset())[flatIndex];
-
-        if (ticks > 0) {
-            ticks = 50;
-            ((float*)pfm3Preset())[flatIndex] = bpmToSet - ticks;
-        } else {
-            ticks = -240;
-            ((float*)pfm3Preset())[flatIndex] = bpmToSet - ticks;
-        }
-    } else {
+void EditorParamPage::applyCommonTicks(CommonParamId cid, int ticks) {
+    const ParamFullDescription* full = &commonFullDesc(cid);
+    Timbre* timbre = synthState_->getTimbre(synthState_->getCurrentTimbre());
+    float value = commonGetParam(timbre->sharedParams(), cid);
+    float newValue;
+    if (!computeTicks(full->desc, full->ui, full->desc.max, value, ticks, newValue)) {
         return;
     }
-    applyTicks(flatIndex, ticks);
+    // The propagation is the write: Synth -> Timbre::engineParamChanged ->
+    // setCommonParamValue(), so the side effects run exactly once.
+    synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)cid, CONTEXT_COMMON, value, newValue);
 }
 
-void EditorParamPage::applyTicks(int flatIndex, int ticks) {
-    Pfm3Param pid = pfm3FlatToParam(flatIndex);
-    CommonParamId cid = COMMON_PARAM_NONE;
-    const ParamFullDescription* full;
-    if ((uint16_t)pid != PFM3_PARAM_NONE) {
-        full = &pfm3FullDesc(pid);
-    } else {
-        cid = commonFlatToParam(flatIndex);
-        if (cid == COMMON_PARAM_NONE) {
-            return;
-        }
-        full = &commonFullDesc(cid);
-    }
-
-    const ParamDesc& desc = full->desc;
-    const ParamUiDesc& ui = full->ui;
-    float maxValue = desc.max;
-    if ((uint16_t)pid != PFM3_PARAM_NONE && pfm3ParamBlockOf(pid) == (uint8_t)Pfm3Block::LfoOsc && pfm3ParamFieldOf(pid) == 1) {
-        maxValue = LFO_FREQ_MAX + 0.9f;
-    }
+bool EditorParamPage::computeTicks(const ParamDesc& desc, const ParamUiDesc& ui, float maxValue, float value, int& ticks,
+                                   float& newValue) {
     float inc = desc.step;
-
-    // Arp/Fx live in TimbreSharedParams (the owner); PFM3 parameters live in the
-    // engine's preset. Read and write through the matching side only.
-    const bool isCommon = (cid != COMMON_PARAM_NONE);
-    Timbre* timbre = synthState_->getTimbre(synthState_->getCurrentTimbre());
-
-    float newValue;
     float oldValue;
 
     if (ui.displayType == DISPLAY_TYPE_STRINGS) {
@@ -790,15 +693,13 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
         ticks = ticks > 0 ? 1 : -1;
     }
 
-    float value = isCommon ? commonGetParam(timbre->sharedParams(), cid) : ((float*)pfm3Preset())[flatIndex];
-
     if (ui.valueOrder == NULL) {
         // Not string parameters
 
         // floating point test to be sure numberOfValues is different from 1.
         // for voices when number of voices forced to 0
         if (ui.values < 1.5f) {
-            return;
+            return false;
         }
 
         oldValue = value;
@@ -835,17 +736,7 @@ void EditorParamPage::applyTicks(int flatIndex, int ticks) {
         newValue = (float)newValue;
     }
 
-    if (newValue == oldValue) {
-        return;
-    }
-    if (isCommon) {
-        // The propagation is the write: Synth -> Timbre::engineParamChanged ->
-        // setCommonParamValue(), so the side effects run exactly once.
-        synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)cid, CONTEXT_COMMON, oldValue, newValue);
-    } else {
-        ((float*)pfm3Preset())[flatIndex] = newValue;
-        synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)pid, 0, oldValue, newValue);
-    }
+    return newValue != oldValue;
 }
 
 void EditorParamPage::buttonPressed(int button) {
@@ -1027,35 +918,10 @@ void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, 
     case DISPLAY_TYPE_INT:
         tft_->printValueWithSpace(newValue);
         break;
-    case DISPLAY_TYPE_FLOAT_OSC_FREQUENCY: {
-        // Hack... to deal with the special case of the fixed frequency.....
-        int oRow = element;
-        OscillatorParams* oParam = (OscillatorParams*)&pfm3Preset()->osc1;
-        OscFrequencyType ft = (OscFrequencyType)oParam[oRow].frequencyType;
-
-        if (ft == OSC_FT_FIXE) {
-            newValue = oParam[oRow].frequencyMul * 1000.0 + oParam[oRow].detune * 100;
-            if (newValue < 0) {
-                newValue = 0;
-            }
-            tft_->print(newValue);
-            if (newValue < 10000) {
-                tft_->print(' ');
-            }
-            if (newValue < 1000) {
-                tft_->print(' ');
-            }
-            if (newValue < 100) {
-                tft_->print(' ');
-            }
-            if (newValue < 10) {
-                tft_->print(' ');
-            }
-        } else {
-            tft_->printFloatWithSpace(newFloatValue);
-        }
+    case DISPLAY_TYPE_FLOAT_OSC_FREQUENCY:
+        // Engines with a "fixed frequency" variant override this method.
+        tft_->printFloatWithSpace(newFloatValue);
         break;
-    }
     case DISPLAY_TYPE_NONE:
         tft_->print("    ");
         break;
@@ -1070,14 +936,12 @@ EditorParamInfo EditorParamPage::paramInfoFor(int encoder) const {
     if (slot.kind != EditorSlotKind::Param) {
         return info;
     }
-
-    const ParamFullDescription* full;
-    bool isEngine = (slot.context == 0);
-    if (isEngine) {
-        full = &pfm3FullDesc((Pfm3Param)slot.id);
-    } else {
-        full = &commonFullDesc((CommonParamId)slot.id);
+    if (slot.context != (uint8_t)CONTEXT_COMMON) {
+        // Engine parameters are described by the engine editor.
+        return info;
     }
+
+    const ParamFullDescription* full = &commonFullDesc((CommonParamId)slot.id);
 
     const ParamDesc& desc = full->desc;
     const ParamUiDesc& ui = full->ui;
@@ -1088,12 +952,6 @@ EditorParamInfo EditorParamPage::paramInfoFor(int encoder) const {
     info.valueOrderReversed = ui.valueOrderReversed;
     info.min = desc.min;
     info.max = desc.max;
-    if (isEngine) {
-        Pfm3Param id = (Pfm3Param)slot.id;
-        if (pfm3ParamBlockOf(id) == (uint8_t)Pfm3Block::LfoOsc && pfm3ParamFieldOf(id) == 1) {
-            info.max = LFO_FREQ_MAX + 0.9f;
-        }
-    }
     info.nameCount = (uint8_t)ui.values;
     info.incValue = desc.step;
     info.step = desc.step;

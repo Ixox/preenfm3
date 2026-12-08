@@ -24,8 +24,21 @@ static EditorEngine* fminiEditorFactory() {
 }
 
 static const PresetMagicInfo fminiMagics[] = {
-    {FMINI_PRESET_MAGIC, SYNTH_ENGINE_FMINI, "FMN"},
+    {
+        FMINI_PRESET_MAGIC,
+        SYNTH_ENGINE_FMINI,
+        "FMN"
+    },
 };
 
-extern const EngineDescriptor fminiEngineDescriptor = {SYNTH_ENGINE_FMINI, "FMini", fminiMagics, 1,      fminiEngineFor, nullptr,
-                                                       fminiEditorFactory, nullptr, nullptr,     nullptr};
+extern const EngineDescriptor fminiEngineDescriptor = {
+    SYNTH_ENGINE_FMINI,
+    "FMini",
+    fminiMagics,
+    1,
+    0,
+    fminiEngineFor,
+    nullptr,
+    nullptr,
+    fminiEditorFactory
+};

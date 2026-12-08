@@ -123,6 +123,15 @@ public:
     }
     bool applyCommonParam(CommonParamId id, float value);
     bool applyPresetNameChar(uint8_t index, float value);
+
+    // USB console parameter interface (see SynthEngine.h).
+    uint16_t consoleParamCount() const override;
+    bool consoleParamDesc(uint16_t index, ConsoleParamDesc& out) const override;
+    float consoleParamValue(uint16_t index) const override;
+    const char* consoleParamName(uint16_t index) const override;
+    uint16_t consoleParamIndex(uint16_t id, uint8_t context) const override;
+    bool consoleParamSet(uint16_t index, float value) override;
+    bool consoleCommonParamSet(uint16_t id, float value) override;
     bool midiData(int timbre, const struct MidiData& data) override;
     bool midiParamFeedback(int paramId, int context, float newValue, struct MidiParamMessage& out) const override;
     bool midiPatchParam(int timbre, int index, struct MidiParamMessage& out) const override;

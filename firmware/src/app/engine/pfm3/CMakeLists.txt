@@ -1,4 +1,4 @@
-# PFM3 engine (always built).
+# PFM3 engine.
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/*.c
     ${CMAKE_CURRENT_SOURCE_DIR}/*.cc

@@ -75,7 +75,18 @@ private:
     uint8_t mixChangedCounter_[NUMBER_OF_ENCODERS];
     uint8_t mixChangeOperatorNumber_[NUMBER_OF_ENCODERS];
     bool multipleEdition_;
+
+    // PFM3 parameter side: the base class only knows the shared Arp/Fx blocks.
+    struct Pfm3Preset* pfm3Preset() const;
+    void applyEngineTicks(uint16_t flatIndex, int ticks);
+    void encoderTurnedFlat(int flatIndex, int ticks);
+    void encoderTurnedCustomAction(EditorActionId action, int ticks);
+    EditorParamInfo paramInfoFor(int encoder) const override;
+    void updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue,
+                                        float newFloatValue) override;
+
     // Remember previous lfo freq value
+    float lfoFreqPreviousValue_[5];
     // Buffer to copy and past
     int8_t bufferPageNumber_;
     uint8_t bufferEditNumber_;

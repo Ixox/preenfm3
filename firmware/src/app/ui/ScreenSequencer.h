@@ -50,7 +50,6 @@ public:
     void displayBeat();
     void slowTick();
     bool getMeterGeometry(int timbre, Rect& rect);
-    void noteOn(int instrument, bool show);
     void encoderTurned(int instrument, int encoder, int ticks);
     void buttonPressed(int instrument, int button);
     void buttonLongPressed(int instrument, int button);

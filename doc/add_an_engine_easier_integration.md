@@ -36,6 +36,31 @@ different `X` macro. Each `X(...)` line starts at column 0 so the CMake
 `file(STRINGS)` filter can read it. Adding an engine is one line; removing it is
 deleting that line.
 
+No engine is mandatory. The **first** listed engine is the default: it is what
+`SynthEngineFactory::defaultType()` returns, so a mixer slot that references an
+engine this build does not contain falls back to it. Listing an engine does
+nothing else to the framework: there is no per-engine compile-time conditional
+anywhere outside the engine's own folder, so removing a line only removes that
+folder from the build and its descriptor from the registry.
+
+### `engine/common/`: what is not an engine
+
+`firmware/src/app/engine/common/` is always compiled, whatever the list says.
+It owns the engine-neutral parameter model:
+
+- `CommonParam.h` — the 16-bit id helpers, the descriptor types (`ParamDesc`,
+  `ParamUiDesc`, `ParamFullDescription`, `ParamBlock`, `ParamRef`) and the
+  common blocks (Arp/Fx/preset name) addressed by `CommonParamId`.
+- `CommonParamTable.cpp` — the common tables, `commonGetParam()`/
+  `commonSetParam()`, the protocol ordinals and the shared NRPN table.
+- `ParamTableMacros.h` — the `PARAM_*` descriptor macros used by both the
+  common and the engine tables.
+
+`Pfm3Param.h` keeps only `Pfm3Block`/`Pfm3Param` and includes `CommonParam.h`.
+The preset/patch format side lives in `src/app/storage/`
+(`Pfm3FlashFormat.cpp`, `Pfm3Presets.cpp`) because the mixer and patch banks
+write PFM3-shaped slots regardless of which engines are built.
+
 A source-tree `.def` is used rather than a generated header because the host
 tests are configured separately and include `Common.h` through
 `Pfm3StorageBlob.cpp` → `Pfm3Preset.h` → `Pfm3Params.h`. Both builds see the same
@@ -63,22 +88,27 @@ struct EngineDescriptor {
     const char* displayName;           // TFT big font, keep <= 4 chars
     const PresetMagicInfo* magics;     // PRESET_* entries owned by this engine
     uint8_t magicCount;
+    uint8_t sharedVoicePool;           // 0 when the engine has no shared pool
     SynthEngine* (*engineFor)(int timbre);
     void (*initDsp)();                 // nullptr when the engine has none
+    void (*mainLoop)();                // once per main loop pass, engine-wide
     EditorEngine* (*editor)();         // nullptr when the engine has no editor
-    const EngineUiHooks* ui;           // optional: menus/pages
-    const EngineStorageHooks* storage; // optional: sysex/extra files
-    const EngineConsoleHooks* console; // optional: diagnostics lines
 };
 ```
 
+`mainLoop` is the engine-wide counterpart of `SynthEngine::mainLoopTask()`:
+[`SynthEngineFactory::mainLoop()`](../firmware/src/app/synth/SynthEngineFactory.cpp)
+calls every non-null slot once per `preenfm3Loop()` pass, whatever the timbres
+have selected. `mainLoopTask()` stays per timbre. PreenSamp is the only engine
+using the global hook today (sample streaming plus the USB recorder).
+
 The header forward-declares `SynthEngine` and `EditorEngine` and includes
-`Common.h` and `PersistenceMagic.h`. The optional hook structs are declared in
-the same header and may be empty; an engine that needs none sets the pointers to
-`nullptr`. They exist so an engine with extra UI or storage does not need edits
-to the core menus or console. DX7 is the first candidate for them; until they
-are implemented, DX7 is documented as the one exception (see
-[Special cases](#special-cases)).
+`Common.h` and `PersistenceMagic.h`. There is no per-engine UI/storage/console
+hook struct: the console parameter interface lives on `SynthEngine` itself
+(`consoleParamCount()`, `consoleParamDesc()`, …), with inert defaults, so an
+engine that implements none works unchanged and exposes only the shared
+Arp/Fx/name parameters. See
+[console_engine_independent.md](console_engine_independent.md).
 
 ## What an engine folder owns
 
@@ -190,9 +220,10 @@ TinyUSB, FatFs, SD, ILI9341, fonts, mutable, doctest).
 directory. It:
 
 1. Globs `src/app` and excludes `/src/app/engine/`.
-2. Reads `EngineList.def` with `file(STRINGS)` and extracts the fifth field.
+2. Reads `EngineList.def` with `file(STRINGS)` and extracts the folder field.
 3. Creates `preenfm3_firmware`.
-4. Calls `add_subdirectory()` for each listed engine, and only those.
+4. Calls `add_subdirectory()` for each listed engine, and only those, plus
+   `engine/common/` which is always built.
 
 ```cmake
 set(ENGINE_DEF ${FIRMWARE_DIR}/src/app/engine/EngineList.def)
@@ -213,6 +244,9 @@ endforeach()
 foreach(folder IN LISTS ENGINE_FOLDERS)
     add_subdirectory("${FIRMWARE_DIR}/src/app/engine/${folder}")
 endforeach()
+
+# Engine-neutral parameter model: always built.
+add_subdirectory("${FIRMWARE_DIR}/src/app/engine/common")
 ```
 
 Consequences:

@@ -36,6 +36,10 @@ foreach(folder IN LISTS ENGINE_FOLDERS)
     add_subdirectory("${FIRMWARE_DIR}/src/app/engine/${folder}")
 endforeach()
 
+# Engine-neutral parameter model (Arp/Fx/preset name). Always built: it does
+# not depend on any engine being listed in EngineList.def.
+add_subdirectory("${FIRMWARE_DIR}/src/app/engine/common")
+
 # Own include directories must come before the linked INTERFACE directories so
 # that firmware/src/platform/cubemx/stm32h7xx_hal_conf.h wins over preen_lib's.
 target_include_directories(preenfm3_firmware PRIVATE

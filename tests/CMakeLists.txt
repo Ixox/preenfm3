@@ -18,7 +18,7 @@ add_executable(preenfm3_tests
     pfm3_preset_storage/version_migration_test.cpp
     pfm3_preset_storage/arp_persistence_test.cpp
     pfm3_preset_storage/legacy_compatibility_test.cpp
-    ${FW}/engine/pfm3/Pfm3FlashFormat.cpp
+    ${FW}/storage/Pfm3FlashFormat.cpp
     ${FW}/engine/pfm3/Pfm3PresetIO.cpp
     ${FW}/engine/pfm3/Pfm3StorageBlob.cpp
 )
@@ -29,6 +29,7 @@ target_include_directories(preenfm3_tests PRIVATE
     ${FW}
     ${FW}/synth
     ${FW}/engine/pfm3
+    ${FW}/storage
 )
 
 target_compile_definitions(preenfm3_tests PRIVATE

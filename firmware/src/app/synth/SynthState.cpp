@@ -296,7 +296,7 @@ void SynthState::loadDx7Patch(int timbre, PFM3File const* bank, int patchNumber)
         // shared import converts them to a PFM3 patch.
         SynthEngineType type = SynthEngineFactory::engineTypeForStorageMagic(PRESET_DX7);
         if (type == SYNTH_ENGINE_INVALID) {
-            type = SYNTH_ENGINE_PFM3;
+            type = SynthEngineFactory::defaultType();
         }
         mixerState_.instrumentState_[timbre].engine = (uint8_t)type;
         timbres_[timbre].setEngine(type);

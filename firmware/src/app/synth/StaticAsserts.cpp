@@ -7,7 +7,7 @@
 #include "Common.h"
 #include "SynthState.h"
 #include "Timbre.h"
-#include "engine/pfm3/Pfm3FlashFormat.h"
+#include "Pfm3FlashFormat.h"
 #include "engine/pfm3/Pfm3Preset.h"
 
 #include <stddef.h>

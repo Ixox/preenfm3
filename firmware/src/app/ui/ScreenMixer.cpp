@@ -525,7 +525,7 @@ void ScreenMixer::displayMixerValue(int timbre) {
     if (mixerValueType == MIXER_VALUE_ENGINE) {
         SynthEngineType type = (SynthEngineType)(*((uint8_t*)valueP));
         if (!SynthEngineFactory::isEnabled(type)) {
-            type = SYNTH_ENGINE_PFM3;
+            type = SynthEngineFactory::defaultType();
         }
         const char* label = SynthEngineFactory::getEngineDisplayName(type);
         const int len = getLength(label);

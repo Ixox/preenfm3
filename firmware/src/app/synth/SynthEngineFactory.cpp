@@ -97,6 +97,12 @@ bool SynthEngineFactory::isEnabled(SynthEngineType type) {
     return indexOf(type) >= 0;
 }
 
+SynthEngineType SynthEngineFactory::defaultType() {
+    // The first engine listed in EngineList.def is the fallback used when a
+    // timbre references an engine that is not part of this build.
+    return kDescriptorCount > 0 ? descriptors[0]->type : SYNTH_ENGINE_INVALID;
+}
+
 SynthEngineType SynthEngineFactory::engineTypeForStorageMagic(uint32_t magic) {
     const PresetMagicInfo* info = presetMagicInfo(magic);
     return info != nullptr ? info->engine : SYNTH_ENGINE_INVALID;
@@ -114,6 +120,14 @@ void SynthEngineFactory::initDsp() {
     for (int i = 0; i < kDescriptorCount; ++i) {
         if (descriptors[i]->initDsp != nullptr) {
             descriptors[i]->initDsp();
+        }
+    }
+}
+
+void SynthEngineFactory::mainLoop() {
+    for (int i = 0; i < kDescriptorCount; ++i) {
+        if (descriptors[i]->mainLoop != nullptr) {
+            descriptors[i]->mainLoop();
         }
     }
 }
@@ -136,7 +150,9 @@ SynthEngine* SynthEngineFactory::get(SynthEngineType type, int timbreNumber) {
 }
 
 Preenfm3Engine* SynthEngineFactory::getPfm3(int timbreNumber) {
-    return static_cast<Preenfm3Engine*>(get(SYNTH_ENGINE_PFM3, timbreNumber));
+    // Resolved by storage magic so this compiles (and returns nullptr) when
+    // PFM3 is not listed in EngineList.def.
+    return static_cast<Preenfm3Engine*>(getForStorageMagic(PRESET_VERSION2, timbreNumber));
 }
 
 void SynthEngineFactory::notifyFileChanged(FileChangeType type, const char* path) {

@@ -24,8 +24,21 @@ static EditorEngine* tb303EditorFactory() {
 }
 
 static const PresetMagicInfo tb303Magics[] = {
-    {TB303_PRESET_MAGIC, SYNTH_ENGINE_TB303, "303"},
+    {
+        TB303_PRESET_MAGIC,
+        SYNTH_ENGINE_TB303,
+        "303"
+    },
 };
 
-extern const EngineDescriptor tb303EngineDescriptor = {SYNTH_ENGINE_TB303, "303",   tb303Magics, 1,      tb303EngineFor, nullptr,
-                                                       tb303EditorFactory, nullptr, nullptr,     nullptr};
+extern const EngineDescriptor tb303EngineDescriptor = {
+    SYNTH_ENGINE_TB303,
+    "303",
+    tb303Magics,
+    1,
+    0,
+    tb303EngineFor,
+    nullptr,
+    nullptr,
+    tb303EditorFactory
+};

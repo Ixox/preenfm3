@@ -17,8 +17,9 @@ extern const ParamFullDescription pfm3EngineParams[72];
 extern const ParamFullDescription pfm3CommonParams[68];
 
 /*
- * Editor name/order tables. They live in Pfm3ParamTable.cpp so the full
- * parameter table is compiled by the host tests.
+ * Editor name/order tables. They live in CommonParamTable.cpp (engine-neutral
+ * ones) and Pfm3ParamTable.cpp (engine ones) so the full parameter table is
+ * compiled by the host tests too.
  */
 extern const char* algoNames[];
 extern const char* polyMonoNames[];
@@ -33,6 +34,7 @@ extern const unsigned char filtersOrder[];
 extern const unsigned char filtersPosition[];
 extern const char* fxName[];
 extern const char* fx2Name[];
+extern char builtinShapeNames[8][5];
 extern const char* oscShapeNames[];
 extern const unsigned char oscShapeNamesOrder[];
 extern const unsigned char oscShapeNamesPosition[];

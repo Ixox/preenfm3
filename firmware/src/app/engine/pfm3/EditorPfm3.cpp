@@ -19,6 +19,8 @@
 
 #include "EditorPfm3.h"
 #include "EditorPfm3Algo.h"
+#include "SynthEngineFactory.h"
+#include "engine/pfm3/Preenfm3Engine.h"
 #ifdef IMAGE_PFM3
 #include "Pfm3Logo.h"
 #endif
@@ -41,6 +43,9 @@ EditorPfm3::EditorPfm3() {
     bufferEditNumber_ = 0;
     for (int i = 0; i < 6; i++) {
         bufferParam_[i] = 0.0f;
+    }
+    for (int l = 0; l < 5; l++) {
+        lfoFreqPreviousValue_[l] = -1.0f;
     }
     theme_.headerBackground = COLOR_BLUE_DARK;
     theme_.pageLabelColor = COLOR_BLUE_LIGHT;
@@ -866,6 +871,175 @@ void EditorPfm3::encoderTurned(int encoder, int ticks) {
         if (flatIndex != 0xFFFF) {
             encoderTurnedFlat((int)flatIndex, ticks);
         }
+    }
+}
+
+struct Pfm3Preset* EditorPfm3::pfm3Preset() const {
+    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(currentTimbre());
+    return engine != nullptr ? engine->getPfm3Preset() : nullptr;
+}
+
+void EditorPfm3::encoderTurnedFlat(int flatIndex, int ticks) {
+    applyEngineTicks(flatIndex, ticks);
+}
+
+// PFM3 parameter edit: resolve the flat preset index, apply the shared tick
+// math, write the preset, then propagate so the engine picks the value up.
+void EditorPfm3::applyEngineTicks(uint16_t flatIndex, int ticks) {
+    Pfm3Param pid = pfm3FlatToParam(flatIndex);
+    if ((uint16_t)pid == PFM3_PARAM_NONE) {
+        CommonParamId cid = commonFlatToParam(flatIndex);
+        if (cid != COMMON_PARAM_NONE) {
+            applyCommonTicks(cid, ticks);
+        }
+        return;
+    }
+
+    const ParamFullDescription* full = &pfm3FullDesc(pid);
+    float maxValue = full->desc.max;
+    if (pfm3ParamBlockOf(pid) == (uint8_t)Pfm3Block::LfoOsc && pfm3ParamFieldOf(pid) == 1) {
+        maxValue = LFO_FREQ_MAX + 0.9f;
+    }
+
+    float value = ((float*)pfm3Preset())[flatIndex];
+    float newValue;
+    if (!computeTicks(full->desc, full->ui, maxValue, value, ticks, newValue)) {
+        return;
+    }
+    ((float*)pfm3Preset())[flatIndex] = newValue;
+    synthState_->propagateNewEngineParamValue(synthState_->getCurrentTimbre(), (int)pid, 0, value, newValue);
+}
+
+void EditorPfm3::encoderTurnedCustomAction(EditorActionId action, int ticks) {
+    int flatIndex;
+    if (action == EditorActionId::LfoSync) {
+        // Simulate we're Osc freq
+        int lfoButtonState = synthState_->fullState_.buttonState[BUTTONID_EDIT_LFOS];
+
+        flatIndex = (int)pfm3FlatIndex(pfm3Param(Pfm3Block::LfoOsc, lfoButtonState, 1));
+
+        // Block if necessary
+        if ((ticks > 0 && ((float*)pfm3Preset())[flatIndex] > 99.95f) || (ticks < 0 && ((float*)pfm3Preset())[flatIndex] < 99.95f)) {
+            return;
+        }
+
+        float freqToSet;
+        if (lfoFreqPreviousValue_[lfoButtonState] == -1.0f) {
+            freqToSet = ticks > 0 ? 100.4f : 2.0f;
+        } else {
+            freqToSet = lfoFreqPreviousValue_[lfoButtonState];
+            // User arrive in Ext/Int area with Freq encoder ?
+            if (ticks < 0 && freqToSet > 99.95f) {
+                freqToSet = 99.9f;
+            } else if (ticks > 0 && freqToSet < 99.95f) {
+                freqToSet = 100.0f;
+            }
+        }
+        lfoFreqPreviousValue_[lfoButtonState] = ((float*)pfm3Preset())[flatIndex];
+
+        if (ticks > 0) {
+            ticks = 20;
+            ((float*)pfm3Preset())[flatIndex] = freqToSet - .1f * ticks;
+        } else {
+            ticks = -1000;
+            ((float*)pfm3Preset())[flatIndex] = freqToSet - .1f * ticks;
+        }
+    } else if (action == EditorActionId::StepSync) {
+        // Simulate we're Osc freq
+        int stepButtonState = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
+
+        flatIndex = (int)pfm3FlatIndex(pfm3Param(Pfm3Block::LfoSeq, stepButtonState, 0));
+
+        // Block if necessary
+        if ((ticks > 0 && ((float*)pfm3Preset())[flatIndex] > 240.5f) || (ticks < 0 && ((float*)pfm3Preset())[flatIndex] < 240.5f)) {
+            return;
+        }
+
+        float bpmToSet;
+        if (lfoFreqPreviousValue_[3 + stepButtonState] == -1.0f) {
+            bpmToSet = ticks > 0 ? 243.0f : 120.0f;
+        } else {
+            bpmToSet = lfoFreqPreviousValue_[3 + stepButtonState];
+            // User arrive in Ext/Int area with BPM encoder ?
+            if (ticks < 0 && bpmToSet > 240.5f) {
+                bpmToSet = 240.0f;
+            } else if (ticks > 0 && bpmToSet < 240.5f) {
+                bpmToSet = 241.0f;
+            }
+        }
+        lfoFreqPreviousValue_[3 + stepButtonState] = ((float*)pfm3Preset())[flatIndex];
+
+        if (ticks > 0) {
+            ticks = 50;
+            ((float*)pfm3Preset())[flatIndex] = bpmToSet - ticks;
+        } else {
+            ticks = -240;
+            ((float*)pfm3Preset())[flatIndex] = bpmToSet - ticks;
+        }
+    } else {
+        return;
+    }
+    applyEngineTicks((uint16_t)flatIndex, ticks);
+}
+
+EditorParamInfo EditorPfm3::paramInfoFor(int encoder) const {
+    EditorSlot slot = slotForEncoder(encoder);
+    if (slot.kind != EditorSlotKind::Param || slot.context != 0) {
+        return EditorParamPage::paramInfoFor(encoder);
+    }
+
+    EditorParamInfo info = {};
+    Pfm3Param id = (Pfm3Param)slot.id;
+    const ParamFullDescription* full = &pfm3FullDesc(id);
+    const ParamDesc& desc = full->desc;
+    const ParamUiDesc& ui = full->ui;
+    info.name = ui.name;
+    info.displayType = ui.displayType;
+    info.valueNames = ui.valueNames;
+    info.valueOrder = ui.valueOrder;
+    info.valueOrderReversed = ui.valueOrderReversed;
+    info.min = desc.min;
+    info.max = desc.max;
+    if (pfm3ParamBlockOf(id) == (uint8_t)Pfm3Block::LfoOsc && pfm3ParamFieldOf(id) == 1) {
+        info.max = LFO_FREQ_MAX + 0.9f;
+    }
+    info.nameCount = (uint8_t)ui.values;
+    info.incValue = desc.step;
+    info.step = desc.step;
+    return info;
+}
+
+void EditorPfm3::updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue,
+                                                float newFloatValue) {
+    if (info.displayType != DISPLAY_TYPE_FLOAT_OSC_FREQUENCY) {
+        EditorParamPage::updateEncoderValueWithoutCursor(encoderInRow, element, info, oldValue, newFloatValue);
+        return;
+    }
+    // Hack... to deal with the special case of the fixed frequency.....
+    int oRow = element;
+    OscillatorParams* oParam = (OscillatorParams*)&pfm3Preset()->osc1;
+    OscFrequencyType ft = (OscFrequencyType)oParam[oRow].frequencyType;
+
+    if (ft == OSC_FT_FIXE) {
+        int newValue = oParam[oRow].frequencyMul * 1000.0 + oParam[oRow].detune * 100;
+        if (newValue < 0) {
+            newValue = 0;
+        }
+        tft_->print(newValue);
+        if (newValue < 10000) {
+            tft_->print(' ');
+        }
+        if (newValue < 1000) {
+            tft_->print(' ');
+        }
+        if (newValue < 100) {
+            tft_->print(' ');
+        }
+        if (newValue < 10) {
+            tft_->print(' ');
+        }
+    } else {
+        tft_->printFloatWithSpace(newFloatValue);
     }
 }
 

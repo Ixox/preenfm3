@@ -53,9 +53,9 @@ private:
     void moveExtensionAtTheEnd(char* fileName);
     void backupTimbre(int timbre);
     bool restoreTimbre(int timbre);
-    void displayBankSelect(int bankNumber, bool usable, const char* name);
-    void displayPatchSelect(int presetNumber, const char* name);
-    void displayPatchEngine(uint32_t magic, bool valid);
+    void displayBankSelect(int bankNumber, bool usable, const char* name, int y);
+    void displayPatchSelect(int presetNumber, const char* name, int y);
+    void displayPatchEngine(uint32_t magic, bool valid, int y);
     void printScalaFrequency(float value);
 
     void handleConfigButton(int currentTimbre, int button);

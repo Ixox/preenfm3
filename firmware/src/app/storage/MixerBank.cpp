@@ -19,6 +19,7 @@
 #include "MixerState.h"
 #include "PatchBank.h"
 #include "Sequencer.h"
+#include "SynthEngineFactory.h"
 #include "Timbre.h"
 #include <MixerBank.h>
 #include <ScalaFile.h>
@@ -169,11 +170,11 @@ bool MixerBank::loadMixerData(FIL* file, uint8_t mixerNumber) {
                     }
                 }
             } else {
-                mixerState_->instrumentState_[t].engine = SYNTH_ENGINE_PFM3;
+                mixerState_->instrumentState_[t].engine = SynthEngineFactory::defaultType();
                 strcpy(this->timbre_[t]->sharedParams().presetName, "# Unknown #");
             }
         } else {
-            mixerState_->instrumentState_[t].engine = SYNTH_ENGINE_PFM3;
+            mixerState_->instrumentState_[t].engine = SynthEngineFactory::defaultType();
             strcpy(this->timbre_[t]->sharedParams().presetName, "# Unknown #");
         }
     }

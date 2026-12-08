@@ -45,6 +45,13 @@ const char* otherRandomizer[] = {" -- ", "soft", "medi", "high"};
 #define CONFIG_VISIBLE_ROWS 7
 #define CONFIG_AREA_H       196
 
+// Preset load pages: each block is a small hint line followed by its value, and
+// the engine name sits under the preset value.
+#define PRESET_LOAD_BANK_Y     102
+#define PRESET_NAME_VALUE_DY   18
+#define PRESET_LOAD_PRESET_Y   150
+#define PRESET_VALUE_ENGINE_DY 20
+
 struct MenuTheme {
     // Page chrome
     TFT_COLOR screenBackground = COLOR_BLACK;
@@ -1082,10 +1089,10 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
     switch (synthState_->fullState_.currentMenuItem->menuState) {
     case MENU_PRESET_LOAD_SELECT:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, PRESET_LOAD_BANK_Y);
         tft_->printSmallChars("a - bank");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, PRESET_LOAD_PRESET_Y);
         tft_->printSmallChars("d - preset");
         break;
     case MENU_PRESET_SAVE_SELECT:
@@ -1130,10 +1137,10 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
         break;
     case MENU_PRESET_LOAD_SELECT_DX7_BANK:
         tft_->setCharColor(menuTheme.selectorFileTitle);
-        tft_->setCursorInPixel(1 * Font_Large.stepX, 6 * Font_Large.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, PRESET_LOAD_BANK_Y);
         tft_->printSmallChars("a - dx7 sysex file");
         tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursorInPixel(1 * Font_Large.stepX, 8 * Font_Large.stepY + 6);
+        tft_->setCursorInPixel(1 * Font_Large.stepX, PRESET_LOAD_PRESET_Y);
         tft_->printSmallChars("d - preset");
         break;
     case MENU_PRESET_SAVE_ENTER_NAME:
@@ -1194,42 +1201,49 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
 void ScreenMenu::newMenuSelect(FullState* fullState) {
 
     if (fullState->currentMenuItem->menuState != MENU_CONFIG_SETTINGS) {
-        displayPatchEngine(0, false);
+        displayPatchEngine(0, false, 10 * Font_Large.stepY);
     }
 
     switch (fullState->currentMenuItem->menuState) {
     case MENU_PRESET_LOAD_SELECT_DX7_BANK:
-        displayBankSelect(fullState->dx7BankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name);
+        displayBankSelect(fullState->dx7BankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name,
+                          PRESET_LOAD_BANK_Y + PRESET_NAME_VALUE_DY);
         if (fullState->preenFMBank->fileType != FILE_EMPTY) {
-            displayPatchSelect(fullState->dx7PresetNumber, synthState_->getTimbre(synthState_->getCurrentTimbre())->getPresetName());
+            displayPatchSelect(fullState->dx7PresetNumber, synthState_->getTimbre(synthState_->getCurrentTimbre())->getPresetName(),
+                               PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
         } else {
-            displayPatchSelect(0, 0);
+            displayPatchSelect(0, 0, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
         }
+        displayPatchEngine(0, false, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY + PRESET_VALUE_ENGINE_DY);
         break;
     case MENU_PRESET_LOAD_SELECT: {
-        displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name);
+        displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name,
+                          PRESET_LOAD_BANK_Y + PRESET_NAME_VALUE_DY);
         uint32_t magic = 0;
         bool magicValid = storage_->getPatchBank()->getLastPatchMagic(magic);
         bool known = magicValid && presetMagicInfo(magic) != nullptr;
         if (fullState->preenFMBank->fileType != FILE_EMPTY) {
             displayPatchSelect(fullState->preenFMPresetNumber, known ? storage_->getPatchBank()->loadPatchName(
                                                                            fullState->preenFMBank, fullState->preenFMPresetNumber, magic)
-                                                                     : "Not supported");
-            displayPatchEngine(magic, magicValid);
+                                                                     : "Not supported",
+                               PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
+            displayPatchEngine(magic, magicValid, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY + PRESET_VALUE_ENGINE_DY);
         } else {
-            displayPatchSelect(0, 0);
-            displayPatchEngine(0, false);
+            displayPatchSelect(0, 0, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
+            displayPatchEngine(0, false, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY + PRESET_VALUE_ENGINE_DY);
         }
         break;
     }
     case MENU_MIXER_LOAD_SELECT:
     case MENU_MIXER_SAVE_SELECT:
-        displayBankSelect(fullState->preenFMMixerNumber, (fullState->preenFMMixer->fileType != FILE_EMPTY), fullState->preenFMMixer->name);
+        displayBankSelect(fullState->preenFMMixerNumber, (fullState->preenFMMixer->fileType != FILE_EMPTY), fullState->preenFMMixer->name,
+                          7 * Font_Large.stepY);
         if (fullState->preenFMMixer->fileType != FILE_EMPTY) {
             displayPatchSelect(fullState->preenFMMixerPresetNumber,
-                               storage_->getMixerBank()->loadMixerName(fullState->preenFMMixer, fullState->preenFMMixerPresetNumber));
+                               storage_->getMixerBank()->loadMixerName(fullState->preenFMMixer, fullState->preenFMMixerPresetNumber),
+                               9 * Font_Large.stepY);
         } else {
-            displayPatchSelect(0, 0);
+            displayPatchSelect(0, 0, 9 * Font_Large.stepY);
         }
         break;
     case MENU_ERROR:
@@ -1245,39 +1259,43 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
         break;
     }
     case MENU_PRESET_SAVE_SELECT: {
-        displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name);
+        displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name,
+                          7 * Font_Large.stepY);
         if (fullState->preenFMBank->fileType != FILE_EMPTY) {
             uint32_t magic = 0;
             bool magicValid = storage_->getPatchBank()->loadPatchMagic(fullState->preenFMBank, fullState->preenFMPresetNumber, magic);
             bool known = magicValid && presetMagicInfo(magic) != nullptr;
             displayPatchSelect(fullState->preenFMPresetNumber, known ? storage_->getPatchBank()->loadPatchName(
                                                                            fullState->preenFMBank, fullState->preenFMPresetNumber, magic)
-                                                                     : "Not supported");
-            displayPatchEngine(magic, magicValid);
+                                                                     : "Not supported",
+                               9 * Font_Large.stepY);
+            displayPatchEngine(magic, magicValid, 10 * Font_Large.stepY);
         } else {
-            displayPatchSelect(0, 0);
-            displayPatchEngine(0, false);
+            displayPatchSelect(0, 0, 9 * Font_Large.stepY);
+            displayPatchEngine(0, false, 10 * Font_Large.stepY);
         }
         break;
     }
     case MENU_SEQUENCER_SAVE_SELECT:
         displayBankSelect(fullState->preenFMSeqBankNumber, (fullState->preenFMSequence->fileType == FILE_OK),
-                          fullState->preenFMSequence->name);
+                          fullState->preenFMSequence->name, 7 * Font_Large.stepY);
         if (fullState->preenFMSequence->fileType == FILE_OK) {
             displayPatchSelect(fullState->preenFMSeqSequencerNumber, storage_->getSequenceBank()->loadSequenceName(
-                                                                         fullState->preenFMSequence, fullState->preenFMSeqSequencerNumber));
+                                                                         fullState->preenFMSequence, fullState->preenFMSeqSequencerNumber),
+                               9 * Font_Large.stepY);
         } else {
-            displayPatchSelect(0, 0);
+            displayPatchSelect(0, 0, 9 * Font_Large.stepY);
         }
         break;
     case MENU_SEQUENCER_LOAD_SELECT:
         displayBankSelect(fullState->preenFMSeqBankNumber, (fullState->preenFMSequence->fileType != FILE_EMPTY),
-                          fullState->preenFMSequence->name);
+                          fullState->preenFMSequence->name, 7 * Font_Large.stepY);
         if (fullState->preenFMSequence->fileType != FILE_EMPTY) {
             displayPatchSelect(fullState->preenFMSeqSequencerNumber, storage_->getSequenceBank()->loadSequenceName(
-                                                                         fullState->preenFMSequence, fullState->preenFMSeqSequencerNumber));
+                                                                         fullState->preenFMSequence, fullState->preenFMSeqSequencerNumber),
+                               9 * Font_Large.stepY);
         } else {
-            displayPatchSelect(0, 0);
+            displayPatchSelect(0, 0, 9 * Font_Large.stepY);
         }
         break;
 
@@ -1361,14 +1379,16 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     }
 
     case MENU_SD_RENAME_PRESET_SELECT_FILE:
-        displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name);
+        displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name,
+                          7 * Font_Large.stepY);
         break;
     case MENU_SD_RENAME_MIXER_SELECT_FILE:
-        displayBankSelect(fullState->preenFMMixerNumber, (fullState->preenFMMixer->fileType != FILE_EMPTY), fullState->preenFMMixer->name);
+        displayBankSelect(fullState->preenFMMixerNumber, (fullState->preenFMMixer->fileType != FILE_EMPTY), fullState->preenFMMixer->name,
+                          7 * Font_Large.stepY);
         break;
     case MENU_SD_RENAME_SEQUENCE_SELECT_FILE:
         displayBankSelect(fullState->preenFMSeqBankNumber, (fullState->preenFMSequence->fileType != FILE_EMPTY),
-                          fullState->preenFMSequence->name);
+                          fullState->preenFMSequence->name, 7 * Font_Large.stepY);
         break;
     default:
         break;
@@ -1386,13 +1406,13 @@ void ScreenMenu::menuBack(const MenuItem* oldMenuItem, FullState* fullState) {
     newMenuSelect(fullState);
 }
 
-void ScreenMenu::displayBankSelect(int bankNumber, bool usable, const char* name) {
+void ScreenMenu::displayBankSelect(int bankNumber, bool usable, const char* name, int y) {
 
     bankNumber++;
 
     tft_->setCharBackgroundColor(menuTheme.screenBackground);
     tft_->setCharColor(usable ? menuTheme.selectorFilePreset : menuTheme.selectorFilePresetDisabled);
-    tft_->setCursor(0, 7);
+    tft_->setCursorInPixel(0, y);
     if (bankNumber < 100) {
         tft_->print(' ');
     }
@@ -1405,13 +1425,13 @@ void ScreenMenu::displayBankSelect(int bankNumber, bool usable, const char* name
     tft_->printSpaceTillEndOfLine();
 }
 
-void ScreenMenu::displayPatchSelect(int presetNumber, const char* name) {
+void ScreenMenu::displayPatchSelect(int presetNumber, const char* name, int y) {
     presetNumber++;
 
     if (name != 0) {
         tft_->setCharBackgroundColor(menuTheme.screenBackground);
         tft_->setCharColor(menuTheme.selectorItemPreset);
-        tft_->setCursor(0, 9);
+        tft_->setCursorInPixel(0, y);
         if (presetNumber < 100) {
             tft_->print(' ');
         }
@@ -1423,12 +1443,12 @@ void ScreenMenu::displayPatchSelect(int presetNumber, const char* name) {
         tft_->print(name);
         tft_->printSpaceTillEndOfLine();
     } else {
-        tft_->fillArea(0, 180, 240, 20, menuTheme.screenBackground);
+        tft_->fillArea(0, y, 240, Font_Large.stepY, menuTheme.screenBackground);
     }
 }
 
-void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid) {
-    tft_->fillArea(0, 10 * Font_Large.stepY, 240, Font_Large.stepY, menuTheme.screenBackground);
+void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid, int y) {
+    tft_->fillArea(0, y, 240, Font_Large.stepY, menuTheme.screenBackground);
 
     if (!valid) {
         return;
@@ -1436,7 +1456,7 @@ void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid) {
 
     tft_->setCharBackgroundColor(menuTheme.screenBackground);
     tft_->setCharColor(menuTheme.selectorItemHelp);
-    tft_->setCursor(4, 10);
+    tft_->setCursorInPixel(4 * Font_Large.stepX, y);
     const PresetMagicInfo* info = presetMagicInfo(magic);
     if (info != nullptr) {
         tft_->print(info->engineName);

@@ -277,10 +277,11 @@ EditorDx7::EditorDx7() {
 
     theme_.buttonSelectorFilled = false;
 
-    theme_.algoX = 0;
+    theme_.algoX = 4;
     theme_.algoY = 160;
-    theme_.oscilloX = 80;
+    theme_.oscilloX = 92;
     theme_.oscilloY = 160;
+    theme_.oscilloW = 144;
 }
 
 void EditorDx7::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
