@@ -55,6 +55,8 @@ enum MASTERFXPARAMS {
 
 extern float panTable[];
 
+#ifdef REVERB_ENABLED
+
 class FxBus {
     friend class ScreenMixer;
     friend class MixerState;
@@ -71,7 +73,6 @@ public:
     void slowParamChange();
     void mixAdd(float* inStereo, float send, float reverbLevel);
     void processBlock(int32_t* outBuff);
-    static void applyWarmSaturation(float* samples, int mode, int timbre);
     float delayInterpolation(float readPos, float buffer[], int bufferLenM1);
     void lfoProcess(float* lfo, float* lfotri, float* lfoInc);
     float delayAllpassInterpolation(float readPos, float buffer[], int bufferLenM1, float prevVal);
@@ -119,7 +120,7 @@ protected:
     float sampleBlock_[BLOCK_SIZE * 2];
     float* sample_;
 
-    float fxTime_ = 0.98, prevTime_ = -1, fxTimeLinear_, prevFxTimeLinear_ = -1;
+    float fxTimeLinear_, prevFxTimeLinear_ = -1;
     float prevdecayVal_ = 0;
     float decayVal_ = 0.5, prevDecayVal_ = -1, decayFdbck_ = 0;
     const float decayMaxVal_ = 0.96f;
@@ -137,10 +138,6 @@ protected:
     float prevLoopHp_ = -1;
     float lfoLpCoef1_ = 3999, lfoLpCoef2_ = 0.00025f;
     float timeCvControl1_ = 0, timeCvControl2_ = 0, timeCvControl3_ = 0, timeCvControl4_ = 0;
-    float timeCv_ = 0, prevTimeCv_ = 0, timeCvSpeed_ = 0, prevtimeCvSpeed_ = 0, cvDelta_;
-
-    float loopHpf_ = 0.14f;
-    float inHpf_ = 0.1f;
 
     float inR_, inL_;
 
@@ -154,14 +151,16 @@ protected:
     int delay1WritePos_ = 0;
     int delay1ReadPos_ = 0;
     float delay1DelayLen_ = 0, delay1ReadLen_;
+    int delay1ReadLenInt_ = 1;
     float delay1FxTarget_ = 0;
 
     static const int delay2BufferSize = 3720 * _dattorroSampleRateMod;
     static const int delay2BufferSizeM1 = delay2BufferSize - 1;
     static float delay2Buffer[delay2BufferSize];
     int delay2WritePos_ = 0;
-    int delay2ReadPos_;
+    int delay2ReadPos_ = 0;
     float delay2DelayLen_ = 0, delay2ReadLen_;
+    int delay2ReadLenInt_ = 1;
     float delay2FxTarget_ = 0;
 
     static const int delay3BufferSize = 4217 * _dattorroSampleRateMod;
@@ -170,14 +169,16 @@ protected:
     int delay3WritePos_ = 0;
     int delay3ReadPos_ = 0;
     float delay3DelayLen_ = 0, delay3ReadLen_;
+    int delay3ReadLenInt_ = 1;
     float delay3FxTarget_ = 0;
 
     static const int delay4BufferSize = 3163 * _dattorroSampleRateMod;
     static const int delay4BufferSizeM1 = delay4BufferSize - 1;
     static float delay4Buffer[delay4BufferSize];
     int delay4WritePos_ = 0;
-    int delay4ReadPos_;
+    int delay4ReadPos_ = 0;
     float delay4DelayLen_ = 0, delay4ReadLen_;
+    int delay4ReadLenInt_ = 1;
     float delay4FxTarget_ = 0;
 
     const float dcBlockerCoef1_ = 0.9973854301f; //~20 hz
@@ -186,10 +187,12 @@ protected:
 
     static const int predelayBufferSize = 8000;
     static const int predelayBufferSizeM1 = predelayBufferSize - 1;
-    static float predelayBuffer[predelayBufferSize];
+    // int16: the predelay is a single pass with no feedback, so a 16-bit store
+    // saves 16 KB with a noise floor around -90 dBFS. See doc/reverb_work.md.
+    static int16_t predelayBuffer[predelayBufferSize];
     int predelaySize_ = predelayBufferSize;
     int predelayWritePos_ = 0;
-    float predelayReadPos_ = 0;
+    int predelayReadPos_ = 0;
     const int inputRateDivider_ = 2;
     int inputIncCount_ = 0;
 
@@ -207,6 +210,12 @@ protected:
     float inputBuffer2ReadLen_ = inputBufferLen2;
     float inputBuffer3ReadLen_ = inputBufferLen3;
     float inputBuffer4ReadLen_ = inputBufferLen4;
+    // ceilf() of the float read lengths above, kept as int so the sample loop
+    // reads integer positions without a float round-trip.
+    int inputBuffer1ReadLenInt_ = inputBufferLen1;
+    int inputBuffer2ReadLenInt_ = inputBufferLen2;
+    int inputBuffer3ReadLenInt_ = inputBufferLen3;
+    int inputBuffer4ReadLenInt_ = inputBufferLen4;
     int inputWritePos1_ = 0;
     int inputWritePos2_ = 0;
     int inputWritePos3_ = 0;
@@ -266,8 +275,6 @@ protected:
     float notchBase_, prevNotchBase_ = -1;
     float notchSpread_ = 0.37f, prevNotchSpread_ = -1;
 
-    float dcBlock1a_, dcBlock1b_, dcBlock2a_, dcBlock2b_;
-
     float lowL_ = 0, highL_ = 0, bandL_ = 0;
     float lowL2_ = 0, highL2_ = 0, bandL2_ = 0;
     float lowL3_ = 0, highL3_ = 0, bandL3_ = 0;
@@ -285,8 +292,8 @@ protected:
     float coef3L_;
     float coef4L_;
 
-    float tankLp1a_ = 0, tankLp1b_ = 0;
-    float tankLp2a_ = 0, tankLp2b_ = 0;
+    float tankLp1a_ = 0;
+    float tankLp2a_ = 0;
     float inLpF_;
 
     float hp1_x0_ = 0;
@@ -308,24 +315,30 @@ protected:
 
     float _in_lp_a_, _in_lp_b_;
     float _in_b1_, _in_a0_, _in_a1_;
-
-    const int kl1_ = 266 * _dattorroSampleRateMod;
-    const int kl2_ = 2974 * _dattorroSampleRateMod;
-    const int kl3_ = 1713 * _dattorroSampleRateMod;
-    const int kl4_ = 1996 * _dattorroSampleRateMod;
-    const int kl5_ = 1990 * _dattorroSampleRateMod;
-    const int kl6_ = 187 * _dattorroSampleRateMod;
-    const int kl7_ = 1066 * _dattorroSampleRateMod;
-    const int _kLeftTaps_[7] = {kl1_, kl2_, kl3_, kl4_, kl5_, kl6_, kl7_};
-
-    const int kr1_ = 353 * _dattorroSampleRateMod;
-    const int kr2_ = 3627 * _dattorroSampleRateMod;
-    const int kr3_ = 1228 * _dattorroSampleRateMod;
-    const int kr4_ = 2673 * _dattorroSampleRateMod;
-    const int kr5_ = 2111 * _dattorroSampleRateMod;
-    const int kr6_ = 335 * _dattorroSampleRateMod;
-    const int kr7_ = 121 * _dattorroSampleRateMod;
-    const int _kRightTaps_[7] = {kr1_, kr2_, kr3_, kr4_, kr5_, kr6_, kr7_};
 };
+
+#else // !REVERB_ENABLED
+
+// Reverb compiled out: same interface, no DSP and no buffers. masterfxConfig_
+// is kept so the mixer bank layout stays identical between builds.
+class FxBus {
+public:
+    FxBus() {
+    }
+    virtual ~FxBus() {
+    }
+    void init() {}
+    void setDefaultValue() {}
+    void mixSumInit() {}
+    void presetChanged(int) {}
+    void paramChanged() {}
+    void slowParamChange() {}
+    void mixAdd(float*, float, float) {}
+    void processBlock(int32_t*) {}
+
+    float masterfxConfig_[GLOBALFX_PARAMS_SIZE];
+};
+
+#endif // REVERB_ENABLED
 
 #endif // end FX_BUS_

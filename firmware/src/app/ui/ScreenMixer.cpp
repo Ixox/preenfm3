@@ -62,9 +62,11 @@ const char* enableNames[] = {"Off", "On"};
 const char* levelMeterWhere[] = {"Off", "Mix", "All"};
 const char* scalaMapNames[] = {"keyb", "cont"};
 const char* mpeOptions[] = {"No", "MPE48", "MPE36", "MPE24", "MPE12", "MPE0"};
+#ifdef REVERB_ENABLED
 const char* reverbPresets[] = {"XSmal1", "XSmal2", "XSmal3", "SmlDrk", "SmlWrm", "SmlBrt", "MedDrk", "MedWrm", "MedBrt", "LrgDrk",
                                "LrgWrm", "LrgBrt", "XLgDrk", "XLgWrm", "XLgBrt", "Glue",   "Hall",   "Cave",   "Aptmnt"};
 const char* reverbOutput[] = {"1-2", "3-4", "5-6"};
+#endif
 static const char* nullNames[] = {};
 
 const char* midiWithNone[] = {"None", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
@@ -83,15 +85,22 @@ const struct Pfm3MixerButtonState panButtonState = {
       {-63, 63, 127, DISPLAY_TYPE_INT, nullNames }
 };
 
+#ifdef REVERB_ENABLED
 const struct Pfm3MixerButtonState fxButtonState = {
       "Reverb send", MIXER_VALUE_SEND,
       {0, 1, 101, DISPLAY_TYPE_PERCENT, nullNames }
 };
+#endif
 
 const struct Pfm3MixerButton volumeButton = {
   "Mix",
+#ifdef REVERB_ENABLED
   3,
   { &volumeButtonState, &panButtonState, &fxButtonState }
+#else
+  2,
+  { &volumeButtonState, &panButtonState }
+#endif
 };
 
 const struct Pfm3MixerButtonState compButtonState = {
@@ -194,7 +203,11 @@ const struct Pfm3MixerButton scalaButton = {
 // ==
 
 
+#ifdef REVERB_ENABLED
 uint8_t numberOfGlobalSettings[5] = { 5, 4, 3, 0, 0 };
+#else
+uint8_t numberOfGlobalSettings[5] = { 5, 4, 0, 0, 0 };
+#endif
 const struct Pfm3MixerButtonStateParam globalSettings[5][6] = {
     {
         { 0, 5, 6, DISPLAY_TYPE_STRINGS, mpeOptions },
@@ -212,6 +225,7 @@ const struct Pfm3MixerButtonStateParam globalSettings[5][6] = {
         { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
         { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames }
     },
+#ifdef REVERB_ENABLED
     {
         { 0, 18, 19, DISPLAY_TYPE_STRINGS, reverbPresets },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT,  nullNames},
@@ -220,6 +234,16 @@ const struct Pfm3MixerButtonStateParam globalSettings[5][6] = {
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },
     },
+#else
+    {
+        { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
+        { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
+        { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
+        { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
+        { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
+        { 0, 0, 0, DISPLAY_TYPE_FLOAT, nullNames },
+    },
+#endif
     {
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },
@@ -249,6 +273,7 @@ const struct Pfm3MixerButtonState globalSettingsUserCC = {
       MIXER_VALUE_GLOBAL_SETTINGS_2
 };
 
+#ifdef REVERB_ENABLED
 const struct Pfm3MixerButtonState globalSettingsMasterFx = {
       "Reverb",
       MIXER_VALUE_GLOBAL_SETTINGS_3
@@ -263,11 +288,17 @@ const struct Pfm3MixerButtonState globalSettingsMasterFx3 = {
       "Reverb 3",
       MIXER_VALUE_GLOBAL_SETTINGS_5
 };
+#endif
 
 struct Pfm3MixerButton globalButton = {
   "Global",
+#ifdef REVERB_ENABLED
   5,
   { &globalSettingsDetect, &globalSettingsUserCC, &globalSettingsMasterFx, &globalSettingsMasterFx2 , &globalSettingsMasterFx3 }
+#else
+  2,
+  { &globalSettingsDetect, &globalSettingsUserCC }
+#endif
 };
 
 
@@ -287,11 +318,18 @@ ScreenMixer::ScreenMixer() {
 }
 
 void ScreenMixer::setReverbParamVisible(bool visible) {
+#ifdef REVERB_ENABLED
     reverbParamVisible_ = visible;
     globalButton.numberOfStates = visible ? 5 : 3;
     numberOfGlobalSettings[2] = visible ? 6 : 3;
     numberOfGlobalSettings[3] = visible ? 6 : 0;
     numberOfGlobalSettings[4] = visible ? 4 : 0;
+#else
+    // The reverb is compiled out, so its pages cannot be shown whatever the
+    // saved setting says.
+    (void)visible;
+    reverbParamVisible_ = false;
+#endif
 }
 
 void* ScreenMixer::getValuePointer(int valueType, int encoder) {

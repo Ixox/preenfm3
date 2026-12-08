@@ -51,6 +51,10 @@
 #define NUMBER_OF_TIMBRES   6
 #define NUMBER_OF_OPERATORS 6
 
+// Reverb bus. Comment this out to build without the reverb: all its DSP, its
+// ~157 KB of delay memory and its mixer / global pages disappear.
+#define REVERB_ENABLED
+
 #define PREENFM_FREQUENCY 47916.0f
 
 #define PREENFM_FREQUENCY_INVERSED     1.0f / PREENFM_FREQUENCY

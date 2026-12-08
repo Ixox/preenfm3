@@ -17,6 +17,9 @@
  */
 
 #include "FxBus.h"
+
+#ifdef REVERB_ENABLED
+
 #include <math.h>
 
 inline float fold(float x4) {
@@ -59,6 +62,12 @@ inline float fastroot(float f, int n) {
 inline float sigmoid(float x) {
     return x * (1.5f - 0.5f * x * x);
 }
+
+// Dattorro's output taps, scaled by _dattorroSampleRateMod. Kept here as
+// literals so the compiler folds them into immediates instead of reloading
+// them from the object on every sample.
+static constexpr int kLeftTaps[7] = {428, 4788, 2757, 3213, 3203, 301, 1716};
+static constexpr int kRightTaps[7] = {568, 5839, 1977, 4303, 3398, 539, 194};
 //***------------***------------***------------***------------***----- FxBus -------***------------***------------***------------
 
 float FxBus::delay1Buffer[delay1BufferSize] __attribute__((section(".ram_d1")));
@@ -66,7 +75,7 @@ float FxBus::delay2Buffer[delay2BufferSize] __attribute__((section(".ram_d1")));
 float FxBus::delay3Buffer[delay3BufferSize] __attribute__((section(".ram_d2")));
 float FxBus::delay4Buffer[delay4BufferSize] __attribute__((section(".ram_d2")));
 
-float FxBus::predelayBuffer[predelayBufferSize] __attribute__((section(".ram_d2")));
+int16_t FxBus::predelayBuffer[predelayBufferSize] __attribute__((section(".ram_d2")));
 
 float FxBus::inputBuffer1[inputBufferLen1] __attribute__((section(".ram_d2")));
 float FxBus::inputBuffer2[inputBufferLen2] __attribute__((section(".ram_d2")));
@@ -149,10 +158,10 @@ void FxBus::setDefaultValue() {
  */
 void FxBus::mixSumInit() {
 
-    if (totalSent_ == 0.0f) {
-        return;
-    }
-
+    // The block must be cleared and pending parameter changes applied even when
+    // no timbre has a send: otherwise the first block of a new send starts from
+    // the leftovers of the last active block, and a parameter changed while the
+    // bus was idle is not applied until the next send.
     sample_ = getSampleBlock();
 
     for (int s = 0; s < 8; s++) {
@@ -372,8 +381,6 @@ void FxBus::paramChanged() {
 
     fxTimeLinear_ = masterfxConfig_[GLOBALFX_PREDELAYTIME];
     if (prevFxTimeLinear_ != fxTimeLinear_) {
-        fxTime_ = clamp(fxTimeLinear_, 0.0003f, 0.9996f);
-        fxTime_ *= fxTime_ * fxTime_;
         predelaySize_ = fxTimeLinear_ * predelayBufferSizeM1;
     }
     prevFxTimeLinear_ = fxTimeLinear_;
@@ -449,10 +456,25 @@ void FxBus::paramChanged() {
         inputBuffer3ReadLen_ = inputBufferLen3 * sizeParamInpt;
         inputBuffer4ReadLen_ = inputBufferLen4 * sizeParamInpt;
 
+        // ceilf() keeps the integer read path bit-identical to the old float
+        // modulo2(writePos - readLen) followed by truncation.
+        inputBuffer1ReadLenInt_ = (int)ceilf(inputBuffer1ReadLen_);
+        inputBuffer2ReadLenInt_ = (int)ceilf(inputBuffer2ReadLen_);
+        inputBuffer3ReadLenInt_ = (int)ceilf(inputBuffer3ReadLen_);
+        inputBuffer4ReadLenInt_ = (int)ceilf(inputBuffer4ReadLen_);
+
         delay1ReadLen_ = 1 + delay1BufferSizeM1 * (1 - sizeParam_);
         delay2ReadLen_ = 1 + delay2BufferSizeM1 * (1 - sizeParam_);
         delay3ReadLen_ = 1 + delay3BufferSizeM1 * (1 - sizeParam_);
         delay4ReadLen_ = 1 + delay4BufferSizeM1 * (1 - sizeParam_);
+
+        // The read positions are integer indices, so the fractional part was
+        // always discarded. Keep the integer form to avoid a float round-trip
+        // per delay per sample.
+        delay1ReadLenInt_ = (int)delay1ReadLen_;
+        delay2ReadLenInt_ = (int)delay2ReadLen_;
+        delay3ReadLenInt_ = (int)delay3ReadLen_;
+        delay4ReadLenInt_ = (int)delay4ReadLen_;
 
         diffuserBuffer1ReadLen_ = -1 + diffuserBufferLen1M1 * sizeParam_;
         diffuserBuffer2ReadLen_ = -1 + diffuserBufferLen2M1 * sizeParam_;
@@ -508,12 +530,6 @@ void FxBus::processBlock(int32_t* outBuff) {
         inR_ = *(sample_);
         inL_ = *(sample_ + 1);
 
-        /*dcBlock1a = inR - dcBlock1b + dcBlockerCoef1 * dcBlock1a;            // dc blocker
-        dcBlock1b = inR;
-
-        dcBlock2a = inL - dcBlock2b + dcBlockerCoef1 * dcBlock2a;            // dc blocker
-        dcBlock2b = inL;*/
-
         monoIn_ = (inR_ + inL_);
 
         // allpass / notch
@@ -544,38 +560,60 @@ void FxBus::processBlock(int32_t* outBuff) {
 
         //--- pre delay
 
-        predelayBuffer[predelayWritePos_] = monoIn_;
+        {
+            // Clamp before the int16 store: monoIn_ can exceed +/-1 on a hot send.
+            float pd = monoIn_ * 32768.0f;
+            if (unlikely(pd > 32767.0f)) {
+                pd = 32767.0f;
+            } else if (unlikely(pd < -32768.0f)) {
+                pd = -32768.0f;
+            }
+            predelayBuffer[predelayWritePos_] = (int16_t)pd;
+        }
 
-        predelayReadPos_ = modulo2(predelayWritePos_ - predelaySize_, predelayBufferSize);
-        preDelayOut_ = delayInterpolation(predelayReadPos_, predelayBuffer, predelayBufferSizeM1);
+        // Both operands are integers, so the read is a plain index. The old
+        // code ran it through a float modulo and a linear interpolation whose
+        // fraction was always exactly 0.
+        predelayReadPos_ = predelayWritePos_ - predelaySize_;
+        if (unlikely(predelayReadPos_ < 0))
+            predelayReadPos_ += predelayBufferSize;
+        preDelayOut_ = (float)predelayBuffer[predelayReadPos_] * (1.0f / 32768.0f);
         monoIn_ = predelayMixAttn_ * preDelayOut_ + (1 - predelayMixAttn_) * monoIn_;
 
         // --- input diffuser
 
         // ---- diffuser 1
 
-        inputReadPos1_ = modulo2(inputWritePos1_ - inputBuffer1ReadLen_, inputBufferLen1);
+        inputReadPos1_ = inputWritePos1_ - inputBuffer1ReadLenInt_;
+        if (unlikely(inputReadPos1_ < 0))
+            inputReadPos1_ += inputBufferLen1;
         float in_apSum1 = monoIn_ + inputBuffer1[inputReadPos1_] * inputCoef1_;
         diff1Out_ = inputBuffer1[inputReadPos1_] - in_apSum1 * inputCoef1_;
         inputBuffer1[inputWritePos1_] = in_apSum1;
 
         // ---- diffuser 2
 
-        inputReadPos2_ = modulo2(inputWritePos2_ - inputBuffer2ReadLen_, inputBufferLen2);
+        inputReadPos2_ = inputWritePos2_ - inputBuffer2ReadLenInt_;
+        if (unlikely(inputReadPos2_ < 0))
+            inputReadPos2_ += inputBufferLen2;
         float in_apSum2 = diff1Out_ + inputBuffer2[inputReadPos2_] * inputCoef1_;
         diff2Out_ = inputBuffer2[inputReadPos2_] - in_apSum2 * inputCoef1_;
         inputBuffer2[inputWritePos2_] = in_apSum2;
 
         // ---- diffuser 3
 
-        inputReadPos3_ = modulo2(inputWritePos3_ - inputBuffer3ReadLen_, inputBufferLen3);
+        inputReadPos3_ = inputWritePos3_ - inputBuffer3ReadLenInt_;
+        if (unlikely(inputReadPos3_ < 0))
+            inputReadPos3_ += inputBufferLen3;
         float in_apSum3 = diff2Out_ + inputBuffer3[inputReadPos3_] * inputCoef2_;
         diff3Out_ = inputBuffer3[inputReadPos3_] - in_apSum3 * inputCoef2_;
         inputBuffer3[inputWritePos3_] = in_apSum3;
 
         // ---- diffuser 4
 
-        inputReadPos4_ = modulo2(inputWritePos4_ - inputBuffer4ReadLen_, inputBufferLen4);
+        inputReadPos4_ = inputWritePos4_ - inputBuffer4ReadLenInt_;
+        if (unlikely(inputReadPos4_ < 0))
+            inputReadPos4_ += inputBufferLen4;
         float in_apSum4 = diff3Out_ + inputBuffer4[inputReadPos4_] * inputCoef2_;
         diff4Out_ = inputBuffer4[inputReadPos4_] - in_apSum4 * inputCoef2_;
         inputBuffer4[inputWritePos4_] = in_apSum4;
@@ -677,22 +715,22 @@ void FxBus::processBlock(int32_t* outBuff) {
         feedbackInR_ = ap2Out_;
 
         outL_ = ap1Out_;
-        outL_ += delay1Buffer[modulo(_kLeftTaps_[0] + delay1WritePos_, delay1BufferSize)];
-        outL_ += delay1Buffer[modulo(_kLeftTaps_[1] + delay1WritePos_, delay1BufferSize)];
-        outL_ -= diffuserBuffer2[modulo(_kLeftTaps_[2] + diffuserWritePos2_, diffuserBufferLen2)];
-        outL_ += delay2Buffer[modulo(_kLeftTaps_[3] + delay2WritePos_, delay2BufferSize)];
-        outL_ -= delay3Buffer[modulo(_kLeftTaps_[4] + delay3WritePos_, delay3BufferSize)];
-        outL_ -= diffuserBuffer4[modulo(_kLeftTaps_[5] + diffuserWritePos4_, diffuserBufferLen4)];
-        outL_ -= delay4Buffer[modulo(_kLeftTaps_[6] + delay4WritePos_, delay4BufferSize)];
+        outL_ += delay1Buffer[modulo(kLeftTaps[0] + delay1WritePos_, delay1BufferSize)];
+        outL_ += delay1Buffer[modulo(kLeftTaps[1] + delay1WritePos_, delay1BufferSize)];
+        outL_ -= diffuserBuffer2[modulo(kLeftTaps[2] + diffuserWritePos2_, diffuserBufferLen2)];
+        outL_ += delay2Buffer[modulo(kLeftTaps[3] + delay2WritePos_, delay2BufferSize)];
+        outL_ -= delay3Buffer[modulo(kLeftTaps[4] + delay3WritePos_, delay3BufferSize)];
+        outL_ -= diffuserBuffer4[modulo(kLeftTaps[5] + diffuserWritePos4_, diffuserBufferLen4)];
+        outL_ -= delay4Buffer[modulo(kLeftTaps[6] + delay4WritePos_, delay4BufferSize)];
 
         outR_ = ap3Out_;
-        outR_ += delay3Buffer[modulo(_kRightTaps_[0] + delay3WritePos_, delay3BufferSize)];
-        outR_ += delay3Buffer[modulo(_kRightTaps_[1] + delay3WritePos_, delay3BufferSize)];
-        outR_ -= diffuserBuffer4[modulo(_kRightTaps_[2] + diffuserWritePos4_, diffuserBufferLen4)];
-        outR_ += delay4Buffer[modulo(_kRightTaps_[3] + delay4WritePos_, delay4BufferSize)];
-        outR_ -= delay1Buffer[modulo(_kRightTaps_[4] + delay1WritePos_, delay1BufferSize)];
-        outR_ -= diffuserBuffer2[modulo(_kRightTaps_[5] + diffuserWritePos2_, diffuserBufferLen2)];
-        outR_ -= delay2Buffer[modulo(_kRightTaps_[6] + delay2WritePos_, delay2BufferSize)];
+        outR_ += delay3Buffer[modulo(kRightTaps[0] + delay3WritePos_, delay3BufferSize)];
+        outR_ += delay3Buffer[modulo(kRightTaps[1] + delay3WritePos_, delay3BufferSize)];
+        outR_ -= diffuserBuffer4[modulo(kRightTaps[2] + diffuserWritePos4_, diffuserBufferLen4)];
+        outR_ += delay4Buffer[modulo(kRightTaps[3] + delay4WritePos_, delay4BufferSize)];
+        outR_ -= delay1Buffer[modulo(kRightTaps[4] + delay1WritePos_, delay1BufferSize)];
+        outR_ -= diffuserBuffer2[modulo(kRightTaps[5] + diffuserWritePos2_, diffuserBufferLen2)];
+        outR_ -= delay2Buffer[modulo(kRightTaps[6] + delay2WritePos_, delay2BufferSize)];
 
         *(outBuff++) += (int32_t)(outL_ * sampleMultipler_);
         *(outBuff++) += (int32_t)(outR_ * sampleMultipler_);
@@ -721,10 +759,10 @@ void FxBus::processBlock(int32_t* outBuff) {
         delay3WritePos_ = modulo(delay3WritePos_ + 1, delay3BufferSize);
         delay4WritePos_ = modulo(delay4WritePos_ + 1, delay4BufferSize);
 
-        delay1ReadPos_ = modulo(delay1WritePos_ + delay1ReadLen_, delay1BufferSize);
-        delay2ReadPos_ = modulo(delay2WritePos_ + delay2ReadLen_, delay2BufferSize);
-        delay3ReadPos_ = modulo(delay3WritePos_ + delay3ReadLen_, delay3BufferSize);
-        delay4ReadPos_ = modulo(delay4WritePos_ + delay4ReadLen_, delay4BufferSize);
+        delay1ReadPos_ = modulo(delay1WritePos_ + delay1ReadLenInt_, delay1BufferSize);
+        delay2ReadPos_ = modulo(delay2WritePos_ + delay2ReadLenInt_, delay2BufferSize);
+        delay3ReadPos_ = modulo(delay3WritePos_ + delay3ReadLenInt_, delay3BufferSize);
+        delay4ReadPos_ = modulo(delay4WritePos_ + delay4ReadLenInt_, delay4BufferSize);
 
         // --- lfo increment
 
@@ -751,15 +789,16 @@ float FxBus::delayAllpassInterpolation(float readPos, float buffer[], int buffer
     int readPosInt = readPos;
     float y1 = buffer[readPosInt];
     float y0 = buffer[(unlikely(readPosInt <= 0) ? readPosInt + bufferLenM1 : readPosInt - 1)];
-    float x = 1 - (readPos - floorf(readPos));
+    float x = 1 - (readPos - (float)readPosInt);
     return y1 + x * (y0 - prevVal);
 }
+
 
 float FxBus::delayInterpolation(float readPos, float buffer[], int bufferLenM1) {
     int readPosInt = readPos;
     float y1 = buffer[readPosInt];
     float y0 = buffer[(unlikely(readPosInt <= 0) ? readPosInt + bufferLenM1 : readPosInt - 1)];
-    float x = 1 - (readPos - floorf(readPos));
+    float x = 1 - (readPos - (float)readPosInt);
     return y0 + x * (y1 - y0);
 }
 
@@ -776,165 +815,4 @@ void FxBus::lfoProcess(float* lfo, float* lfotri, float* lfoInc) {
     *lfo = (*lfo * lfoLpCoef1_ + *lfotri) * lfoLpCoef2_;
 }
 
-static inline float fastInvSqrt(float u) {
-    union {
-        float f;
-        uint32_t i;
-    } conv = {u};
-    conv.i = 0x5f3759dfu - (conv.i >> 1);
-    float y = conv.f;
-    return y * (1.5f - 0.5f * u * y * y);
-}
-
-static inline float hwSqrtf(float x) {
-#if defined(__ARM_FP)
-    float res;
-    __asm__("vsqrt.f32 %0, %1" : "=t"(res) : "t"(x));
-    return res;
-#else
-    return sqrtf(x);
-#endif
-}
-
-static float satAdaaState[NUMBER_OF_TIMBRES][2][2] __attribute__((section(".ram_d1")));
-static uint8_t satLastMode[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
-
-void FxBus::applyWarmSaturation(float* samples, int mode, int timbre) {
-    // PreenFM3 voices are attenuated by x0.2 (voicesToTimbre) to prevent polyphonic clipping.
-    // Scale up into the non-linear sweet-spot, then back down to the timbre bus level.
-    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
-        timbre = 0;
-    }
-    const float* end = samples + (BLOCK_SIZE * 2);
-    if (mode != SATURATION_WARM && mode != SATURATION_FUZZ) {
-        satLastMode[timbre] = (uint8_t)mode;
-    }
-    switch (mode) {
-    case SATURATION_PUNCH: {
-        while (samples < end) {
-            float x_in = 3.6f * *samples;
-            float x_d = x_in + 0.12f * x_in * fabsf(x_in);
-            *samples++ = 0.25f * x_d * fastInvSqrt(1.0f + 0.28f * x_d * x_d);
-        }
-        break;
-    }
-    case SATURATION_TUBE: {
-        while (samples < end) {
-            float x_in = 3.8f * *samples;
-            float x2 = x_in * x_in;
-            float x_d = x_in + 0.05f * x2 + 0.11f * x_in * fabsf(x_in);
-            *samples++ = 0.28f * x_d * fastInvSqrt(1.0f + 0.38f * x_d * x_d);
-        }
-        break;
-    }
-    case SATURATION_WARM: {
-        // Branchless 1st-order ADAA: (G(u) - G(uPrev)) / (u - uPrev)
-        const float k = 0.15f;
-        float* stL = satAdaaState[timbre][0];
-        float* stR = satAdaaState[timbre][1];
-        if (satLastMode[timbre] != SATURATION_WARM) {
-            float uL = 2.2f * samples[0];
-            float uR = 2.2f * samples[1];
-            stL[0] = uL;
-            stL[1] = hwSqrtf(1.0f + k * uL * uL);
-            stR[0] = uR;
-            stR[1] = hwSqrtf(1.0f + k * uR * uR);
-            satLastMode[timbre] = SATURATION_WARM;
-        }
-        float uPrevL = stL[0], gPrevL = stL[1];
-        float uPrevR = stR[0], gPrevR = stR[1];
-        while (samples < end) {
-            float uL = 2.2f * samples[0];
-            float gL = hwSqrtf(1.0f + k * uL * uL);
-            samples[0] = 0.45f * (uL + uPrevL) / (gL + gPrevL);
-            uPrevL = uL;
-            gPrevL = gL;
-
-            float uR = 2.2f * samples[1];
-            float gR = hwSqrtf(1.0f + k * uR * uR);
-            samples[1] = 0.45f * (uR + uPrevR) / (gR + gPrevR);
-            uPrevR = uR;
-            gPrevR = gR;
-
-            samples += 2;
-        }
-        stL[0] = uPrevL;
-        stL[1] = gPrevL;
-        stR[0] = uPrevR;
-        stR[1] = gPrevR;
-        break;
-    }
-    case SATURATION_DRIVE: {
-        const float thresh = 0.72f;
-        const float margin = 0.23f;
-        while (samples < end) {
-            float x = *samples;
-            float ax = fabsf(x);
-            if (unlikely(ax > thresh)) {
-                float diff = ax - thresh;
-                float y = thresh + margin * (diff / (margin + diff));
-                x = (x > 0.0f) ? y : -y;
-            }
-            *samples++ = x;
-        }
-        break;
-    }
-    case SATURATION_FUZZ: {
-        const float bias = 0.22f;
-        const float dc = 0.21486f;
-        float* stL = satAdaaState[timbre][0];
-        float* stR = satAdaaState[timbre][1];
-        if (satLastMode[timbre] != SATURATION_FUZZ) {
-            float uL = 7.5f * samples[0] + bias;
-            float uR = 7.5f * samples[1] + bias;
-            stL[0] = uL;
-            stL[1] = hwSqrtf(1.0f + uL * uL);
-            stR[0] = uR;
-            stR[1] = hwSqrtf(1.0f + uR * uR);
-            satLastMode[timbre] = SATURATION_FUZZ;
-        }
-        float uPrevL = stL[0], gPrevL = stL[1];
-        float uPrevR = stR[0], gPrevR = stR[1];
-        while (samples < end) {
-            float sL = samples[0];
-            float uL = 7.5f * sL + bias;
-            float gL = hwSqrtf(1.0f + uL * uL);
-            float wetL = (uL + uPrevL) / (gL + gPrevL) - dc;
-            float dryL = 0.5f * (sL + (uPrevL - bias) * (1.0f / 7.5f));
-            uPrevL = uL;
-            gPrevL = gL;
-            samples[0] = 0.45f * dryL + 0.11f * wetL;
-
-            float sR = samples[1];
-            float uR = 7.5f * sR + bias;
-            float gR = hwSqrtf(1.0f + uR * uR);
-            float wetR = (uR + uPrevR) / (gR + gPrevR) - dc;
-            float dryR = 0.5f * (sR + (uPrevR - bias) * (1.0f / 7.5f));
-            uPrevR = uR;
-            gPrevR = gR;
-            samples[1] = 0.45f * dryR + 0.11f * wetR;
-
-            samples += 2;
-        }
-        stL[0] = uPrevL;
-        stL[1] = gPrevL;
-        stR[0] = uPrevR;
-        stR[1] = gPrevR;
-        break;
-    }
-    case SATURATION_OVERDRIVE: {
-        while (samples < end) {
-            float s = *samples;
-            float x_in = 4.8f * s;
-            float x2 = x_in * x_in;
-            float x_d = x_in + 0.08f * x2 + 0.18f * x_in * fabsf(x_in);
-            float wet = x_d * fastInvSqrt(1.0f + 0.55f * x_d * x_d);
-            *samples++ = 0.12f * s + 0.21f * wet;
-        }
-        break;
-    }
-    default:
-        satLastMode[timbre] = (uint8_t)mode;
-        break;
-    }
-}
+#endif // REVERB_ENABLED

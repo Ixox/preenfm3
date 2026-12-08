@@ -376,7 +376,14 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
 
         // Max is 0x7fffff * [-1:1]
         // float sampleMultipler = (float) 0x7fffff;
+#ifdef REVERB_ENABLED
         float sampleMultipler = panTable[(int)((1 - synthState_->mixerState_.instrumentState_[timbre].send) * 255)] * (float)0x7fffff;
+#else
+        // No reverb return, so the whole timbre level stays in the dry path.
+        // Without this an instrument loaded from a bank saved with a send would
+        // play quieter than full scale, with no knob left to fix it.
+        float sampleMultipler = panTable[255] * (float)0x7fffff;
+#endif
 
         // Per-timbre clipping: does this timbre's own block reach full scale on
         // its own? The summed-buffer check below only knows which DAC output

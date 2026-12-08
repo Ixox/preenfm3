@@ -157,6 +157,10 @@ int main(void) {
     SystemClock_Config();
 
     /* USER CODE BEGIN SysInit */
+    /* Flush-to-zero / default-NaN: a reverb tail decays into the denormal
+       range, where every multiply-add takes the slow VFP microcode path.
+       Inaudible (below -140 dBFS). */
+    __set_FPSCR(__get_FPSCR() | 0x03000000);
 #ifdef UNDEFINED_PREENFM3_NEEDS_CONTROL_ON_GPIO_INIT
     /* USER CODE END SysInit */
 
