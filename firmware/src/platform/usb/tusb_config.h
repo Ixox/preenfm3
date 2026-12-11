@@ -19,9 +19,14 @@ extern "C" {
 #define CFG_TUSB_MEM_ALIGN __attribute__((aligned(4)))
 #endif
 
-/* MIDI */
+/* MIDI.
+   The RX FIFO holds whole USB-MIDI packets until the main loop drains it, and
+   a patch dump is one burst: a JP-8000/JP-8080 program is 250-259 bytes, a DX7
+   voice dump 163. At 64 bytes the FIFO overflows mid-message and the SysEx is
+   lost, which is why engine SysEx import never worked. 512 covers a 288-byte
+   message with room for a second one behind it. */
 #define CFG_TUD_MIDI            1
-#define CFG_TUD_MIDI_RX_BUFSIZE 64
+#define CFG_TUD_MIDI_RX_BUFSIZE 512
 #define CFG_TUD_MIDI_TX_BUFSIZE 128
 
 /* CDC-ACM console (all USB Audio modes).

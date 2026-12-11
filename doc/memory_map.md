@@ -21,6 +21,7 @@ above 95 % in any RAM region.
 - [Placement rules](#placement-rules)
 - [Startup and binary caveats](#startup-and-binary-caveats)
 - [Current contents](#current-contents)
+- [Engine buffers](#engine-buffers)
 - [Compile-time and build-time checks](#compile-time-and-build-time-checks)
 - [Remaining tight spots](#remaining-tight-spots)
 - [Checking usage](#checking-usage)
@@ -32,16 +33,21 @@ above 95 % in any RAM region.
 | Region | Origin | Size | MPU / cache | Startup init | Intended use | Used | % |
 |---|---|---|---|---|---|---|---|
 | ITCMRAM | `0x00000004` | 63 KB | none configured; never cached | none (zeroed) | hot FM tables, user waveforms, time-critical code | 51,464 B | 79.77 |
-| DTCMRAM | `0x20000000` | 128 KB | none configured; never cached | `.data` copied, `.bss` zeroed | hot per-sample state, waveform tables, user buffers, stack | 95,340 B | 72.74 |
-| RAM_D1 | `0x24000000` | 512 KB | MPU R1, write-through | none (zeroed) | display buffers, engine state, FX lines | 405,420 B | 77.33 |
-| RAM_D2 | `0x30000000` | 128 KB | MPU R2, write-through | none (zeroed) | SAI audio buffers, FX scratch | 121,992 B | 93.07 |
-| RAM_D2B | `0x30020000` | 128 KB | MPU R3, write-through | none (zeroed) | CPU-only audio: FX2 delay and diffusers | 72,100 B | 55.01 |
-| RAM_D2C | `0x30040000` | 32 KB | MPU R5, non-cacheable, shareable | none (zeroed) | SD/SPI2 DMA and FatFs buffers | 24,144 B | 73.68 |
-| RAM_D3 | `0x38000000` | 64 KB | MPU R4, write-back | none (zeroed) | cold data: sequencer, preset mirrors | 48,280 B | 73.67 |
-| FLASH | `0x08020000` | 1920 KB | — | — | code, `.rodata`, `.data` load image | 594,798 B | 30.25 |
+| DTCMRAM | `0x20000000` | 128 KB | none configured; never cached | `.data` copied, `.bss` zeroed | hot per-sample state, waveform tables, user buffers, stack | 118,944 B | 90.75 |
+| RAM_D1 | `0x24000000` | 512 KB | MPU R1, write-through | none (zeroed) | display buffers, engine state, FX delay lines | 471,252 B | 89.88 |
+| RAM_D2 | `0x30000000` | 128 KB | MPU R2, write-through | none (zeroed) | SAI audio buffers, then the JT-8000 delay pool **or** the PreenSamp sample buffers | 67,072 B | 51.17 |
+| RAM_D2B | `0x30020000` | 128 KB | MPU R3, write-through | none (zeroed) | CPU-only audio: global FX/reverb buffers | 126,964 B | 96.87 |
+| RAM_D2C | `0x30040000` | 32 KB | MPU R5, non-cacheable, shareable | none (zeroed) | SD/SPI2 DMA and FatFs buffers | 26,800 B | 81.79 |
+| RAM_D3 | `0x38000000` | 64 KB | MPU R4, write-back | none (zeroed) | cold data: sequencer, preset mirrors, FX input buffers | 45,928 B | 70.08 |
+| FLASH | `0x08020000` | 1920 KB | — | — | code, `.rodata`, `.data` load image | 1,263,726 B | 64.28 |
 
-Total SRAM used is 818,740 B (about 75.8 % of the 1,055 KB available). DTCM is
-at 72.74 %, RAM_D2 is at 93.07 %, and RAM_D1 is at 77.33 %.
+Total SRAM used is 908,424 B (about 84.0 % of the 1,056 KB available). DTCM is
+at 90.75 %, RAM_D2B is at 96.87 % and RAM_D1 is at 89.88 %.
+
+This snapshot enables **PFM3, PreenSamp, DX7, 9W9, TB303, FMINI and BYOS** —
+every engine except JT8000. The engine list changes both RAM_D1 and RAM_D2
+substantially; see [Engine buffers](#engine-buffers) for the per-engine sizes
+and the configurations that do not fit.
 
 DTCM and ITCM are not described by the MPU: the Cortex-M7 TCMs are accessed
 directly and are never cached. That is why hot tables in ITCM gave a large
@@ -77,13 +83,18 @@ The macro definitions are duplicated between `TftDisplay.h` and
    `exp2tab`, `lut`, the envelope increment table) and the mutable user
    waveform buffers. It is the fastest memory for both code and data.
 3. **RAM_D1** — large buffers that are written by the CPU or consumed by the
-   display path (`tft` object and its framebuffers, FX delay lines), and
-   engine state arrays that are too big for DTCM.
-4. **RAM_D2** — audio data close to the SAI DMA and the larger FX buffers.
-   Write-through cacheable, so CPU writes reach memory without an explicit
-   clean.
-5. **RAM_D2B** — CPU-only audio buffers (FX2 delay and diffusers). Write-through
-   cacheable; no DMA touches this region.
+   display path (`tft` object and its framebuffers), FX delay lines (the FX2
+   delay and the global FX delays), and engine state arrays that are too big
+   for DTCM.
+4. **RAM_D2** — audio data close to the SAI DMA: the three DAC waveform
+   buffers, then **either** the JT-8000 engine's 650 ms delay pool (121.7 KB)
+   **or** the PreenSamp sample buffers (64 KB: stream 32 KB, preloads 24 KB,
+   recorder ring 8 KB). The two engines both need this region and cannot be
+   built together; `PreenSampSample.cpp` fails the build with an `#error` for
+   that combination. Write-through cacheable, so CPU writes reach memory
+   without an explicit clean.
+5. **RAM_D2B** — CPU-only audio buffers for the global FX/reverb (delay,
+   predelay, diffusers). Write-through cacheable; no DMA touches this region.
 6. **RAM_D2C** — the SPI2/SD DMA and FatFs buffers. Non-cacheable, so no cache
    maintenance is needed (the safety property from the MPU work). Do not put
    per-sample lookup tables here.
@@ -123,21 +134,23 @@ Two rules follow:
 Largest symbols per region, from
 `arm-none-eabi-nm --print-size --size-sort` on the firmware ELF.
 
-**DTCM** — 90,032 B
+**DTCM** — 118,944 B
 
 | Bytes | Symbol |
 |---|---|
-| 17,320 | `synth` (contains `Timbre timbres_[6]` and 20 `Voice`) |
+| 18,900 | `synth` (contains `Timbre timbres_[6]` and 20 `Voice`) |
 | 8,196 | `sinTable` |
 | 8,192 ×2 | `squareTable`, `sawTable` |
-| 6,240 | `SynthEngineFactory::pfm3Engines_` (6 × PFM3 engine) |
+| 6,408 | `SynthEngineFactory::pfm3Engines_` (6 × PFM3 engine) |
 | 4,096 ×3 | `sinPosTable`, `sinOrZeroTable`, `sinSquareTable` |
+| 4,096 | `exp2_harm` |
 | 3,072 | `scalaFrequency` (6 × 128 floats) |
-| 1,776 | `sdCard` |
-| 1,760 | `synthState` |
+| 1,728 | `ep_in_sw_buf` (USB) |
+| 1,664 | `sequencer` |
+| 1,608 | `synthState` |
 | 1,032 | `__malloc_av_` |
-| 1,024 | `userEnvCurves` (4 × 64 floats) |
-| 768 ×2 | `algoOpInformation`, `EditorPfm3Algo::modulationIndex` |
+| 1,028 | `panTable` |
+| 768 | `algoOpInformation` |
 
 **ITCM** — 51,464 B
 
@@ -148,51 +161,52 @@ Largest symbols per region, from
 | 6,404 | `Pfm3Env::incTab` |
 | 4,100 | MSFA `lut` |
 
-**RAM_D1** — 400,448 B
+**RAM_D1** — 471,252 B (build: PFM3, PreenSamp, DX7, 9W9, TB303, FMINI, BYOS)
 
 | Bytes | Symbol |
 |---|---|
 | 153,600 | `tftMemory` |
-| 56,032 | `tftForeground` |
-| 55,488 | `tftBackground` |
+| 49,152 | `Timbre::delayBuffer` (FX2, 6 × 2048 floats) |
+| 45,192 | `drum909Kits_` (9W9, see [Engine buffers](#engine-buffers)) |
 | 28,676 | `FxBus::delay1Buffer` |
-| 28,240 | `Preenfm3Engine::pfm3VoiceStates_` (20 × PFM3 voice state) |
+| 28,512 | `tftForeground` |
+| 28,480 | `Preenfm3Engine::pfm3VoiceStates_` (20 × PFM3 voice state) |
+| 28,000 | `tftBackground` |
 | 23,956 | `FxBus::delay2Buffer` |
 | 20,320 | `dx7VoiceStates` |
+| 16,056 | `tft` (`FirmwareTftDisplay`) |
 | 8,192 | `Pfm3Lfo::invTab` |
-| 6,732 | `tft` (`FirmwareTftDisplay`) |
 | 6,144 | `midiNoteScale` |
 | 5,472 | `Preenfm3Engine::pfm3Params_` |
-| 1,280 | `ByosEngine::voiceStates_` |
-| 1,048 | `pfm3PresetTmp` |
-| 512 ×2 | `Porta::rates`, `Porta::rates_glissando` |
-| 936 | `Dx7SynthEngine::program_` |
+| 1,052 | `pfm3PresetTmp` |
 
-**RAM_D2** — 121,992 B
+**RAM_D2** — 67,072 B, or 126,128 B in a JT-8000 build
 
 | Bytes | Symbol |
 |---|---|
-| 32,000 | `FxBus::predelayBuffer` |
-| 27,156 | `FxBus::delay3Buffer` |
-| 20,368 | `FxBus::delay4Buffer` |
-| 19,200 | `imagePPM` |
-| 11,592 | `FxBus::diffuserBuffer2` |
-| 4,324 | `FxBus::diffuserBuffer1` |
-| 2,440 | `FxBus::inputBuffer3` |
-| 1,780 | `FxBus::inputBuffer4` |
-| 908 | `FxBus::inputBuffer1` |
-| 688 | `FxBus::inputBuffer2` |
+| 32,768 | `sampStream` (PreenSamp: 4 voices × 2 halves) |
+| 24,576 | `sampPreloads` (PreenSamp: one window per timbre) |
+| 8,192 | `recInputRing` (PreenSamp recorder tap) |
 | 512 ×3 | `waveform1` … `waveform3` |
 
-**RAM_D2B** — 72,100 B
+The JT-8000 build replaces the three PreenSamp rows with `jpDelayPool`
+(124,592 B, 650 ms delay). The two cannot be enabled together.
+
+**RAM_D2B** — 126,964 B
 
 | Bytes | Symbol |
 |---|---|
-| 49,152 | `Timbre::delayBuffer` (6 × 2048 floats) |
+| 27,156 | `FxBus::delay3Buffer` |
+| 20,368 | `FxBus::delay4Buffer` |
+| 18,432 | `capRing` |
 | 17,104 | `FxBus::diffuserBuffer4` |
+| 16,000 | `FxBus::predelayBuffer` |
+| 11,592 | `FxBus::diffuserBuffer2` |
+| 6,144 | `pbRing` |
 | 5,844 | `FxBus::diffuserBuffer3` |
+| 4,324 | `FxBus::diffuserBuffer1` |
 
-**RAM_D2C** — 24,144 B
+**RAM_D2C** — 26,800 B
 
 | Bytes | Symbol |
 |---|---|
@@ -201,22 +215,86 @@ Largest symbols per region, from
 | 1,920 ×4 | `preenFMBankAlloc`, `preenFMMixerAlloc`, `preenFMSequenceAlloc`, `scalaScaleFileAlloc` |
 | 1,024 | `lineBuffer` |
 | 560 | `USERFatFS` |
-| 552 ×4 | `file`, `imageFile`, `mixerFile`, `sequenceFile` |
-| 512 | `dummySector` |
+| 512 ×2 | `fileXferBuf`, `dummySector` |
 | 128 | `dx7PackedPatch` |
 
-**RAM_D3** — 48,040 B
+**RAM_D3** — 45,928 B
 
 | Bytes | Symbol |
 |---|---|
-| 24,576 | `stepNotes` |
-| 16,384 | `actions` |
-| 6,288 | `pfm3Presets_` (6 × `Pfm3Preset` editor mirrors) |
+| 32,768 | `stepNotes` |
+| 6,312 | `pfm3Presets_` (6 × `Pfm3Preset` editor mirrors) |
+| 2,440 | `FxBus::inputBuffer3` |
+| 1,780 | `FxBus::inputBuffer4` |
 | 1,032 | `backupTimbre_` (ScreenMenu snapshot) |
+| 908 | `FxBus::inputBuffer1` |
+| 688 | `FxBus::inputBuffer2` |
 
 **FLASH** — the six waveform tables also have a `const` copy in `.rodata`
 (36,868 B) as the load image for the DTCM buffers, together with the preset
 defaults and the code.
+
+## Engine buffers
+
+Each engine brings its own large buffers ([firmware/src/app/engine/](../firmware/src/app/engine/)).
+They are declared in the engine's own sources and placed with an explicit
+section attribute, so enabling an engine in
+[`EngineList.def`](../firmware/src/app/engine/EngineList.def) adds its whole
+footprint to the build: these sizes are per engine and only exist when that
+engine is listed. One row per engine and region, so `Bytes` is that engine's
+subtotal for that region. Sizes are from the snapshot above, plus a PFM3 +
+JT8000 build for the JT8000 rows.
+
+| Engine | Biggest buffers | Bytes | Region |
+|---|---|---|---|
+| PFM3 | `pfm3VoiceStates_` (20 voices, shared), `Pfm3Lfo::invTab`, `pfm3Params_` | 42,144 | RAM_D1 |
+| PFM3 | six waveform tables (`sinTable`, `sawTable`, `squareTable`, `sinPosTable`, `sinOrZeroTable`, `sinSquareTable`, `exp2_harm`) | 40,964 | DTCM |
+| PFM3 | `userWaveform` (6 × 1024 floats), `Pfm3Env::incTab` | 30,980 | ITCM |
+| DX7 | `dx7VoiceStates` (20 voices, shared) | 20,320 | RAM_D1 |
+| DX7 | `sintab`, `exp2tab`, `lut` (MSFA fixed tables) | 20,484 | ITCM |
+| DRUM909 | `drum909Kits_` (six kits, one per timbre) | 45,192 | RAM_D1 |
+| TB303 | `tb303Engines` (six instances) | 10,080 | RAM_D1 |
+| FMINI | `tracks` (one per timbre) | 10,368 | RAM_D1 |
+| BYOS | `ByosEngine::voiceStates_` | 480 | DTCM |
+| PREENSAMP | `sampStream` (4 voices × 2 halves), `sampPreloads` (one window per timbre), `recInputRing` (USB tap) | 65,536 | RAM_D2 |
+| JT8000 | `jpDelayPool` (650 ms delay lines) | 124,592 | RAM_D2 |
+| JT8000 | `jpCore` (`SynthCore` + `ParameterStore` + comb/FX pools) | 58,672 | RAM_D1 |
+
+PFM3 and DX7 are the only engines that place data in ITCM (PFM3's user
+waveforms and envelope table, MSFA's fixed FM tables). PFM3's waveform tables
+stay in DTCM because they are read every sample. The largest engine buffers are
+JT8000's `jpCore` (58,672 B) and DRUM909's kits (45,192 B) in RAM_D1, and
+JT8000's delay pool (124,592 B) in RAM_D2.
+
+The six per-timbre engine instances are small (120 B for DX7 up to 7,152 B for
+DRUM909) and live in DTCM, except TB303, whose 10,080 B array is in RAM_D1 and
+is therefore listed above. The 20 shared `Voice` objects, `Timbre::delayBuffer`
+(the FX2 delay, 49,152 B) and the `FxBus` buffers belong to the firmware, not to
+an engine: they are present whatever the engine list.
+
+### Not all engines fit at once
+
+Two independent limits, both hit by the current engine set:
+
+- **RAM_D2 is arbitrated.** JT8000 (121.7 KB of delay lines) and PreenSamp
+  (64 KB of sample buffers) both need it. `PreenSampSample.cpp` refuses the
+  combination with an `#error`, so the failure is a sentence rather than a
+  link arithmetic error.
+- **RAM_D1 overflows without PreenSamp.** With PFM3, DX7, 9W9, TB303, FMINI,
+  BYOS and JT8000 the section needs 529,924 B in a 524,288 B region — 5,636 B
+  over, so the link fails.
+
+Measured configurations:
+
+| Engines enabled | RAM_D1 | RAM_D2 | Result |
+|---|---|---|---|
+| PFM3 + JT8000 | 439,012 B (83.7 %) | 126,128 B (96.2 %) | fits, RAM_D2 is the tight one |
+| PFM3, PreenSamp, DX7, 9W9, TB303, FMINI, BYOS | 471,252 B (89.9 %) | 67,072 B (51.2 %) | fits, the snapshot above |
+| every engine | ≥ 529,924 B | — | does not fit: both limits above |
+
+A build that wants all of them needs one of the two big buffers reduced: the
+JT delay from 650 ms to 325 ms frees 62 KB, or PreenSamp's stream halves
+(2,048 frames each) can be shortened, at the cost of more SD refills.
 
 ## Compile-time and build-time checks
 
@@ -224,7 +302,7 @@ defaults and the code.
 format or the DTCM budget changes silently:
 
 - `sizeof(ArpAdvancedParams) == 40`
-- `sizeof(Pfm3Preset) == 1048`
+- `sizeof(Pfm3Preset) == 1052`
 - `sizeof(FlashSynthParams) == 976`
 - the two envelope-curve flash blocks are 16 and 8 bytes
 - `arpAdvanced` offsets inside `Pfm3Preset` / `FlashSynthParams` (1008, 936)
@@ -240,22 +318,26 @@ region, so the current budget is visible in every build.
 
 ## Remaining tight spots
 
-- **DTCM (72.74 %)** holds the six waveform tables and the hot per-sample
-  state; ITCM has ~13 KB free for hot code and small tables.
+- **DTCM (90.75 %)** holds the six waveform tables and the hot per-sample
+  state; ITCM has ~12 KB free for hot code and small tables.
 - **`Preenfm3Engine::pfm3VoiceStates_` lives in RAM_D1** (28,240 B for 20
   voices). Only `OscState::index`/`frequency` are touched per sample; the lines
   stay cache-resident. Moving it there cost 31.5 % → 31.7 % CPU at 10 voices
   (no FX) and freed 22.6 KB of DTCM at 16 voices.
-- **RAM_D2 (93 %)** is the tightest region now; **RAM_D1 is at 76 %** and has
-  about 121 KB free. A new large buffer must either fit in RAM_D3/DTCM/RAM_D1 or
-  replace an existing one. The post-build check turns a silent overflow into a
-  build failure.
+- **RAM_D2B is at 96 %**, the tightest region: the global reverb's buffers.
+  RAM_D2 is at 96 % in a JT-8000 build (its delay pool) but only 51 % with
+  PreenSamp, whose sample buffers moved there from RAM_D1. **RAM_D1 is at
+  89 %** and has about 51 KB free. A new large buffer must either fit in
+  RAM_D3/DTCM/RAM_D1 or replace an existing one. The post-build check turns a
+  silent overflow into a build failure.
 - **`userWaveform` is in ITCM** (24.6 KB). If ITCM is ever needed for code,
   that buffer is the first candidate to move to RAM_D1; user-waveform playback
   would then go through the cache.
 - **RAM_D2C is no longer empty**: it holds the non-cacheable SD/SPI2/FatFS DMA
-  buffers (24,144 B, 73.68 %). **RAM_D2B** holds CPU-only audio and is
-  write-through cacheable.
+  buffers (26,800 B, 81.79 %). **RAM_D2B** holds the global reverb's CPU-only
+  buffers and is write-through cacheable; the FX2 delay lives in RAM_D1.
+- **RAM_D2 is arbitrated**: JT8000 and PreenSamp both need it and the build
+  refuses the combination, so a full-engine build has to leave one of them out.
 - **`nullNames`** in `ScreenMixer.cpp` is a zero-length array used as an
   empty name table. It consumes no RAM despite the symbol size reported by
   `nm`.
@@ -276,6 +358,8 @@ can be bucketed by address range to find what fills each region. `cmake
 
 - [improvements.md](improvements.md) — MPU regions, cache coherency, hardware
   performance items.
+- [pfm3_external_ram.md](pfm3_external_ram.md) — moving to LQFP144 with an
+  external SDRAM on the FMC for longer FX2 delays.
 - [compilation.md](compilation.md) — build flags, LTO and the toolchain.
 - [hardware.md](hardware.md) — MCU, audio and display wiring.
 - [what_pfm3preset_is.md](what_pfm3preset_is.md) — how the flat PFM3 preset

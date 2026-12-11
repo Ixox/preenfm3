@@ -17,7 +17,7 @@
 
 #include <PPMImage.h>
 
-#ifdef PPMIMAGE_ENABLE
+#if PPMIMAGE_ENABLE
 #include "FirmwareTftDisplay.h"
 #include "fatfs.h"
 

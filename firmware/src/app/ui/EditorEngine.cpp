@@ -35,7 +35,7 @@ void EditorEngine::displayEditorTitle() {
 }
 
 uint8_t EditorEngine::getButtonState(uint8_t buttonId) const {
-    if (buttonId >= BUTTONID_ENGINE_PAGE_1 && buttonId <= BUTTONID_ENGINE_PAGE_8) {
+    if (buttonId >= BUTTONID_ENGINE_PAGE_1 && buttonId <= BUTTONID_ENGINE_PAGE_16) {
         return enginePageState_[buttonId - BUTTONID_ENGINE_PAGE_1];
     }
     return synthState_->fullState_.buttonState[buttonId];
@@ -50,7 +50,7 @@ uint8_t EditorEngine::getButtonState(const struct EditorPageButton* page) const 
 }
 
 uint8_t& EditorEngine::buttonStateRef(uint8_t buttonId) {
-    if (buttonId >= BUTTONID_ENGINE_PAGE_1 && buttonId <= BUTTONID_ENGINE_PAGE_8) {
+    if (buttonId >= BUTTONID_ENGINE_PAGE_1 && buttonId <= BUTTONID_ENGINE_PAGE_16) {
         return enginePageState_[buttonId - BUTTONID_ENGINE_PAGE_1];
     }
     return synthState_->fullState_.buttonState[buttonId];

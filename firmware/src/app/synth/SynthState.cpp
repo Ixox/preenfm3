@@ -22,6 +22,7 @@
 #include "ScreenSequencer.h"
 #include "Synth.h"
 #include "SynthEngineFactory.h"
+#include "engine/EngineDescriptor.h"
 #include "Timbre.h"
 #include "preenfm3.h"
 
@@ -68,6 +69,7 @@ SynthState::SynthState() {
     // Mixer
     fullState_.mixerCurrentEdit = 0;
     fullState_.menuCurrentEdit = 0;
+    fullState_.temporaryReturnState = LAST_MENU;
 
     for (int k = 0; k < 12; k++) {
         fullState_.name[k] = 0;
@@ -157,7 +159,7 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
         break;
     }
 
-#ifdef PPMIMAGE_ENABLE
+#if PPMIMAGE_ENABLE
     // Screenshot !!
     if (button1 == BUTTON_SWITCH_MENU && button2 == BUTTON_NEXT_INSTRUMENT) {
         storage_->getPPMImage()->saveImage();
@@ -266,7 +268,18 @@ void SynthState::loadNewPreset(int timbre) {
     restoreTestNote();
 }
 
-void SynthState::loadPreset(int timbre, PFM3File const* bank, int patchNumber) {
+bool SynthState::loadPreset(int timbre, PFM3File const* bank, int patchNumber) {
+    // Refused before anything is touched: the page auditions a preset as soon as
+    // its slot is selected, and a preset whose engine already runs on another
+    // timbre would silently take that engine's runtime away from it.
+    uint32_t magic = 0;
+    if (storage_->getPatchBank()->loadPatchMagic(bank, patchNumber, magic)) {
+        const SynthEngineType type = SynthEngineFactory::engineTypeForStorageMagic(magic);
+        if (type != SYNTH_ENGINE_INVALID && !canSelectEngine(type, timbre)) {
+            return false;
+        }
+    }
+
     storeTestNote();
     propagateNoteOff();
     propagateBeforeNewParamsLoad(timbre);
@@ -279,6 +292,66 @@ void SynthState::loadPreset(int timbre, PFM3File const* bank, int patchNumber) {
 
     propagateAfterNewParamsLoad(timbre);
     restoreTestNote();
+    return loaded;
+}
+
+bool SynthState::canSelectEngine(SynthEngineType type, int timbre) const {
+    // Keeping the engine already assigned is always allowed: it is what happens
+    // in a build with no alternative engine, where the limit cannot be enforced.
+    if (mixerState_.instrumentState_[timbre].engine == (uint8_t)type) {
+        return true;
+    }
+    const int max = SynthEngineFactory::maxInstances(type);
+    if (max <= 0) {
+        return true;
+    }
+    return mixerState_.engineInstanceCount((uint8_t)type, timbre) < max;
+}
+
+// An engine whose runtime is unique (maxInstances) cannot be shared by two
+// timbres. A loaded mixer may name it on several, so the extras are moved to an
+// engine that still has room: the default one first, then any other enabled
+// engine. When no engine has room (a build with a single engine) the timbre is
+// left as it is: there is nothing better to fall back to.
+void SynthState::enforceEngineInstances() {
+    for (int i = 0; i < SynthEngineFactory::count(); ++i) {
+        const SynthEngineType type = SynthEngineFactory::at(i)->type;
+        const int max = SynthEngineFactory::maxInstances(type);
+        if (max <= 0) {
+            continue;
+        }
+        int used = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            if (mixerState_.instrumentState_[t].engine != (uint8_t)type) {
+                continue;
+            }
+            used++;
+            if (used <= max) {
+                continue;
+            }
+            SynthEngineType fallback = SYNTH_ENGINE_INVALID;
+            const SynthEngineType defaultType = SynthEngineFactory::defaultType();
+            if (defaultType != type && canSelectEngine(defaultType, t)) {
+                fallback = defaultType;
+            } else {
+                for (int k = 0; k < SynthEngineFactory::count(); ++k) {
+                    const SynthEngineType candidate = SynthEngineFactory::at(k)->type;
+                    if (candidate != type && canSelectEngine(candidate, t)) {
+                        fallback = candidate;
+                        break;
+                    }
+                }
+            }
+            if (fallback == SYNTH_ENGINE_INVALID) {
+                continue;
+            }
+            mixerState_.instrumentState_[t].engine = (uint8_t)fallback;
+            timbres_[t].setEngine(fallback);
+            const uint8_t voices = timbres_[t].getEngineInitialVoices();
+            mixerState_.instrumentState_[t].numberOfVoices = voices;
+            timbres_[t].numberOfVoicesChanged(voices);
+        }
+    }
 }
 
 void SynthState::savePreset(int timbre, PFM3File const* bank, int patchNumber) {
@@ -312,6 +385,7 @@ void SynthState::loadMixer(PFM3File const* bank, int patchNumber) {
     storage_->getMixerBank()->loadMixer(bank, patchNumber);
     // Update and clean all timbres
     this->currentTimbre_ = 0;
+    enforceEngineInstances();
     propagateNewTimbre(currentTimbre_);
     propagateAfterNewMixerLoad();
 }
@@ -476,8 +550,18 @@ void SynthState::slowTick() {
     if (fullState_.synthMode == SYNTH_MODE_MENU) {
         if (fullState_.currentMenuItem->menuType == MENUTYPE_TEMPORARY) {
             if (doneClick_ > 4) {
-                fullState_.synthMode = fullState_.synthModeBeforeMenu;
-                propagateNewSynthMode();
+                if (fullState_.temporaryReturnState != LAST_MENU) {
+                    // Some actions report their error on the page they came
+                    // from instead of closing the menu.
+                    fullState_.currentMenuItem = MenuItemUtil::getMenuItem(fullState_.temporaryReturnState);
+                    fullState_.temporaryReturnState = LAST_MENU;
+                    doneClick_ = 0;
+                    propagateNewMenuState();
+                    propagateNewMenuSelect();
+                } else {
+                    fullState_.synthMode = fullState_.synthModeBeforeMenu;
+                    propagateNewSynthMode();
+                }
             }
             doneClick_++;
         }

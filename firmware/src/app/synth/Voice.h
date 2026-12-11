@@ -31,6 +31,7 @@ class Voice {
     friend class Tb303Engine;
     friend class FminiEngine;
     friend class PreenSampEngine;
+    friend class Jp8000Engine;
 
 public:
     Voice();

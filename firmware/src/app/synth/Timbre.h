@@ -46,6 +46,7 @@ class Timbre {
     friend class Tb303Engine;
     friend class FminiEngine;
     friend class PreenSampEngine;
+    friend class Jp8000Engine;
 
 public:
     Timbre();
@@ -355,6 +356,7 @@ private:
 
     /** --------------FX conf--------------  */
     void fxAfterBlock();
+#ifdef FX2_ENABLED
     __attribute__((noinline)) void fx2Flange(float matrixFilterFrequency, float matrixFilterParam2, float gainTmp);
     __attribute__((noinline)) void fx2Chorus(float matrixFilterFrequency, float matrixFilterParam2, float matrixFilterPan, float gainTmp);
     __attribute__((noinline)) void fx2Dimension(float matrixFilterFrequency, float matrixFilterParam2, float gainTmp);
@@ -369,6 +371,7 @@ private:
     __attribute__((noinline)) void fx2Grain1(float matrixFilterFrequency, float matrixFilterParam2, float matrixFilterPan, float gainTmp);
     __attribute__((noinline)) void fx2Grain2(float matrixFilterFrequency, float matrixFilterParam2, float matrixFilterPan, float gainTmp);
     __attribute__((noinline)) void fx2StereoBp(float matrixFilterFrequency, float matrixFilterParam2, float matrixFilterPan, float gainTmp);
+#endif
     void initFx();
     float delayInterpolation(float readPos, float buffer[], int bufferLenM1);
     float delayInterpolation2(float readPos, float buffer[], int bufferLenM1, int offset);
@@ -381,8 +384,10 @@ private:
 
 #define delayBufferSize 2048
 
+#ifdef FX2_ENABLED
     static float delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize];
     float* delayBuffer_;
+#endif
 
     float param1S_ = 0;
     float matrixFilterFrequencyS_ = 0;

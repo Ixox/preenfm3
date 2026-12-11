@@ -376,7 +376,15 @@ public:
     bool getIsPlayingNote() {
         return isPlayingNote_;
     }
-    void loadPreset(int timbre, PFM3File const* bank, int patchNumber);
+    // False when the slot's engine is not in this build or is already used by
+    // the maximum number of timbres: the timbre is left untouched.
+    bool loadPreset(int timbre, PFM3File const* bank, int patchNumber);
+    // One engine can be assigned to a limited number of timbres (descriptor
+    // maxInstances, e.g. the JT8000 core is unique). `timbre` is excluded so a
+    // timbre may always keep the engine it already has.
+    bool canSelectEngine(SynthEngineType type, int timbre) const;
+    // Demote the timbres beyond an engine's limit, after a mixer load.
+    void enforceEngineInstances();
     void savePreset(int timbre, PFM3File const* bank, int patchNumber);
     void loadNewPreset(int timbre);
     void loadDx7Patch(int timbre, PFM3File const* bank, int patchNumber);

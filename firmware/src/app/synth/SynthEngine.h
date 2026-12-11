@@ -230,6 +230,12 @@ public:
         return false;
     }
 
+    // True when the engine arpeggiates internally, so Timbre must pass notes
+    // through untouched instead of running preenFM3's arpeggiator first.
+    virtual bool usesOwnArpeggiator() const {
+        return false;
+    }
+
     // Engine-owned MIDI data (CC, NRPN, aftertouch, pitch bend, MPE).
     virtual bool midiData(int timbre, const struct MidiData& data) {
         return false;

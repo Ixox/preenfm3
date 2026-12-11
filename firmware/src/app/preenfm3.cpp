@@ -37,12 +37,14 @@
 
 #include "sd_profiler.h"
 
+void drawHeaderStatus(TftDisplay* tft);
+
 extern UART_HandleTypeDef huart1;
 extern SAI_HandleTypeDef hsai_BlockA1;
 extern SAI_HandleTypeDef hsai_BlockB1;
 extern SAI_HandleTypeDef hsai_BlockA2;
 extern RingBuffer<uint8_t, 64> usartBufferOut;
-extern RingBuffer<uint8_t, 64> usartBufferIn;
+extern RingBuffer<uint8_t, SYSEX_BUFFER_SIZE> usartBufferIn;
 extern TIM_HandleTypeDef htim1;
 
 #define RAM_D1_SECTION  __attribute__((section(".ram_d1")))
@@ -70,7 +72,11 @@ uint8_t saturatedOutput = 0;
 int ili9341NumberOfErrorsOnScreen = 0;
 int ili9341NumberOfErrors = 0;
 
-RingBuffer<uint8_t, 64> usbMidi;
+// Sized for a whole SysEx message, not for a 3-byte note. The decoder is fed
+// from the audio ISR and the bytes arrive in one burst, so a 64-byte ring
+// truncated every patch dump: the message was forwarded with whatever fitted,
+// and its F7 landed mid-patch. 288 is MidiDecoder's own message limit.
+RingBuffer<uint8_t, 288> usbMidi;
 
 // Audio output buffers, one per SAI block. Each is two 64-int32 halves
 // (double buffer). The SAI DMA runs circularly and plays one half while the
@@ -94,8 +100,6 @@ uint32_t slowTickMillis = 1;
 uint32_t ledCpt = 0;
 ;
 float* timbreSamples;
-int previousCpuUsage = 101;
-uint8_t previousNumberOfPlayingVoices = 255;
 
 // Defined bellow
 void dependencyInjection();
@@ -233,7 +237,6 @@ void preenfm3Loop() {
             tft.resetHasJustBeenCleared();
             // force cpu usage refresh
             cpuUsageMillis = 0;
-            previousCpuUsage = 101;
         }
 
         if (synthState.consumeDisplayNeedsRefresh() && synthState.getSynthMode() == SYNTH_MODE_EDITOR) {
@@ -290,38 +293,9 @@ void preenfm3Loop() {
 
         tft.processActions(TFT_MAX_ACTIONS_PER_LOOP);
 
-        if (synthState.fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE]) {
-            if (unlikely((currentMillis - cpuUsageMillis) > 1000)) {
-                cpuUsageMillis = currentMillis;
-                int cpuUsage = (int)(synth.getCpuUsage() * 10.0f);
-                uint8_t numberOfPlayingVoices = synth.getNumberOfPlayingVoices();
-                if (cpuUsage != previousCpuUsage) {
-                    previousCpuUsage = cpuUsage;
-                    tft.setCharBackgroundColor(COLOR_BLACK);
-                    tft.setCharColor(COLOR_GRAY);
-                    tft.setCursorInPixel(90, 25);
-                    int cpuUsage10 = cpuUsage / 10;
-                    if (cpuUsage10 < 10) {
-                        tft.printSmallChar('0');
-                    }
-                    tft.printSmallChar(cpuUsage10);
-                    tft.printSmallChar('.');
-                    cpuUsage -= cpuUsage10 * 10.0f;
-                    tft.printSmallChar((int)cpuUsage);
-                    tft.printSmallChar('%');
-                }
-
-                if (numberOfPlayingVoices != previousNumberOfPlayingVoices || tftHasJustBeenCleared) {
-                    tft.setCharBackgroundColor(COLOR_BLACK);
-                    tft.setCharColor(COLOR_GRAY);
-                    previousNumberOfPlayingVoices = numberOfPlayingVoices;
-                    tft.setCursorInPixel(150, 25);
-                    if (numberOfPlayingVoices < 10) {
-                        tft.printSmallChar(' ');
-                    }
-                    tft.printSmallChar((int)numberOfPlayingVoices);
-                }
-            }
+        if (unlikely((currentMillis - cpuUsageMillis) > 1000 || tftHasJustBeenCleared)) {
+            cpuUsageMillis = currentMillis;
+            drawHeaderStatus(&tft);
         }
     }
     sdProfEnd(SD_PROF_LOOP, loopStart);
@@ -642,6 +616,7 @@ void dependencyInjection() {
     // Load preferences
     sdCard.getConfigurationFile()->loadConfig(synthState.fullState_.midiConfigValue);
     sdCard.getMixerBank()->loadDefaultMixer();
+    synthState.enforceEngineInstances();
     sdCard.getSequenceBank()->loadDefaultSequence();
     // Engine-owned SD data (PFM3 user waveforms and envelope curves).
     SynthEngineFactory::bootLoad(&sdCard);
@@ -736,3 +711,53 @@ void forceCompRedraw(int t) {
 #ifdef __cplusplus
 }
 #endif
+
+// CPU load and playing voices, top right of the header. Debug info, refreshed
+// once a second by the main loop on its own: a page that repaints the header
+// erases it until the next refresh. The dark red box keeps it readable over
+// any header colour.
+void drawHeaderStatus(TftDisplay* tft) {
+    if (!synthState.fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE]) {
+        return;
+    }
+
+    const int boxW = 90;
+    const int boxH = 21; // header height
+    tft->fillArea(240 - boxW, 0, boxW, boxH, COLOR_GRAY_DARK);
+    tft->setCharBackgroundColor(COLOR_GRAY_DARK);
+    tft->setCharColor(COLOR_WHITE);
+
+    // CPU percent, one decimal, zero padded: "04.2%".
+    int tenths = (int)(synth.getCpuUsage() * 10.0f);
+    if (tenths < 0) {
+        tenths = 0;
+    } else if (tenths > 9999) {
+        tenths = 9999;
+    }
+    char buf[12];
+    int n = 0;
+
+
+    const int whole = tenths / 10;
+    if (whole >= 100) {
+        buf[n++] = (char)('0' + (whole / 100) % 10);
+        buf[n++] = (char)('0' + (whole / 10) % 10);
+        buf[n++] = (char)('0' + whole % 10);
+    } else {
+        buf[n++] = (char)('0' + (whole / 10) % 10);
+        buf[n++] = (char)('0' + whole % 10);
+    }
+    buf[n++] = '.';
+    buf[n++] = (char)('0' + tenths % 10);
+    buf[n++] = '%';
+    buf[n++] = ' ';
+
+    // Playing voices, right aligned under it.
+    int voices = synth.getNumberOfPlayingVoices();
+    buf[n++] = (char)('0' + voices / 10);
+    buf[n++] = (char)('0' + voices % 10);
+    buf[n] = 0;
+
+    tft->setCursorInPixel(240 - 8 - (n + 1) * Font_Small.stepX, 4);
+    tft->printSmallChars(buf);
+}

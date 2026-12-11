@@ -65,10 +65,10 @@ struct PreenSampVoiceState {
 
 struct PreenSampSample {
     uint8_t index;         // 0..PREENSAMP_MAX_SAMPLES-1 (which timbre)
-    int16_t* preload;      // resident window (in .ram_d1)
+    int16_t* preload;      // resident window (in .ram_d2)
     uint32_t preloadStart; // absolute frame of preload[0]
     uint32_t preloadFrames;
-    int16_t* stream; // PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF (in .ram_d1)
+    int16_t* stream; // PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF (in .ram_d2)
 
     uint32_t frames; // total frames in the file
     uint32_t sampleRate;
@@ -77,6 +77,7 @@ struct PreenSampSample {
     uint32_t dataOffset; // file offset of the sample data
     bool loaded;
     bool streaming; // true when data exists beyond the preload window
+    bool fromFlash; // data comes from the built-in default sample, not a file
 
     // Preload window reload (start pointer changed, debounced). Main loop only.
     bool preloadDirty;
@@ -123,6 +124,10 @@ int16_t* sampStaging();
 // Parse a RIFF/WAVE file and load/prime it. MUST be called from the main loop
 // (uses FatFs). Returns false on error.
 bool sampLoadWav(int sample, const char* path);
+
+// Load the built-in mu-law sample compiled into the firmware. No FatFs access,
+// so it is safe from PreenSampEngine::init() before the SD card is mounted.
+bool sampLoadDefault(int sample);
 
 // Release the current sample: the engine is silent until a new one is loaded.
 void sampClearSample(int sample);

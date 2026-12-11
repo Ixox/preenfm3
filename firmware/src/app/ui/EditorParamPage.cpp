@@ -551,16 +551,16 @@ void EditorParamPage::displayParamValueImpl(int encoder, bool changed) {
         return;
     }
     uint16_t flatIndex = commonFlatIndex((CommonParamId)slot.id);
-    if (flatIndex == 0xFFFF) {
-        return;
-    }
+    // A block with no flat Pfm3Preset mirror (the reverb send) has no layout
+    // hint either, so its value goes in its own encoder's column.
+    int column = (flatIndex == 0xFFFF) ? encoder : (int)(flatIndex % PFM3_PARAMS_PER_ROW);
     // Read the owner (TimbreSharedParams), not the PFM3 mirror: this page is
     // shared by every engine.
     float value = commonGetParam(synthState_->getTimbre(currentTimbre())->sharedParams(), (CommonParamId)slot.id);
     EditorParamInfo info = paramInfoFor(encoder);
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
     tft_->setCharColor(color);
-    updateEncoderValueWithoutCursor((int)(flatIndex % PFM3_PARAMS_PER_ROW), 0, info, value, value);
+    updateEncoderValueWithoutCursor(column, 0, info, value, value);
     return;
 }
 
@@ -644,10 +644,7 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
     }
 
     uint16_t flatIndex = commonFlatIndex((CommonParamId)paramId);
-    if (flatIndex == 0xFFFF) {
-        return;
-    }
-    int encoderInRow = flatIndex % PFM3_PARAMS_PER_ROW;
+    int encoderInRow = (flatIndex == 0xFFFF) ? encoder : (int)(flatIndex % PFM3_PARAMS_PER_ROW);
 
     setRowCursor(encoder, true);
     tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
@@ -922,6 +919,39 @@ void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, 
         // Engines with a "fixed frequency" variant override this method.
         tft_->printFloatWithSpace(newFloatValue);
         break;
+    case DISPLAY_TYPE_PERCENT: {
+        // 0..1 as a 5-character field like printFloatWithSpace(): "  0%",
+        // " 50%", "100%". The trailing width keeps the erase complete when a
+        // longer previous value is replaced.
+        int percent = (int)(newFloatValue * 100.0f + 0.5f);
+        if (percent < 0) {
+            percent = 0;
+        } else if (percent > 100) {
+            percent = 100;
+        }
+        char buf[6];
+        int n = 0;
+        if (percent < 10) {
+            buf[n++] = ' ';
+            buf[n++] = ' ';
+        } else if (percent < 100) {
+            buf[n++] = ' ';
+        }
+        if (percent >= 100) {
+            buf[n++] = '1';
+            buf[n++] = '0';
+            buf[n++] = '0';
+        } else if (percent >= 10) {
+            buf[n++] = (char)('0' + percent / 10);
+            buf[n++] = (char)('0' + percent % 10);
+        } else {
+            buf[n++] = (char)('0' + percent);
+        }
+        buf[n++] = '%';
+        buf[n] = 0;
+        tft_->print(buf);
+        break;
+    }
     case DISPLAY_TYPE_NONE:
         tft_->print("    ");
         break;

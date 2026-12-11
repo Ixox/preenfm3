@@ -48,7 +48,15 @@ struct Nrpn {
     bool readyToSend;
 };
 
-enum ActionType { LOAD_PRESET, SEND_NRPN_RESPONSE, SIMULATE_UI, SEND_MIDI_CC, SEND_MIDI_NRPN };
+// SYSEX_RECEIVED: a complete SysEx message is waiting in the staging buffer.
+// The engine decodes it in processAsyncActions(), never in the audio ISR.
+// The largest SysEx message the decoder keeps: a DX7 voice dump is 162 bytes,
+// a JP-8000 program 250, a JP-8080 program 259 (267 for a full 256-byte DT1
+// payload). The rings that feed the decoder are this size too, because a dump
+// arrives as one burst and must not be truncated in transit.
+#define SYSEX_BUFFER_SIZE 288
+
+enum ActionType { LOAD_PRESET, SEND_NRPN_RESPONSE, SIMULATE_UI, SEND_MIDI_CC, SEND_MIDI_NRPN, SYSEX_RECEIVED };
 
 struct AsyncActionDetail {
     uint8_t actionType;

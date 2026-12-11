@@ -9,6 +9,8 @@
 
 #include "PreenSampSample.h"
 
+#include "PreenSampDefaultSample.h"
+
 #include <string.h>
 
 #include "SelectionSort.h"
@@ -17,16 +19,21 @@
 #include "stream_stats.h"
 #include "stm32h7xx_hal.h"
 
-// Sample buffers live in RAM_D1 (cacheable, CPU-written). WAV bytes are read via
-// FatFs/DMA into a non-cacheable RAM_D2C chunk, then CPU-copied here, so no
-// cache maintenance is needed on the audio path.
+// Sample buffers live in RAM_D2, cacheable and CPU-only like RAM_D1: WAV bytes
+// are read via FatFs/DMA into a non-cacheable RAM_D2C chunk, then CPU-copied
+// here, so no cache maintenance is needed on the audio path. RAM_D2 is also
+// where the JT-8000 delay pool lives, so the two engines cannot be built
+// together (see the check below).
+#if defined(ENGINE_ENABLED_PREENSAMP) && defined(ENGINE_ENABLED_JT8000)
+#error "PreenSamp (sample buffers) and JT8000 (delay pool) both claim RAM_D2; enable only one in EngineList.def"
+#endif
 // One resident preload window per timbre, so every PreenSamp timbre can hold its
 // own start pointer without touching the card on note-on.
-__attribute__((section(".ram_d1"))) __attribute__((aligned(32)))
+__attribute__((section(".ram_d2"))) __attribute__((aligned(32)))
 static int16_t sampPreloads[PREENSAMP_MAX_SAMPLES][PREENSAMP_PRELOAD_FRAMES];
 // The stream voice pool is shared: four slots, two halves each, whatever the
 // number of timbres using the engine.
-__attribute__((section(".ram_d1"))) __attribute__((aligned(32))) static int16_t sampStream[PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF];
+__attribute__((section(".ram_d2"))) __attribute__((aligned(32))) static int16_t sampStream[PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF];
 __attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampReadChunk[2048];
 // Small header scratch and FIL must be DMA-accessible (SD uses DMA; DTCM is not).
 __attribute__((section(".ram_d2c"))) __attribute__((aligned(32))) static uint8_t sampHdrBuf[64];
@@ -236,6 +243,20 @@ static uint32_t readFrames(PreenSampSample& s, uint32_t frame, int16_t* dest, ui
     if (frames == 0) {
         return 0;
     }
+    if (s.fromFlash) {
+        // The built-in sample: mu-law bytes in flash, decoded to PCM here. The
+        // destination is one int16 per frame, so bytesPerFrame is unused.
+        if (frame >= s.frames) {
+            return 0;
+        }
+        const uint32_t avail = s.frames - frame;
+        const uint32_t n = frames < avail ? frames : avail;
+        const uint8_t* src = preensampDefaultSample_Data + frame;
+        for (uint32_t i = 0; i < n; i++) {
+            dest[i] = preensampDefaultSample_Table[src[i]];
+        }
+        return n;
+    }
     FIL& file = sampFiles[s.index];
     if (!s.fileOpen || s.fileFramePos != frame) {
         if (f_lseek(&file, s.dataOffset + frame * bytesPerFrame) != FR_OK) {
@@ -293,6 +314,7 @@ static bool sampLoadWavInner(int sample, const char* path) {
     }
     sampLoadErrors[sample] = 0;
     PreenSampSample& s = sampData(sample);
+    s.fromFlash = false;
 
     // Stop any playback/streaming before touching the buffers.
     s.loaded = false;
@@ -998,7 +1020,7 @@ int sampScanSamples() {
         const char* base = pathBaseName(sampPaths[k]);
         for (int i = 0; i < sampCountValue; i++) {
             if (strcmp(sampNames[i], base) == 0) {
-                sampCurrentSampleValues[k] = i;
+                sampCurrentSampleValues[k] = i + 1; // 0 is the built-in sample
                 break;
             }
         }
@@ -1010,7 +1032,8 @@ int sampCount() {
     if (sampCountValue < 0) {
         sampScanSamples();
     }
-    return sampCountValue < 0 ? 0 : sampCountValue;
+    // Index 0 is the built-in sample, so the browser always has one entry.
+    return (sampCountValue < 0 ? 0 : sampCountValue) + 1;
 }
 
 void sampInvalidateSamples() {
@@ -1021,7 +1044,10 @@ const char* sampSampleName(int index) {
     if (index < 0 || index >= sampCount()) {
         return "";
     }
-    return sampNames[index];
+    if (index == 0) {
+        return PREENSAMP_DEFAULT_SAMPLE_NAME;
+    }
+    return sampNames[index - 1];
 }
 
 int sampCurrentSample(int sample) {
@@ -1043,6 +1069,9 @@ bool sampLoadSample(int sample, int index) {
     if (index < 0 || index >= count) {
         return false;
     }
+    if (index == 0) {
+        return sampLoadDefault(sample);
+    }
     char path[48];
     int n = 0;
     const char* dir = PREENSAMP_SAMPLE_DIR;
@@ -1051,7 +1080,7 @@ bool sampLoadSample(int sample, int index) {
         n++;
     }
     path[n++] = '/';
-    const char* name = sampNames[index];
+    const char* name = sampNames[index - 1];
     int k = 0;
     while (name[k] != 0 && n < (int)sizeof(path) - 1) {
         path[n++] = name[k++];
@@ -1063,6 +1092,54 @@ bool sampLoadSample(int sample, int index) {
         return true;
     }
     return false;
+}
+
+// Load the built-in flash sample (browser index 0). It is mu-law in flash and
+// decoded by readFrames(), so it behaves like a 16-bit mono file everywhere
+// else, but needs no FatFs call: safe before the SD card is mounted.
+bool sampLoadDefault(int sample) {
+    if (sample < 0 || sample >= PREENSAMP_MAX_SAMPLES) {
+        return false;
+    }
+    sampLoadErrors[sample] = 0;
+    PreenSampSample& s = sampData(sample);
+
+    s.loaded = false;
+    s.streaming = false;
+    releaseVoicesOf(sample);
+    if (s.fileOpen) {
+        f_close(&sampFiles[sample]);
+        s.fileOpen = false;
+    }
+    if (sampOverviewFileOpen && sampOverviewSample == sample) {
+        f_close(&sampOverviewFile);
+        sampOverviewFileOpen = false;
+        sampOverviewSample = -1;
+    }
+    sampPaths[sample][0] = 0;
+
+    s.channels = 1;
+    s.bitsPerSample = 16; // format after decoding, see readFrames()
+    s.dataOffset = 0;
+    s.frames = preensampDefaultSample_Frames;
+    s.sampleRate = preensampDefaultSample_Rate;
+    s.fileFramePos = 0;
+    s.fileOpen = false;
+    s.fromFlash = true;
+
+    s.preloadStart = 0;
+    const uint32_t preloadFrames = s.frames < PREENSAMP_PRELOAD_FRAMES ? s.frames : PREENSAMP_PRELOAD_FRAMES;
+    s.preloadFrames = readFrames(s, 0, s.preload, preloadFrames, 1);
+    s.streaming = s.frames > s.preloadFrames;
+    s.preloadDirty = false;
+
+    s.overviewPeak = 0;
+    sampOverviewReset(sample, 0, s.frames);
+
+    s.loaded = true;
+    sampCurrentSampleValues[sample] = 0; // the built-in sample's browser index
+    sampLoadGenerationValues[sample]++;
+    return true;
 }
 
 // FatFs returns upper-case 8.3 names while a pushed path or a stored preset name
@@ -1105,13 +1182,15 @@ int sampFindSampleByName(const char* name) {
     if (name == nullptr || name[0] == 0) {
         return -1;
     }
-    int count = sampCount();
-    if (count == 0) {
-        count = sampScanSamples();
+    if (sampCountValue < 0) {
+        sampScanSamples();
     }
+    // Index 0 is the built-in sample, which has no card file: walk the SD
+    // entries and return their browser index (i + 1).
+    const int count = sampCountValue < 0 ? 0 : sampCountValue;
     for (int i = 0; i < count; i++) {
         if (sameNameNoCase(sampNames[i], name)) {
-            return i;
+            return i + 1;
         }
     }
     return -1;
@@ -1132,6 +1211,8 @@ void sampClearCurrent(int sample) {
     sampPaths[sample][0] = 0;
     sampCurrentSampleValues[sample] = -1;
     sampLoadGenerationValues[sample]++;
+    // Never leave the timbre silent: fall back to the built-in sample.
+    sampLoadDefault(sample);
 }
 
 uint16_t sampLoadGeneration(int sample) {
@@ -1219,6 +1300,22 @@ static void buildOverviewColumn(PreenSampSample& s, int col, uint32_t start, uin
             }
             any = true;
         }
+    } else if (s.fromFlash) {
+        // Built-in sample: decode the flash bytes directly, no file handle.
+        uint32_t end = start + count;
+        if (end > s.frames) {
+            end = s.frames;
+        }
+        for (uint32_t f = start; f < end; f++) {
+            int16_t v = preensampDefaultSample_Table[preensampDefaultSample_Data[f]];
+            if (v < mn) {
+                mn = v;
+            }
+            if (v > mx) {
+                mx = v;
+            }
+            any = true;
+        }
     } else if (sampOverviewFileOpen) {
         // Read a small window from SD through the OVERVIEW file handle (its own
         // cursor), so streaming is never disturbed.
@@ -1287,7 +1384,7 @@ bool sampOverviewTask(int sample) {
     // Open the overview's own file handle on first use (only when the sample is
     // streamed; a fully-preloaded sample is read from RAM). The handle is shared
     // between samples, so it is reopened whenever the displayed one changes.
-    if (s.streaming && sampPaths[sample][0] != 0 &&
+    if (s.streaming && !s.fromFlash && sampPaths[sample][0] != 0 &&
         (!sampOverviewFileOpen || sampOverviewSample != sample)) {
         if (sampOverviewFileOpen) {
             f_close(&sampOverviewFile);

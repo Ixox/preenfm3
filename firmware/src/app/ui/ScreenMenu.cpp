@@ -20,6 +20,7 @@
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "Timbre.h"
+#include "preenfm3.h"
 #include "version.h"
 
 extern int getLength(const char* str);
@@ -44,6 +45,92 @@ const char* otherRandomizer[] = {" -- ", "soft", "medi", "high"};
 #define CONFIG_ROW_H        20
 #define CONFIG_VISIBLE_ROWS 7
 #define CONFIG_AREA_H       196
+
+// Temporary status pages (Done / Canceled / Wait / Error) are drawn only by
+// newMenuSelect(), as a centred popup: no breadcrumb, and they must not clear
+// the previous page's preset/engine lines.
+static bool isStatusMenuState(MenuState ms) {
+    return ms == MENU_DONE || ms == MENU_CANCEL || ms == MENU_ERROR || ms == MENU_IN_PROGRESS;
+}
+
+// Status popup: wider messages wrap onto a second line at the last space. The
+// DMA2D glyph blend writes 12 columns per character (10 visible + 2
+// transparent), so a line of n chars spans n * stepX + 2 pixels.
+#define STATUS_POPUP_MAX_W     200
+#define STATUS_POPUP_MIN_W     120
+#define STATUS_POPUP_TEXT_PAD  6
+#define STATUS_POPUP_GLYPH_PAD 2
+
+// Message shown by the status popup for the action that just completed.
+static const char* statusDoneMessage(MenuState state) {
+    switch (state) {
+    case MENU_PRESET_SAVE_ENTER_NAME:
+        return "Preset saved";
+    case MENU_MIXER_SAVE_ENTER_NAME:
+        return "Mixer saved";
+    case MENU_SEQUENCER_SAVE_ENTER_NAME:
+        return "Sequence saved";
+    case MENU_PRESET_LOAD_SELECT:
+        return "Preset loaded";
+    case MENU_PRESET_LOAD_SELECT_DX7_BANK:
+        return "DX7 patch loaded";
+    case MENU_MIXER_LOAD_SELECT:
+        return "Mixer loaded";
+    case MENU_SEQUENCER_LOAD_SELECT:
+        return "Sequence loaded";
+    case MENU_PRESET_NEW:
+        return "New preset";
+    case MENU_CONFIG_SETTINGS:
+        return "Settings saved";
+    case MENU_DEFAULT_MIXER_SAVE:
+        return "Default mixer saved";
+    case MENU_DEFAULT_MIXER_LOAD:
+        return "Default mixer loaded";
+    case MENU_DEFAULT_MIXER_DELETE:
+        return "Default mixer cleared";
+    case MENU_DEFAULT_SEQUENCER_SAVE:
+        return "Default seq saved";
+    case MENU_DEFAULT_SEQUENCER_LOAD:
+        return "Default seq loaded";
+    case MENU_DEFAULT_SEQUENCER_DELETE:
+        return "Default seq cleared";
+    case MENU_SD_CREATE_MIXER_FILE:
+        return "Mixer created";
+    case MENU_SD_CREATE_PRESET_FILE:
+        return "Bank created";
+    case MENU_SD_CREATE_SEQUENCE_FILE:
+        return "Sequence created";
+    case MENU_SD_RENAME_MIXER_ENTER_NAME:
+        return "Mixer renamed";
+    case MENU_SD_RENAME_PRESET_ENTER_NAME:
+        return "Bank renamed";
+    case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
+        return "Sequence renamed";
+    default:
+        return nullptr;
+    }
+}
+
+static const char* statusErrorMessage(MenuState state) {
+    switch (state) {
+    case MENU_PRESET_LOAD_SELECT:
+        return "No engine available";
+    case MENU_SD_CREATE_MIXER_FILE:
+    case MENU_SD_CREATE_PRESET_FILE:
+    case MENU_SD_CREATE_SEQUENCE_FILE:
+        return "File exists";
+    case MENU_SD_RENAME_MIXER_ENTER_NAME:
+    case MENU_SD_RENAME_PRESET_ENTER_NAME:
+    case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
+        return "Rename failed";
+    case MENU_SD_RENAME_MIXER_SELECT_FILE:
+    case MENU_SD_RENAME_PRESET_SELECT_FILE:
+    case MENU_SD_RENAME_SEQUENCE_SELECT_FILE:
+        return "No file";
+    default:
+        return nullptr;
+    }
+}
 
 // Preset load pages: each block is a small hint line followed by its value, and
 // the engine name sits under the preset value.
@@ -299,7 +386,7 @@ void ScreenMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
             if (changePresetSelect(&fullState->menuSelect, ticks, MIDICONFIG_SIZE)) {
                 synthState_->propagateNewMenuSelect();
             }
-        } else if (encoder == 1) {
+        } else if (encoder == 1 || encoder == 3) {
             uint8_t sel = (uint8_t)fullState->menuSelect;
             if (configIsEditable(sel)) {
                 int max = (int)midiConfig[sel].maxValue - 1;
@@ -475,6 +562,10 @@ bool ScreenMenu::changePresetSelect(uint32_t* valueToChange, int ticks, int max)
 void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     struct FullState* fullState = &synthState_->fullState_;
     int32_t length;
+    // Page to go back to after the status popup; LAST_MENU closes the menu.
+    MenuState temporaryReturn = LAST_MENU;
+    // Set when the failure needs a message of its own, not the per-page one.
+    const char* errorMessage = nullptr;
 
     if (button == BUTTON_SWITCH_MENU) {
         if (fullState->currentMenuItem->menuState != MAIN_MENU) {
@@ -655,6 +746,25 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
         case MENU_MIXER_LOAD_SELECT:
             synthState_->loadMixer(fullState->preenFMMixer, fullState->preenFMMixerPresetNumber);
             break;
+        case MENU_PRESET_LOAD_SELECT: {
+            // The preset is auditioned on entering the page; only Load confirms
+            // it. The slot may hold an engine that is not part of this build, or
+            // one whose runtime is already taken by another timbre.
+            uint32_t magic = 0;
+            if (storage_->getPatchBank()->loadPatchMagic(fullState->preenFMBank, fullState->preenFMPresetNumber, magic)) {
+                const PresetMagicInfo* info = presetMagicInfo(magic);
+                if (info == nullptr) {
+                    nextMenu = MenuItemUtil::getMenuItem(MENU_ERROR);
+                    temporaryReturn = MENU_PRESET_LOAD_SELECT;
+                    errorMessage = "No engine available";
+                } else if (!synthState_->canSelectEngine(info->engine, currentTimbre)) {
+                    nextMenu = MenuItemUtil::getMenuItem(MENU_ERROR);
+                    temporaryReturn = MENU_PRESET_LOAD_SELECT;
+                    errorMessage = "Engine already in use";
+                }
+            }
+            break;
+        }
         case MENU_SEQUENCER_LOAD_SELECT:
             synthState_->getStorage()->getSequenceBank()->loadSequence(fullState->preenFMSequence, fullState->preenFMSeqSequencerNumber);
             break;
@@ -751,6 +861,7 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
             break;
         case MENU_DEFAULT_MIXER_LOAD:
             synthState_->getStorage()->getMixerBank()->loadDefaultMixer();
+            synthState_->enforceEngineInstances();
             synthState_->propagateAfterNewMixerLoad();
             break;
         case MENU_DEFAULT_SEQUENCER_SAVE:
@@ -847,6 +958,15 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     default:
         break;
     }
+
+    if (nextMenu->menuState == MENU_DONE) {
+        statusMessage_ = statusDoneMessage(oldMenu);
+    } else if (nextMenu->menuState == MENU_ERROR) {
+        statusMessage_ = errorMessage != nullptr ? errorMessage : statusErrorMessage(oldMenu);
+    } else {
+        statusMessage_ = nullptr;
+    }
+    fullState->temporaryReturnState = temporaryReturn;
 
     fullState->currentMenuItem = nextMenu;
     if (nextMenu->menuType == MENUTYPE_ENTERNAME) {
@@ -1003,6 +1123,20 @@ int ScreenMenu::copyStringAt(char* dest, int offset, const char* source) {
 
 void ScreenMenu::newMenuState(FullState* fullState) {
     tft_->pauseRefresh();
+
+    if (isStatusMenuState(fullState->currentMenuItem->menuState)) {
+        // The status page is drawn by newMenuSelect() as a centred popup; the
+        // stale menu row would land on the preset name.
+        return;
+    }
+
+    if (statusPopupValid_) {
+        // Back from a status popup: erase it. The page title is still on screen
+        // at the right row, so it is not drawn again.
+        tft_->fillArea(statusPopupX_, statusPopupY_, statusPopupW_, statusPopupH_, menuTheme.screenBackground);
+        statusPopupValid_ = false;
+        return;
+    }
 
     if (fullState->currentMenuItem->menuState == MENU_CONFIG_SETTINGS) {
         fullState->menuSelect = 0;
@@ -1200,7 +1334,8 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
 
 void ScreenMenu::newMenuSelect(FullState* fullState) {
 
-    if (fullState->currentMenuItem->menuState != MENU_CONFIG_SETTINGS) {
+    const MenuState menuState = fullState->currentMenuItem->menuState;
+    if (menuState != MENU_CONFIG_SETTINGS && !isStatusMenuState(menuState)) {
         displayPatchEngine(0, false, 10 * Font_Large.stepY);
     }
 
@@ -1219,14 +1354,19 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_PRESET_LOAD_SELECT: {
         displayBankSelect(fullState->preenFMBankNumber, (fullState->preenFMBank->fileType != FILE_EMPTY), fullState->preenFMBank->name,
                           PRESET_LOAD_BANK_Y + PRESET_NAME_VALUE_DY);
-        uint32_t magic = 0;
-        bool magicValid = storage_->getPatchBank()->getLastPatchMagic(magic);
-        bool known = magicValid && presetMagicInfo(magic) != nullptr;
         if (fullState->preenFMBank->fileType != FILE_EMPTY) {
-            displayPatchSelect(fullState->preenFMPresetNumber, known ? storage_->getPatchBank()->loadPatchName(
-                                                                           fullState->preenFMBank, fullState->preenFMPresetNumber, magic)
-                                                                     : "Not supported",
-                               PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
+            // Read the slot itself: a preset refused by loadPreset() never
+            // reaches PatchBank::loadPatch, so its "last magic" would be stale.
+            uint32_t magic = 0;
+            bool magicValid = storage_->getPatchBank()->loadPatchMagic(fullState->preenFMBank, fullState->preenFMPresetNumber, magic);
+            const PresetMagicInfo* info = magicValid ? presetMagicInfo(magic) : nullptr;
+            const bool used = info != nullptr && !synthState_->canSelectEngine(info->engine, synthState_->getCurrentTimbre());
+            const char* presetName = "Not supported";
+            if (info != nullptr) {
+                presetName = used ? "Already used"
+                                  : storage_->getPatchBank()->loadPatchName(fullState->preenFMBank, fullState->preenFMPresetNumber, magic);
+            }
+            displayPatchSelect(fullState->preenFMPresetNumber, presetName, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
             displayPatchEngine(magic, magicValid, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY + PRESET_VALUE_ENGINE_DY);
         } else {
             displayPatchSelect(0, 0, PRESET_LOAD_PRESET_Y + PRESET_NAME_VALUE_DY);
@@ -1250,12 +1390,7 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_CANCEL:
     case MENU_IN_PROGRESS:
     case MENU_DONE: {
-        bool isError = fullState->currentMenuItem->menuState == MENU_ERROR || fullState->currentMenuItem->menuState == MENU_CANCEL;
-        tft_->fillArea(0, 12 * Font_Large.stepY, 240, Font_Large.stepY, menuTheme.screenBackground);
-        tft_->setCharBackgroundColor(menuTheme.screenBackground);
-        tft_->setCharColor(isError ? menuTheme.statusError : menuTheme.statusInfo);
-        tft_->setCursor(8, 12);
-        tft_->print(fullState->currentMenuItem->name);
+        displayStatusPopup(fullState->currentMenuItem);
         break;
     }
     case MENU_PRESET_SAVE_SELECT: {
@@ -1457,19 +1592,89 @@ void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid, int y) {
     tft_->setCharBackgroundColor(menuTheme.screenBackground);
     tft_->setCharColor(menuTheme.selectorItemHelp);
     tft_->setCursorInPixel(4 * Font_Large.stepX, y);
-    const PresetMagicInfo* info = presetMagicInfo(magic);
-    if (info != nullptr) {
-        tft_->print(info->engineName);
-    } else {
-        char code[7];
-        code[0] = '#';
-        for (int i = 0; i < 4; i++) {
-            const uint8_t c = (magic >> (24 - i * 8)) & 0xff;
-            code[1 + i] = (c >= 0x20 && c <= 0x7e) ? (char)c : '?';
+    const char* engineName = presetEngineName(magic);
+    tft_->print(engineName != nullptr ? engineName : "Unknown");
+}
+
+// Transient page message, drawn like the editor/sequencer popups (coloured
+// frame, theme background inside) and centred on the whole screen. A message
+// that does not fit on one line is cut at its last space and the tail is
+// centred on a second line.
+void ScreenMenu::displayStatusPopup(const MenuItem* item) {
+    const bool isError = item->menuState == MENU_ERROR || item->menuState == MENU_CANCEL;
+    const TFT_COLOR color = isError ? menuTheme.statusError : menuTheme.statusInfo;
+
+    const char* message = item->name;
+    if (statusMessage_ != nullptr && (item->menuState == MENU_DONE || item->menuState == MENU_ERROR)) {
+        message = statusMessage_;
+    }
+
+    char text[48];
+    int length = 0;
+    while (message[length] != '\0' && length < (int)sizeof(text) - 1) {
+        text[length] = message[length];
+        length++;
+    }
+    text[length] = '\0';
+
+    const int maxChars = (STATUS_POPUP_MAX_W - 2 * STATUS_POPUP_TEXT_PAD - STATUS_POPUP_GLYPH_PAD) / Font_Large.stepX;
+    int firstLength = length;
+    int secondStart = -1;
+    while (firstLength > maxChars) {
+        if (secondStart >= 0) {
+            // Undo the previous cut so the two tails join again.
+            text[firstLength] = ' ';
         }
-        code[5] = '#';
-        code[6] = 0;
-        tft_->print(code);
+        int space = firstLength;
+        while (space > 0 && text[space - 1] != ' ') {
+            space--;
+        }
+        if (space <= 1) {
+            // Single word too wide for the box: cut it.
+            text[maxChars] = '\0';
+            firstLength = maxChars;
+            break;
+        }
+        text[space - 1] = '\0';
+        secondStart = space;
+        firstLength = space - 1;
+    }
+    if (secondStart >= 0 && length - secondStart > maxChars) {
+        text[secondStart + maxChars] = '\0';
+    }
+
+    const int line1W = firstLength * Font_Large.stepX + STATUS_POPUP_GLYPH_PAD;
+    const int line2W = secondStart >= 0 ? getLength(&text[secondStart]) * Font_Large.stepX + STATUS_POPUP_GLYPH_PAD : 0;
+    const int nLines = secondStart >= 0 ? 2 : 1;
+    const int textW = line1W > line2W ? line1W : line2W;
+    const int textH = nLines * Font_Large.stepY;
+
+    int w = textW + 2 * STATUS_POPUP_TEXT_PAD;
+    if (w < STATUS_POPUP_MIN_W) {
+        w = STATUS_POPUP_MIN_W;
+    } else if (w > STATUS_POPUP_MAX_W) {
+        w = STATUS_POPUP_MAX_W;
+    }
+    const int h = textH + 2 * STATUS_POPUP_TEXT_PAD + 8;
+    const int x = (TFT_WIDTH - w) / 2;
+    const int y = (TFT_HEIGHT - h) / 2;
+
+    tft_->fillArea(x, y, w, h, color);
+    tft_->fillArea(x + 2, y + 2, w - 4, h - 4, menuTheme.screenBackground);
+    statusPopupValid_ = true;
+    statusPopupX_ = x;
+    statusPopupY_ = y;
+    statusPopupW_ = w;
+    statusPopupH_ = h;
+    tft_->setCharBackgroundColor(menuTheme.screenBackground);
+    tft_->setCharColor(color);
+
+    const int textY = y + (h - textH) / 2;
+    tft_->setCursorInPixel(x + (w - line1W) / 2, textY);
+    tft_->print(text);
+    if (secondStart >= 0) {
+        tft_->setCursorInPixel(x + (w - line2W) / 2, textY + Font_Large.stepY);
+        tft_->print(&text[secondStart]);
     }
 }
 
@@ -1503,10 +1708,13 @@ void ScreenMenu::handleConfigButton(int currentTimbre, int button) {
     }
     case BUTTON_SWITCH_6: {
         storage_->getConfigurationFile()->saveConfig(fullState->midiConfigValue);
-        const MenuItem* oldMenuItem = fullState->currentMenuItem;
-        fullState->currentMenuItem = getMenuBack(currentTimbre);
-        updatePreviousChoice(fullState->currentMenuItem->menuState);
-        synthState_->propagateMenuBack(oldMenuItem);
+        // Same temporary "Done" page as the other save actions; slowTick()
+        // leaves the menu afterwards.
+        statusMessage_ = statusDoneMessage(MENU_CONFIG_SETTINGS);
+        fullState->temporaryReturnState = LAST_MENU;
+        fullState->currentMenuItem = MenuItemUtil::getMenuItem(MENU_DONE);
+        synthState_->propagateNewMenuState();
+        synthState_->propagateNewMenuSelect();
         break;
     }
     default:
@@ -1638,10 +1846,10 @@ void ScreenMenu::drawConfigEncoderHints() {
     tft_->setCursorInPixel(4, y);
     tft_->printSmallChars("enc 1");
 
-    const char* enc2 = "enc 2";
-    int x = 236 - getLength(enc2) * Font_Small.stepX;
+    const char* encValue = "enc 2/4";
+    int x = 236 - getLength(encValue) * Font_Small.stepX;
     tft_->setCursorInPixel(x, y);
-    tft_->printSmallChars(enc2);
+    tft_->printSmallChars(encValue);
 }
 
 void ScreenMenu::printScalaFrequency(float value) {
@@ -1654,4 +1862,6 @@ void ScreenMenu::printScalaFrequency(float value) {
 
 void ScreenMenu::setPreviousSynthMode(int synthModeBeforeMenu) {
     previousSynthMode_ = synthModeBeforeMenu;
+    // The screen is cleared on entry, so no popup is left to erase.
+    statusPopupValid_ = false;
 }

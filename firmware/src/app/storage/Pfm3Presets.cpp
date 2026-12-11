@@ -45,19 +45,21 @@ const struct Pfm3Preset defaultPreset  = {
         { OSC_SHAPE_SIN,  OSC_FT_KEYBOARD , 1.0, 0} ,
         { OSC_SHAPE_SIN,  OSC_FT_KEYBOARD , 1.0, 0} ,
         { OSC_SHAPE_SIN,  OSC_FT_KEYBOARD , 1.0, 0} ,
-        // Enveloppe
-        { 0, 1, 0.1, 1 },
-        { 0.1, 1, 1.0 , 0},
-        { 0, 1, 0.1, 1 },
-        { 0.1, 1, 1.0 , 0},
-        { 0, 1, 0.1, 1 },
-        { 0.1, 1, 1.0 , 0},
-        { 0, 1, 0.1, 1 },
-        { 0.1, 1, 1.0 , 0},
-        { 0, 1, 0.1, 1 },
-        { 0.1, 1, 1.0 , 0},
-        { 0, 1, 0.1, 1 },
-        { 0.1, 1, 1.0 , 0},
+        // Enveloppe: 6 time rows (attack, decay, sustain, release), then 6
+        // level rows. EnvelopeTimeMemory comes first in Pfm3Preset.
+        { 0, .1, .1, 1 },
+        { 0, .1, .1, 1 },
+        { 0, .1, .1, 1 },
+        { 0, .1, .1, 1 },
+        { 0, .1, .1, 1 },
+        { 0, .1, .1, 1 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+
         // Modulation matrix
         { MATRIX_SOURCE_LFO1, 0, INDEX_MODULATION1, 0} ,
         { MATRIX_SOURCE_LFO1, 0, INDEX_MODULATION1, 0} ,
@@ -130,24 +132,20 @@ const struct Pfm3Preset preenMainPreset  = {
         { OSC_SHAPE_SQUARE, OSC_FT_KEYBOARD , 4, 0} ,
         { OSC_SHAPE_RAND, OSC_FT_KEYBOARD , 6, 0} ,
         { OSC_SHAPE_RAND, OSC_FT_KEYBOARD , 2.5, 0} ,
-        // Enveloppe
-        { 0, 1, 0, 1 },
-        { 0, 1, 1.00 , 0},
-
-        { .5, 1, .1, .8 },
-        { 0, .8, 4, 0},
-
-        { .1, 1, .5, .6 },
-        { 0, .6, 4, 0},
-
-        { .1, 1, 0, 1 },
-        { .1, 1, 1.0, 0 },
-
-        { 0, 1, .6, 0},
-        { 0, 0, 0.66, 0},
-
-        { .1, 1, .5, .6},
-        { 0, .5, 0.3, 0},
+        // Enveloppe: 6 time rows (attack, decay, sustain, release), then 6
+        // level rows. EnvelopeTimeMemory comes first in Pfm3Preset.
+        { 0, 0, 0, 1 },
+        { .5, .1, 0, 4 },
+        { .1, .5, 0, 4 },
+        { .1, 0, .1, 1 },
+        { 0, .6, 0, .66 },
+        { .1, .5, 0, .3 },
+        { 1, 1, 1, 0 },
+        { 1, .8, .8, 0 },
+        { 1, .6, .6, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 0, 0, 0 },
+        { 1, .6, .5, 0 },
 
         // Modulation matrix
         { MATRIX_SOURCE_MODWHEEL, 2.0, INDEX_ALL_MODULATION, 0} ,
@@ -190,7 +188,7 @@ const struct Pfm3Preset preenMainPreset  = {
         { 1, 0, 1, 0} ,
         // Effect 2
         { 0, 0.5, 0.5, 1.0} ,
-        "Sound",
+        "Pfm3 Sound",
         ARP_ADVANCED_DEFAULT
 };
 
@@ -217,24 +215,20 @@ const struct Pfm3Preset newPresetParams  = {
         { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 4, 0} ,
         { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 6, 0} ,
         { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 2.5, 0} ,
-        // Enveloppe
-        { .07, 1, 0.3, 1.0 },
-        { 0, 1, 0.4, 0.0 },
-
-        { .0, 1, 0.3, 1.0 },
-        { 0, 1, 0.4, 0.0 },
-
-        { .0, 1, 0.3, 1.0 },
-        { 0, 1, 0.4, 0.0 },
-
-        { .0, 1, 0.3, 1.0 },
-        { 0, 1, 0.4, 0.0 },
-
-        { .0, 1, 0.3, 1.0 },
-        { 0, 1, 0.4, 0.0 },
-
-        { .0, 1, 0.3, 1.0 },
-        { 0, 1, 0.4, 0.0 },
+        // Enveloppe: 6 time rows (attack, decay, sustain, release), then 6
+        // level rows. EnvelopeTimeMemory comes first in Pfm3Preset.
+        { .07, .3, 0, .4 },
+        { 0, .3, 0, .4 },
+        { 0, .3, 0, .4 },
+        { 0, .3, 0, .4 },
+        { 0, .3, 0, .4 },
+        { 0, .3, 0, .4 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
+        { 1, 1, 1, 0 },
 
         // Modulation matrix
         { MATRIX_SOURCE_PITCHBEND, 1.0, ALL_OSC_FREQ_HARM, 0} ,

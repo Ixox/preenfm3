@@ -76,6 +76,7 @@ void pfm3SerializePreset(const Pfm3TimbreParams& pfm3, const TimbreSharedParams&
     out.effect1 = shared.effect1;
     out.effect2 = shared.effect2;
     out.arpAdvanced = shared.arpAdvanced;
+    out.reverbSend = shared.reverbSend;
     memcpy(out.presetName, shared.presetName, sizeof(out.presetName));
 }
 
@@ -144,6 +145,7 @@ void pfm3DeserializePreset(const Pfm3Preset& in, Pfm3TimbreParams& pfm3, TimbreS
     shared.effect1 = in.effect1;
     shared.effect2 = in.effect2;
     shared.arpAdvanced = in.arpAdvanced;
+    shared.reverbSend = in.reverbSend;
     memcpy(shared.presetName, in.presetName, sizeof(shared.presetName));
 }
 

@@ -27,16 +27,16 @@ static const PresetMagicInfo tb303Magics[] = {
     {
         TB303_PRESET_MAGIC,
         SYNTH_ENGINE_TB303,
-        "303"
     },
 };
 
 extern const EngineDescriptor tb303EngineDescriptor = {
     SYNTH_ENGINE_TB303,
-    "303",
+    "B303",
     tb303Magics,
     1,
     0,
+    2,
     tb303EngineFor,
     nullptr,
     nullptr,

@@ -41,12 +41,10 @@ static const PresetMagicInfo pfm3Magics[] = {
     {
         PRESET_VERSION1,
         SYNTH_ENGINE_PFM3,
-        "preenfm3"
     },
     {
         PRESET_VERSION2,
         SYNTH_ENGINE_PFM3,
-        "preenfm3"
     },
 };
 
@@ -55,6 +53,7 @@ extern const EngineDescriptor pfm3EngineDescriptor = {
     "PFM3",
     pfm3Magics,
     2,
+    0,
     0,
     pfm3EngineFor,
     pfm3InitDsp,

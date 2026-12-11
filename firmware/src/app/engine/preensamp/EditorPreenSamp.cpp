@@ -11,6 +11,7 @@
 
 #include <string.h>
 
+#include "PreenSampLogo.h"
 #include "PreenSampParams.h"
 #include "PreenSampRecorder.h"
 #include "PreenSampSample.h"
@@ -166,20 +167,21 @@ static const char* sampParamName(const EditorSlot& slot) {
 }
 
 EditorPreenSamp::EditorPreenSamp() {
-    theme_.headerBackground = COLOR_GREEN_DARK;
-    theme_.headerInstrumentColor = COLOR_BLACK;
-    theme_.headerPresetName = COLOR_BLACK;
+    theme_.headerBackground = COLOR_STEEL_BLUE_DARK;
+    theme_.headerInstrumentColor = COLOR_WHITE;
+    theme_.headerPresetName = COLOR_WHITE;
 
-    theme_.titleTextColor = COLOR_GREEN_DARK;
+    theme_.titleTextColor = COLOR_WHITE;
     theme_.titleBackgroundColor = COLOR_BLACK;
 
-    theme_.infoPopupTitle = COLOR_GREEN;
+    theme_.infoPopupTitle = COLOR_STEEL_BLUE;
 
-    theme_.pageLabelColor = COLOR_GREEN;
-    theme_.buttonBackground = COLOR_GREEN_DARK;
-    theme_.buttonBackgroundInactive = COLOR_GREEN_DARK;
-    theme_.buttonText = COLOR_BLACK;
-    theme_.buttonTextInactive = COLOR_GRAY_DARK;
+    theme_.pageLabelColor = COLOR_STEEL_BLUE;
+
+    theme_.buttonBackground = COLOR_STEEL_BLUE;
+    theme_.buttonBackgroundInactive = COLOR_STEEL_BLUE_DARK;
+    theme_.buttonText = COLOR_WHITE;
+    theme_.buttonTextInactive = COLOR_GRAY;
     theme_.buttonIndicatorActive = COLOR_WHITE;
     theme_.buttonIndicatorInactive = COLOR_BLACK;
 
@@ -193,7 +195,8 @@ EditorPreenSamp::EditorPreenSamp() {
     theme_.meterRect.w = 15;
     theme_.meterRect.h = 80;
     theme_.meterVertical = true;
-    theme_.meterColors = {COLOR_GREEN_DARK, COLOR_GREEN, COLOR_RED};
+    theme_.meterColors = {COLOR_STEEL_BLUE_DARK, COLOR_ORANGE, COLOR_RED};
+    theme_.oscilloTraceColor = COLOR_STEEL_BLUE;
 }
 
 void EditorPreenSamp::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
@@ -272,7 +275,7 @@ void EditorPreenSamp::drawWaveColumn(int x) {
     if (h < 1) {
         h = 1;
     }
-    tft_->fillArea(theme_.oscilloX + x, yTop, 1, h, COLOR_BLUE);
+    tft_->fillArea(theme_.oscilloX + x, yTop, 1, h, COLOR_STEEL_BLUE_LIGHT);
 }
 
 void EditorPreenSamp::drawWaveform() {
@@ -577,7 +580,15 @@ void EditorPreenSamp::drawAlgorithm() {
 }
 
 void EditorPreenSamp::displayEditorTitle() {
+#ifdef IMAGE_PREENSAMP
+    // 240x100 band in the theme colour (COLOR_STEEL_BLUE = 0x383c55) with the
+    // logo centred inside it.
+    tft_->fillArea(0, 40, 240, 100, COLOR_STEEL_BLUE);
+    tft_->drawLogoAt(&preensampLogo, (uint8_t)((240 - preensampLogo.width) / 2),
+                     40 + (100 - preensampLogo.height) / 2);
+#else
     EditorEngine::displayEditorTitle();
+#endif
 }
 
 void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) {
@@ -677,7 +688,7 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
     if (slot.kind == EditorSlotKind::Action && timbre()->getEngineMaxVoices() == 0) {
         // Blocked: the page explains why in the waveform area, the browser row
         // shows nothing selectable.
-        tft_->print("-----   ");
+        tft_->print("-       ");
         return;
     }
 
@@ -688,7 +699,7 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
         int cur = sampCurrentSample(currentTimbre());
         const char* name = sampSampleName(cur);
         if (cur < 0 || name[0] == 0) {
-            tft_->print("-----   ");
+            tft_->print("-       ");
         } else {
             // Base name only (drop the ".wav" extension), padded to 8.
             char buf[9];
@@ -1190,16 +1201,17 @@ void EditorPreenSamp::preparePage() {
 void EditorPreenSamp::mainLoopTask() {
     // The main menu draws no page: forget the page key so coming back counts as
     // an entry, and force the Record main page to reopen on the recorder (never
-    // on the name editor).
+    // on the name editor). It still shows the waveform, so the overview must be
+    // built there too: waiting for a page button left the area blank until the
+    // sample page had been opened once.
     if (synthState_->fullState_.mainPage < 0) {
         lastPreparedPage_ = 0xFF;
         setEditPageSelected(1, 0);
-        return;
+    } else {
+        // Thread mode, so the SD work it may trigger (flushing and closing a
+        // take) is safe here. Keeps the page state independent of being drawn.
+        reconcilePageState();
     }
-
-    // Thread mode, so the SD work it may trigger (flushing and closing a take)
-    // is safe here. Keeps the page state independent of being drawn.
-    reconcilePageState();
 
     // Recording owns the SD card and the shared staging: no overview building.
     if (recordPageActive_) {

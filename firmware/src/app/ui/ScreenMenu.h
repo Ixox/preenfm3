@@ -56,6 +56,7 @@ private:
     void displayBankSelect(int bankNumber, bool usable, const char* name, int y);
     void displayPatchSelect(int presetNumber, const char* name, int y);
     void displayPatchEngine(uint32_t magic, bool valid, int y);
+    void displayStatusPopup(const MenuItem* item);
     void printScalaFrequency(float value);
 
     void handleConfigButton(int currentTimbre, int button);
@@ -75,6 +76,15 @@ private:
     SynthState* synthState_;
     Storage* storage_;
     NameEditor nameEditor_;
+
+    // Message of the next status popup; null falls back to the menu item name.
+    const char* statusMessage_ = nullptr;
+    // Last drawn status popup, so a page can erase it when the popup closes.
+    bool statusPopupValid_ = false;
+    int statusPopupX_ = 0;
+    int statusPopupY_ = 0;
+    int statusPopupW_ = 0;
+    int statusPopupH_ = 0;
 
     uint8_t menuStateRow_;
 

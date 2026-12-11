@@ -56,8 +56,10 @@ void PreenSampEngine::init(Timbre* timbre, SynthState* synthState) {
     params_.end = PREENSAMP_POS_MAX;
     activeStart_ = 0;
 
-    // Force the shared sample state to initialise before the audio ISR uses it.
+    // Force the shared sample state to initialise before the audio ISR uses it,
+    // then give the timbre something to play: without a sample it is silent.
     sampData(timbreNumber_);
+    sampLoadDefault(timbreNumber_);
 }
 
 void PreenSampEngine::applyParams() {
@@ -642,7 +644,7 @@ int PreenSampEngine::getStorageNameOffset(uint32_t magic) const {
 }
 
 const char* PreenSampEngine::getStorageDefaultName() const {
-    return "PSAM";
+    return "OoWaHaHa";
 }
 
 uint32_t PreenSampEngine::getStorageBlob(uint8_t* out, uint32_t maxSize, const TimbreSharedParams& shared) {

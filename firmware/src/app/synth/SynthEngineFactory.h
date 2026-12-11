@@ -47,6 +47,9 @@ public:
     static SynthEngine* get(SynthEngineType type, int timbreNumber);
     static Preenfm3Engine* getPfm3(int timbreNumber);
     static const char* getEngineDisplayName(SynthEngineType type);
+    // Maximum number of timbres that may select this engine at once,
+    // 0 = no limit.
+    static int maxInstances(SynthEngineType type);
     // Map a preset/mixer storage magic to its engine, or INVALID if unknown.
     static SynthEngineType engineTypeForStorageMagic(uint32_t magic);
     static SynthEngine* getForStorageMagic(uint32_t magic, int timbreNumber);

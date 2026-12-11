@@ -164,6 +164,7 @@ void ScreenEditor::newTimbre(int timbre) {
         const EditorTheme& theme = editor->getTheme();
         tft_->setOscilloPosition(theme.oscilloX, theme.oscilloY);
         tft_->setOscilloSize(theme.oscilloW, theme.oscilloH);
+        tft_->setOscilloTraceColor(theme.oscilloTraceColor);
         tft_->setAlgoPosition(theme.algoX, theme.algoY);
         editor->newTimbre();
     }
@@ -188,6 +189,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
 
     tft_->setOscilloPosition(engineEditor->getTheme().oscilloX, engineEditor->getTheme().oscilloY);
     tft_->setOscilloSize(engineEditor->getTheme().oscilloW, engineEditor->getTheme().oscilloH);
+    tft_->setOscilloTraceColor(engineEditor->getTheme().oscilloTraceColor);
     tft_->setAlgoPosition(engineEditor->getTheme().algoX, engineEditor->getTheme().algoY);
 
     // The selected page may not exist for the current engine (e.g. after an
@@ -558,6 +560,10 @@ void ScreenEditor::showInfoPopup() {
     }
     const EditorInfo info = engineEditor->getInfo();
     const EditorTheme& theme = engineEditor->getTheme();
+
+    // The popup covers the oscilloscope: stop the live trace from being drawn
+    // over it. hideInfoPopup() -> newScreenPage() re-enables it.
+    tft_->setOscilloEnabled(false);
 
     // Full-height popup: from (4,4) down to 4 px above the button area.
     const uint8_t x = 4;

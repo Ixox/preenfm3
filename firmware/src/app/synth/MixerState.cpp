@@ -18,6 +18,7 @@
 #include "MixerState.h"
 #include "FxBus.h"
 #include "SynthEngineFactory.h"
+#include "engine/EngineDescriptor.h"
 
 #include <math.h>
 
@@ -106,6 +107,16 @@ void MixerState::getFullState(char* buffer, uint32_t* size) {
     *size = index;
 }
 
+int MixerState::engineInstanceCount(uint8_t engine, int exceptTimbre) const {
+    int count = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (t != exceptTimbre && instrumentState_[t].engine == engine) {
+            count++;
+        }
+    }
+    return count;
+}
+
 void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNumber) {
     // == Default mixer for new bank
     char defaultMixName[13] = "Mix \0\0\0\0\0\0\0\0";
@@ -132,15 +143,69 @@ void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNu
     buffer[index++] = tuningUint8[2];
     buffer[index++] = tuningUint8[3];
 
+    // Default engines: each timbre takes the first engine, in EngineList
+    // order, that still has room for it. A capped engine (maxInstances) gets
+    // that many timbres at most; a shared voice pool (sharedVoicePool) is given
+    // whole to the first timbre that takes it, the next ones skip it. Every
+    // other engine gets the full polyphony: the timbres then share the global
+    // voice pool, which is what the mixer shows and the user can edit.
+    uint8_t engines[NUMBER_OF_TIMBRES];
+    uint8_t voices[NUMBER_OF_TIMBRES];
+    const SynthEngineType fallbackType = SynthEngineFactory::defaultType();
+    // When no engine has room left, the fallback keeps the engine but starts
+    // with whatever that engine can give: a shared-pool engine with all its
+    // voices taken gives 0, not the global maximum (which the boot clamp would
+    // then collapse in timbre order, leaving the pool on the last timbre).
+    const EngineDescriptor* fallback = nullptr;
+    for (int e = 0; e < SynthEngineFactory::count(); e++) {
+        if (SynthEngineFactory::at(e)->type == fallbackType) {
+            fallback = SynthEngineFactory::at(e);
+            break;
+        }
+    }
+    const uint8_t fallbackVoices =
+        (fallback != nullptr && fallback->sharedVoicePool > 0) ? 0 : (uint8_t)MAX_NUMBER_OF_VOICES;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        engines[t] = (uint8_t)fallbackType;
+        voices[t] = fallbackVoices;
+        for (int e = 0; e < SynthEngineFactory::count(); e++) {
+            const EngineDescriptor* descriptor = SynthEngineFactory::at(e);
+            if (descriptor->maxInstances > 0) {
+                int used = 0;
+                for (int k = 0; k < t; k++) {
+                    if (engines[k] == (uint8_t)descriptor->type) {
+                        used++;
+                    }
+                }
+                if (used >= (int)descriptor->maxInstances) {
+                    continue;
+                }
+            }
+            int pool = descriptor->sharedVoicePool;
+            if (pool > 0) {
+                for (int k = 0; k < t; k++) {
+                    if (engines[k] == (uint8_t)descriptor->type) {
+                        pool -= voices[k];
+                    }
+                }
+                if (pool <= 0) {
+                    continue;
+                }
+            }
+            engines[t] = (uint8_t)descriptor->type;
+            voices[t] = pool > 0 ? (uint8_t)pool : (uint8_t)MAX_NUMBER_OF_VOICES;
+            break;
+        }
+    }
+
     uint8_t outs[] = {1, 1, 4, 4, 6, 8};
-    int numberOfVoices[] = {3, 3, 3, 2, 1, 1};
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = outs[t];
         buffer[index++] = 1 + t;
         buffer[index++] = 0;
         buffer[index++] = 127;
         buffer[index++] = 0;
-        buffer[index++] = numberOfVoices[t];
+        buffer[index++] = voices[t];
         buffer[index++] = 0;
         buffer[index++] = 0;
         buffer[index++] = 0;
@@ -161,7 +226,7 @@ void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNu
         // FX send
         buffer[index++] = 0;
         // Synth engine
-        buffer[index++] = SynthEngineFactory::defaultType();
+        buffer[index++] = engines[t];
         // Compressor threshold
         buffer[index++] = DEFAULT_COMPRESSOR_THRESHOLD;
     }

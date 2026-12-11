@@ -4709,8 +4709,11 @@ float Preenfm3Engine::getMatrixDestination(int destination) {
 }
 
 void Preenfm3Engine::verifyLfoUsed(int field, float oldValue, float newValue) {
-    // No need to recompute
-    if (timbre_->numberOfVoices_ == 0.0f) {
+    // numberOfVoices_ is the ACTIVE voice count, which is 0 whenever no note is
+    // sounding (e.g. right after a preset load). The guard means "timbre
+    // disabled", so it must use the configured polyphony, or a loaded preset
+    // never enables its LFO/ENV/SEQ matrix sources.
+    if (timbre_->maxVoices_ == 0) {
         return;
     }
     // We used it and still use it

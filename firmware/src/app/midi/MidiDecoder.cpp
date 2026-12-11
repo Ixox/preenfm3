@@ -47,14 +47,23 @@ static inline uint16_t percentFloatToNrpn(float value) {
     return (percent < 0) ? 0 : (uint16_t)percent;
 }
 
-RingBuffer<uint8_t, 64> usartBufferIn;
+// SYSEX_BUFFER_SIZE: a patch dump arrives as one burst and must not be
+// truncated between the UART and the decoder (see usbMidi in preenfm3.cpp).
+RingBuffer<uint8_t, SYSEX_BUFFER_SIZE> usartBufferIn;
 RingBuffer<uint8_t, 64> usartBufferOut;
 RingBuffer<AsyncAction, 32> asyncActions;
 
-// Let's have sysexBuffer in regular RAM. 256 bytes covers a single voice dump;
-// larger messages are ignored.
-#define SYSEX_BUFFER_SIZE 256
+// SYSEX_BUFFER_SIZE lives in MidiDecoder.h: the ring buffers that feed this
+// one are sized from it.
 uint8_t sysexBuffer[SYSEX_BUFFER_SIZE];
+
+// The ISR reuses sysexBuffer for the next message, so a complete one is copied
+// here for the main loop to decode. One message at a time: while sysexPending
+// is set, further SysEx is dropped rather than erasing what is about to be
+// read.
+uint8_t sysexStaging[SYSEX_BUFFER_SIZE];
+uint16_t sysexStagingSize = 0;
+volatile bool sysexPending = false;
 
 MidiDecoder::MidiDecoder() {
     currentEventState_.eventState = MIDI_EVENT_WAITING;
@@ -842,11 +851,26 @@ void MidiDecoder::sendMidiDin5Out() {
 }
 
 /*
- * Forward a complete SysEx message to the current timbre's engine. The engine
- * decodes its own format.
+ * Park a complete SysEx message for processAsyncActions(), which hands it to
+ * the engine. This runs in the audio ISR: engines decode in the main loop
+ * because a patch import writes the parameter store hundreds of times, which
+ * is control-plane work.
  */
 void MidiDecoder::forwardSysex(const uint8_t* data, uint16_t size) {
-    this->synth_->getTimbre(currentTimbre_)->handleSysex(data, size);
+    if (sysexPending || size > SYSEX_BUFFER_SIZE) {
+        return;   // one at a time, and never a truncated copy
+    }
+    memcpy(sysexStaging, data, size);
+    sysexStagingSize = size;
+    sysexPending = true;
+
+    AsyncAction asyncAction;
+    asyncAction.fullBytes = 0;
+    asyncAction.action.actionType = SYSEX_RECEIVED;
+    asyncAction.action.timbre = (uint8_t)currentTimbre_;
+    if (!enqueueAsyncAction(asyncAction)) {
+        sysexPending = false;   // queue full: drop it rather than wedge the flag
+    }
 }
 
 /**
@@ -930,13 +954,21 @@ void MidiDecoder::processAsyncActions() {
                 synthState_->encoderTurned(lsb - BUTTON_ENCODER_1, ticks);
             }
             break;
-        }
+    }
         case SEND_MIDI_NRPN: {
             uint8_t channel = asyncAction.action.param1;
             uint16_t param = (uint16_t)((asyncAction.action.param2 << 7) | asyncAction.action.param3);
             uint16_t value = (uint16_t)((asyncAction.action.param4 << 7) | asyncAction.action.param5);
             prepareNrpn(channel, param, value);
             sendMidiDin5Out();
+            break;
+        }
+        case SYSEX_RECEIVED: {
+            Timbre* timbre = this->synth_->getTimbre(asyncAction.action.timbre);
+            if (timbre != nullptr) {
+                timbre->handleSysex(sysexStaging, sysexStagingSize);
+            }
+            sysexPending = false;
             break;
         }
         case SEND_MIDI_CC: {

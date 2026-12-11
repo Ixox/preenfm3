@@ -28,10 +28,11 @@ enum PRESET_VERSION {
 #define PRESET_CURRENT_VERSION PRESET_VERSION1
 
 #ifdef __cplusplus
+// A magic number only identifies which engine wrote a preset slot; the name
+// shown in the UI always comes from EngineDescriptor::displayName.
 struct PresetMagicInfo {
     uint32_t magic;
     SynthEngineType engine;
-    const char* engineName;
 };
 
 // Implemented in SynthEngineFactory.cpp from the engine descriptor table.

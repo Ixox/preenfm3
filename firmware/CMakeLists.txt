@@ -32,6 +32,51 @@ add_executable(preenfm3_firmware
     ${PROJECT_SOURCE_DIR}/preen_lib/src/display/TftAlgo.cpp
 )
 
+set(PRE_ENFM3_FW_OPTIMIZATION "" CACHE STRING
+    "Override firmware optimization flags (semicolon-separated, e.g. -O2;-fno-strict-aliasing)")
+
+option(PRE_ENFM3_SMALL "Build a size-optimised firmware without logos" OFF)
+
+# The optimization flags live in a variable so engine subdirectories can apply
+# them to their own libraries: target_compile_options() only reaches the
+# sources of the target it is called on, and an engine built as a static
+# library would otherwise be compiled at -O0.
+if(PRE_ENFM3_SMALL)
+    # Size-optimised build: no logos, no loop unrolling. -g is kept because it
+    # does not change the generated .bin.
+    set(PRE_ENFM3_OPT_FLAGS
+        -Os
+        -g
+        -fno-strict-aliasing
+        -fno-tree-vectorize
+        -fno-unroll-loops
+    )
+elseif(PRE_ENFM3_FW_OPTIMIZATION)
+    set(PRE_ENFM3_OPT_FLAGS ${PRE_ENFM3_FW_OPTIMIZATION})
+elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(PRE_ENFM3_OPT_FLAGS -Og -g3)
+else()
+    # GCC 16's auto-vectorizer miscompiles this firmware (it hangs during
+    # init). -Ofast without vectorization, plus loop unrolling, is the
+    # fastest verified configuration (6.4% CPU load vs 6.7% for the old
+    # GCC 7.3 CubeIDE build).
+    # -g keeps source line info for the debugger; it does not change the
+    # generated .bin or runtime behaviour.
+    set(PRE_ENFM3_OPT_FLAGS
+        -Ofast
+        -g
+        -fno-strict-aliasing
+        -fno-tree-vectorize
+        -funroll-loops
+    )
+endif()
+
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT PRE_ENFM3_SMALL)
+    target_compile_definitions(preenfm3_firmware PRIVATE DEBUG)
+endif()
+
+target_compile_options(preenfm3_firmware PRIVATE ${PRE_ENFM3_OPT_FLAGS})
+
 foreach(folder IN LISTS ENGINE_FOLDERS)
     add_subdirectory("${FIRMWARE_DIR}/src/app/engine/${folder}")
 endforeach()
@@ -68,43 +113,6 @@ target_compile_definitions(preenfm3_firmware PRIVATE
     USE_HAL_DRIVER
     STM32H753xx
 )
-
-set(PRE_ENFM3_FW_OPTIMIZATION "" CACHE STRING
-    "Override firmware optimization flags (semicolon-separated, e.g. -O2;-fno-strict-aliasing)")
-
-option(PRE_ENFM3_SMALL "Build a size-optimised firmware without logos" OFF)
-
-if(PRE_ENFM3_SMALL)
-    # Size-optimised build: no logos, no loop unrolling. -g is kept because it
-    # does not change the generated .bin.
-    target_compile_options(preenfm3_firmware PRIVATE
-        -Os
-        -g
-        -fno-strict-aliasing
-        -fno-tree-vectorize
-        -fno-unroll-loops
-    )
-    target_compile_definitions(preenfm3_firmware PRIVATE PFM3_NO_IMAGES)
-elseif(PRE_ENFM3_FW_OPTIMIZATION)
-    target_compile_options(preenfm3_firmware PRIVATE ${PRE_ENFM3_FW_OPTIMIZATION})
-elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_compile_definitions(preenfm3_firmware PRIVATE DEBUG)
-    target_compile_options(preenfm3_firmware PRIVATE -Og -g3)
-else()
-    # GCC 16's auto-vectorizer miscompiles this firmware (it hangs during
-    # init). -Ofast without vectorization, plus loop unrolling, is the
-    # fastest verified configuration (6.4% CPU load vs 6.7% for the old
-    # GCC 7.3 CubeIDE build).
-    # -g keeps source line info for the debugger; it does not change the
-    # generated .bin or runtime behaviour.
-    target_compile_options(preenfm3_firmware PRIVATE
-        -Ofast
-        -g
-        -fno-strict-aliasing
-        -fno-tree-vectorize
-        -funroll-loops
-    )
-endif()
 
 target_compile_options(preenfm3_firmware PRIVATE
     -Wall

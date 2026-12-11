@@ -26,15 +26,15 @@ static const PresetMagicInfo drum909Magics[] = {
     {
         DRUM909_PRESET_MAGIC,
         SYNTH_ENGINE_DRUM909,
-        "909"
     },
 };
 
 extern const EngineDescriptor drum909EngineDescriptor = {
     SYNTH_ENGINE_DRUM909,
-    "909",
+    "R909",
     drum909Magics,
     1,
+    0,
     0,
     drum909EngineFor,
     nullptr,

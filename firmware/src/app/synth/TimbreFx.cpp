@@ -177,6 +177,11 @@ void Timbre::initFx() {
 }
 
 void Timbre::fxAfterBlock() {
+#ifndef FX2_ENABLED
+    // FX2 compiled out: no effect, and nothing below is compiled
+    // (it needs the delay buffer).
+    return;
+#else
     int fx2Type = sharedParams().effect2.type;
     if (fx2Type == FILTER2_OFF) {
         prevFx2Type_ = fx2Type;
@@ -270,8 +275,10 @@ void Timbre::fxAfterBlock() {
     }
 
     this->newNotePlayed_ = false;
+#endif // FX2_ENABLED
 }
 
+#ifdef FX2_ENABLED
 __attribute__((noinline)) void Timbre::fx2Flange(float matrixFilterFrequency, float matrixFilterParam2, float gainTmp) {
     mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
     float mixerGain_01 = clamp(mixerGain_, 0, 1);
@@ -2474,6 +2481,8 @@ inline float Timbre::hermiteInterpolation(float frac, float xm1, float x0, float
 
     return ((c3 * frac + c2) * frac + c1) * frac + c0;
 }
+
+#endif // FX2_ENABLED
 
 #if defined(__GNUC__) && !defined(DEBUG)
 #pragma GCC pop_options

@@ -27,15 +27,15 @@ static const PresetMagicInfo fminiMagics[] = {
     {
         FMINI_PRESET_MAGIC,
         SYNTH_ENGINE_FMINI,
-        "FMN"
     },
 };
 
 extern const EngineDescriptor fminiEngineDescriptor = {
     SYNTH_ENGINE_FMINI,
-    "FMini",
+    "MINI",
     fminiMagics,
     1,
+    0,
     0,
     fminiEngineFor,
     nullptr,

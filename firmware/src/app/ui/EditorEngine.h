@@ -63,6 +63,8 @@ struct EditorTheme {
     uint8_t algoY = 160;
     uint8_t oscilloW = 160;
     uint8_t oscilloH = 100;
+    // Colour of the live audio oscilloscope trace (saturation still turns red).
+    TFT_COLOR oscilloTraceColor = COLOR_CYAN_LIGHT;
     // Level meter for the editor screen. Width 0 = no meter.
     Rect meterRect = {0, 0, 0, 0};
     MeterColors meterColors;
@@ -88,7 +90,7 @@ struct EditorInfo {
     const char* const* line;
 };
 
-enum CommonPage { COMMON_PAGE_NONE = -1, COMMON_PAGE_ARP_FX = 0, COMMON_PAGE_COUNT };
+enum CommonPage { COMMON_PAGE_NONE = -1, COMMON_PAGE_ARP_FX = 0, COMMON_PAGE_ARP, COMMON_PAGE_COUNT };
 
 struct EditorParamInfo {
     const char* name;
@@ -362,7 +364,8 @@ protected:
     uint8_t editPage_ = 0;
     uint8_t operatorNumber_ = 0;
     uint8_t editPageSelected_[6] = {0, 0, 0, 0, 0, 0};
-    uint8_t enginePageState_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t enginePageState_[16] = {0, 0, 0, 0, 0, 0, 0, 0,
+                                    0, 0, 0, 0, 0, 0, 0, 0};
     EditorTheme theme_;
 };
 

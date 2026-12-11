@@ -156,6 +156,10 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_BLUE] = reducedColor(0x147392);
     tftPalette[COLOR_BLUE_LIGHT] = reducedColor(0x259bc2);
 
+    tftPalette[COLOR_STEEL_BLUE] = reducedColor(0x383c55);
+    tftPalette[COLOR_STEEL_BLUE_DARK] = reducedColor(0x1b1d29);
+    tftPalette[COLOR_STEEL_BLUE_LIGHT] = reducedColor(0x6f75a4);
+
     tftPalette[COLOR_PURPLE_DARK] = reducedColor(0x400080);
     tftPalette[COLOR_PURPLE] = reducedColor(0x9040ff);
     tftPalette[COLOR_PURPLE_LIGHT] = reducedColor(0xc0a0ff);
@@ -433,6 +437,13 @@ void TftDisplay::ticTimer(bool checkDisplayPower) {
 
 void TftDisplay::processActions(uint8_t maxSteps) {
     for (uint8_t n = 0; n < maxSteps; n++) {
+        // The SPI push reads tftMemory directly. Do not start a DMA2D fill or a
+        // glyph blend while a band is on the wire, or the panel gets a mix of
+        // the old and new pixels (the RAM framebuffer, and a screenshot of it,
+        // stay correct).
+        if (pushToTftInProgress_) {
+            break;
+        }
         if (!PFM_IS_DMA2D_READY()) {
             break;
         }
@@ -577,7 +588,7 @@ void TftDisplay::processActionStep() {
                 if (unlikely(currentAction_.param1 == 1 || (currentTic < (lastOscilloSaturateTic_ + 10)))) {
                     WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[COLOR_RED]);
                 } else {
-                    WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[COLOR_CYAN_LIGHT]);
+                    WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[oscilloTraceColor_]);
                 }
                 MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
 
@@ -1320,6 +1331,10 @@ void TftDisplay::setOscilloEnabled(bool enabled) {
     oscilloEnabled_ = enabled;
 }
 
+void TftDisplay::setOscilloTraceColor(TFT_COLOR color) {
+    oscilloTraceColor_ = color;
+}
+
 void TftDisplay::setOscilloSize(uint8_t w, uint8_t h) {
     if (w < 3) {
         w = 3;
@@ -1543,7 +1558,7 @@ void TftDisplay::drawButton(const char* label, uint16_t y, uint8_t dyLine2, uint
         ;
 
     x = x - len * Font_Large.stepX / 2;
-    y = y + 1;
+    y = y + 2;
 
     if (numberOfStates > 0) {
         setCharColor(activeState > 0 ? textColor : textColorInactive);
@@ -1753,23 +1768,16 @@ void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_
             }
         }
 
-        // Low/mid/high separators.
-        if (lowEnd > 0 && lowEnd < innerHeight) {
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - lowEnd), (uint8_t)innerWidth, 1, COLOR_GRAY_DARK);
-        }
-        if (midEnd > 0 && midEnd < innerHeight) {
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - midEnd), (uint8_t)innerWidth, 1, COLOR_GRAY_DARK);
-        }
-
-        // Compressor threshold marker: 2 px tall line.
+        // Compressor threshold: one thin dark line (the zone colour changes
+        // already show the green/yellow/red boundaries).
         if (isComp) {
             int threshH = (int)(innerHeight + thresholdDb * pixelPerDb);
             if (threshH < 0) {
                 threshH = 0;
-            } else if (threshH > innerHeight - 2) {
-                threshH = innerHeight - 2;
+            } else if (threshH > innerHeight - 1) {
+                threshH = innerHeight - 1;
             }
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - threshH - 2), (uint8_t)innerWidth, 2, COLOR_WHITE);
+            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - threshH - 1), (uint8_t)innerWidth, 1, COLOR_GRAY_DARK);
         }
         return;
     }
@@ -1812,22 +1820,15 @@ void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_
         }
     }
 
-    // Low/mid/high separators.
-    if (greenEnd > 0 && greenEnd < innerWidth) {
-        fillArea((uint8_t)(innerX + greenEnd), innerY, 1, (uint8_t)innerHeight, COLOR_GRAY_DARK);
-    }
-    if (yellowEnd > 0 && yellowEnd < innerWidth) {
-        fillArea((uint8_t)(innerX + yellowEnd), innerY, 1, (uint8_t)innerHeight, COLOR_GRAY_DARK);
-    }
-
-    // Compressor threshold marker: always visible while the compressor is on.
+    // Compressor threshold: one thin dark line (the zone colour changes
+    // already show the green/yellow/red boundaries).
     if (isComp) {
         int threshX = (int)(innerWidth + thresholdDb * pixelPerDb);
         if (threshX < 0) {
             threshX = 0;
-        } else if (threshX > innerWidth - 2) {
-            threshX = innerWidth - 2;
+        } else if (threshX > innerWidth - 1) {
+            threshX = innerWidth - 1;
         }
-        fillArea((uint8_t)(innerX + threshX), innerY, 2, innerHeight, COLOR_WHITE);
+        fillArea((uint8_t)(innerX + threshX), innerY, 1, innerHeight, COLOR_GRAY_DARK);
     }
 }

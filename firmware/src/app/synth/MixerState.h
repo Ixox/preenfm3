@@ -79,6 +79,9 @@ public:
     virtual ~MixerState();
 
     void getFullState(char* buffer, uint32_t* size);
+    // Number of timbres that have selected `engine`. `exceptTimbre` is skipped
+    // so the timbre being edited does not count against its own limit.
+    int engineInstanceCount(uint8_t engine, int exceptTimbre) const;
     void getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNumber);
     void restoreFullState(char* buffer);
     static char* getMixNameFromFile(char* buffer);

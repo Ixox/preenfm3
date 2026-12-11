@@ -61,6 +61,9 @@ struct FlashSynthParams {
     struct StepSequencerSteps lfoSteps1;
     struct StepSequencerSteps lfoSteps2;
     char presetName[13];
+    // Percent, 0..100. Sits in the padding after presetName (the next field is
+    // 4-byte aligned), so it costs no bytes: sizeof stays 976.
+    uint8_t reverbSend;
     struct EngineArp1 engineArp1;
     struct EngineArp2 engineArp2;
     struct FlashEngineVeloIm1 flashEngineVeloIm1;

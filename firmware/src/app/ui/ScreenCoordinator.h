@@ -86,9 +86,15 @@ public:
     void playNote(int timbre, char note, char velocity);
     void stopNote(int timbre, char note);
 
+    // Full refresh: runs from `refreshStatus` down to 0.
     void setRefreshStatus(int refreshStatus) {
         refreshStatus_ = refreshStatus;
         endRefreshStatus_ = 0;
+    }
+    // Partial refresh: stops when the step machine reaches `endRefreshStatus`.
+    void setRefreshStatus(int refreshStatus, int endRefreshStatus) {
+        refreshStatus_ = refreshStatus;
+        endRefreshStatus_ = endRefreshStatus;
     }
 
     // Clipping warning: a centred popup naming the timbre that clips. `timbre`

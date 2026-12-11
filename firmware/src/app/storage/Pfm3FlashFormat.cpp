@@ -32,6 +32,10 @@ void pfm3ParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams*
     // Stamp the format this firmware writes; the version is not preset data.
     flashMemory->engine2.pfm3Version = PFM3_PATCH_VERSION;
 
+    // Reverb send is preset data, not arp state: always carried. One byte on
+    // flash: the live value is a 0..1 float in 0.01 steps, so percent is exact.
+    flashMemory->reverbSend = (uint8_t)(params->reverbSend * 100.0f + 0.5f);
+
     if (saveArp) {
         copyFloat((float*)&params->engineArp1, (float*)&flashMemory->engineArp1, 4 * 2);
         flashMemory->engineArpUserPatterns = params->engineArpUserPatterns;
@@ -134,6 +138,8 @@ void pfm3FlashToParams(const struct FlashSynthParams* flashMemory, struct Pfm3Pr
     // First engine line
     copyFloat((float*)&flashMemory->engine1, (float*)&params->engine1, 4);
     copyFloat((float*)&flashMemory->engine2, (float*)&params->engine2, 4);
+
+    params->reverbSend = flashMemory->reverbSend * 0.01f;
 
     if (loadArp) {
         copyFloat((float*)&flashMemory->engineArp1, (float*)&params->engineArp1, 4 * 2);

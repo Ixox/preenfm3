@@ -39,11 +39,12 @@
  * = 85 ms: a stall buffer for the longest main-loop stall while the recorder
  * cannot drain it (worst measured f_write() was 39 ms). It lives here, in the
  * engine that consumes it, and is registered at boot, so a build without
- * PreenSamp does not reserve the RAM at all.
+ * PreenSamp does not reserve the RAM at all. CPU-only, so it goes to RAM_D2 with
+ * the sample buffers.
  */
 #define REC_INPUT_RING_FRAMES 4096
-#define RAM_D1_SECTION __attribute__((section(".ram_d1")))
-static int16_t recInputRing[REC_INPUT_RING_FRAMES] RAM_D1_SECTION __attribute__((aligned(32)));
+#define RAM_D2_SECTION __attribute__((section(".ram_d2")))
+static int16_t recInputRing[REC_INPUT_RING_FRAMES] RAM_D2_SECTION __attribute__((aligned(32)));
 
 void sampRecorderInit() {
     usbInputSetRing(recInputRing, REC_INPUT_RING_FRAMES);

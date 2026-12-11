@@ -153,7 +153,7 @@ const char* lfoShapeNames[] = {"Sin ", "Saw ", "Tria", "Squa", "Rand", "Brwn", "
 
 const char* midiNoteCurves[] = {"Flat", "+Lin", "+Ln8", "+Exp", "-Lin", "-Ln8", "-Exp"};
 
-const ParamFullDescription pfm3CommonParams[68] __attribute__((section(".rodata"))) = {
+const ParamFullDescription pfm3CommonParams[69] __attribute__((section(".rodata"))) = {
     /* Arp1 */
     PARAM_ENUM("Clock", 2, offsetof(EngineArp1, clock), 3, clockName),
     PARAM_INTEGER("BPM", 10, 240, 1.0f, offsetof(EngineArp1, BPM), 231),
@@ -228,6 +228,10 @@ const ParamFullDescription pfm3CommonParams[68] __attribute__((section(".rodata"
     PARAM_CHAR("", 9),
     PARAM_CHAR("", 10),
     PARAM_CHAR("", 11),
+    /* Reverb: the send into the global reverb. The block's liveBase is
+       already offsetof(reverbSend), so this field offset is 0 (see
+       commonOffset(): liveBase + element*stride + fieldOffset). */
+    PARAM_FLOAT("Reverb", 0, 1, 0.01f, 0, DISPLAY_TYPE_PERCENT, 101),
 };
 
 static const ParamBlock commonBlocks[(int)CommonBlock::Count] = {
@@ -237,6 +241,9 @@ static const ParamBlock commonBlocks[(int)CommonBlock::Count] = {
     {48, offsetof(TimbreSharedParams, effect1), 40, 1, 4, 0, 0, (uint8_t)ParamStore::Shared},
     {52, offsetof(TimbreSharedParams, effect2), 244, 1, 4, 0, 0, (uint8_t)ParamStore::Shared},
     {56, offsetof(TimbreSharedParams, presetName), 0xFFFF, 1, 12, 0, 0, (uint8_t)ParamStore::Shared},
+    // One element, one field. No flat Pfm3Preset mirror (0xFFFF): the live
+    // store is the owner and the preset codec carries the field itself.
+    {68, offsetof(TimbreSharedParams, reverbSend), 0xFFFF, 1, 1, 0, 0, (uint8_t)ParamStore::Shared},
 };
 
 static uint16_t flatToCommonParam[260];

@@ -55,8 +55,7 @@ ScreenCoordinator::~ScreenCoordinator() {
 
 void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
 
-    refreshStatus_ = 0;
-    endRefreshStatus_ = 0;
+    setRefreshStatus(0);
     this->tft_ = tft;
 
     for (int k = 0; k < NUMBER_OF_TIMBRES; k++) {
@@ -180,11 +179,9 @@ void ScreenCoordinator::newTimbre(int timbre) {
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
         // The refresh state machine does the whole redraw (header, algorithm,
         // buttons, params); just point it at the full-page step.
-        refreshStatus_ = (this->synthState_->fullState_.mainPage == -1) ? 20 : 21;
-        endRefreshStatus_ = 0;
+        setRefreshStatus((this->synthState_->fullState_.mainPage == -1) ? 20 : 21);
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
-        refreshStatus_ = 19;
-        endRefreshStatus_ = 14;
+        setRefreshStatus(19, 14);
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_SEQUENCER) {
         sequencer_->newTimbre(timbre, refreshStatus_, endRefreshStatus_);
     }
@@ -197,12 +194,11 @@ void ScreenCoordinator::newMixerEdit(int oldButton, int newButton) {
     if (((oldButton == BUTTONID_MIXER_GLOBAL || newButton == BUTTONID_MIXER_GLOBAL) && (oldButton != newButton)) ||
         ((oldButton == BUTTONID_MIXER_SCALA || newButton == BUTTONID_MIXER_SCALA))) {
         tft_->clearMixerLabels();
-        refreshStatus_ = 19;
+        setRefreshStatus(19);
     } else {
-        refreshStatus_ = 12;
+        setRefreshStatus(12);
     }
 
-    endRefreshStatus_ = 0;
     tft_->clearMixerValues();
 }
 
@@ -248,18 +244,18 @@ void ScreenCoordinator::newSynthMode(FullState* fullState) {
 
     switch (fullState->synthMode) {
     case SYNTH_MODE_MIXER:
-        refreshStatus_ = 21;
+        setRefreshStatus(21);
         break;
     case SYNTH_MODE_EDITOR:
-        refreshStatus_ = 21;
+        setRefreshStatus(21);
         refreshOscilloBG();
         break;
     case SYNTH_MODE_MENU:
         menu_->setPreviousSynthMode(fullState->synthModeBeforeMenu);
-        refreshStatus_ = 21;
+        setRefreshStatus(21);
         break;
     case SYNTH_MODE_SEQUENCER:
-        refreshStatus_ = 21;
+        setRefreshStatus(21);
         break;
     default:
         break;
@@ -284,7 +280,7 @@ int ScreenCoordinator::rowInc(MenuState menuState) {
 
 void ScreenCoordinator::newMenuState(FullState* fullState) {
     menu_->newMenuState(fullState);
-    refreshStatus_ = 6;
+    setRefreshStatus(6);
 }
 
 void ScreenCoordinator::newMenuSelect(FullState* fullState) {
@@ -293,7 +289,7 @@ void ScreenCoordinator::newMenuSelect(FullState* fullState) {
 
 void ScreenCoordinator::menuBack(const MenuItem* oldMenuItem, FullState* fullState) {
     menu_->menuBack(oldMenuItem, fullState);
-    refreshStatus_ = 6;
+    setRefreshStatus(6);
 }
 
 // VisualInfo
@@ -400,7 +396,7 @@ void ScreenCoordinator::slowTick() {
     // screen), so no hardcoded background colour is needed.
     if (clippingTicks_ > 0 && --clippingTicks_ == 0) {
         clippingTimbre_ = -1;
-        refreshStatus_ = 20;
+        setRefreshStatus(20);
     }
 
     // MIDI clock beat: drawn here, never from the ISR, and always paired.
@@ -452,11 +448,10 @@ void ScreenCoordinator::afterNewParamsLoad(int timbre) {
     editor_->setPresetModified(timbre, false);
 
     if (currentTimbre_ == timbre && this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
-        refreshStatus_ = 20;
+        setRefreshStatus(20);
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
         tft_->clearMixerLabels();
-        refreshStatus_ = 19;
-        endRefreshStatus_ = 14;
+        setRefreshStatus(19, 14);
     }
 }
 
@@ -469,7 +464,7 @@ void ScreenCoordinator::newScreenPage(FullState* fullState) {
     if (unlikely(fullState->synthMode == SYNTH_MODE_REINIT_TFT)) {
         tft_->reset();
     } else {
-        refreshStatus_ = 20;
+        setRefreshStatus(20);
         this->refreshOscilloBG();
     }
 }

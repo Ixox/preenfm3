@@ -89,6 +89,7 @@ struct EngineDescriptor {
     const PresetMagicInfo* magics;     // PRESET_* entries owned by this engine
     uint8_t magicCount;
     uint8_t sharedVoicePool;           // 0 when the engine has no shared pool
+    uint8_t maxInstances;              // 0 = no limit, 1 = unique runtime
     SynthEngine* (*engineFor)(int timbre);
     void (*initDsp)();                 // nullptr when the engine has none
     void (*mainLoop)();                // once per main loop pass, engine-wide
@@ -141,7 +142,7 @@ static EditorEngine* byosEditor() {
 }
 
 static const PresetMagicInfo byosMagics[] = {
-    {BYOS_PRESET_MAGIC, SYNTH_ENGINE_BYOS, "BYOS"},
+    {BYOS_PRESET_MAGIC, SYNTH_ENGINE_BYOS},
 };
 
 extern const EngineDescriptor byosEngineDescriptor = {

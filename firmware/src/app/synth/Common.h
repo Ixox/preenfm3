@@ -28,6 +28,8 @@
 #define IMAGE_909
 #define IMAGE_DX7
 #define IMAGE_303
+#define IMAGE_JT8000
+#define IMAGE_PREENSAMP
 #endif
 
 // #define DEBUG 1
@@ -54,6 +56,10 @@
 // Reverb bus. Comment this out to build without the reverb: all its DSP, its
 // ~157 KB of delay memory and its mixer / global pages disappear.
 #define REVERB_ENABLED
+
+// FX2 (paraphonic effects). Comment this out to build without them: their
+// 49 KB delay buffer disappears and every FX2 type becomes a no-op.
+#define FX2_ENABLED
 
 #define PREENFM_FREQUENCY 47916.0f
 
@@ -170,6 +176,14 @@ enum {
     BUTTONID_ENGINE_PAGE_6,
     BUTTONID_ENGINE_PAGE_7,
     BUTTONID_ENGINE_PAGE_8,
+    BUTTONID_ENGINE_PAGE_9,
+    BUTTONID_ENGINE_PAGE_10,
+    BUTTONID_ENGINE_PAGE_11,
+    BUTTONID_ENGINE_PAGE_12,
+    BUTTONID_ENGINE_PAGE_13,
+    BUTTONID_ENGINE_PAGE_14,
+    BUTTONID_ENGINE_PAGE_15,
+    BUTTONID_ENGINE_PAGE_16,
     NUMBER_OF_BUTTONIDS
 };
 

@@ -4,8 +4,8 @@ BYOS is an **example engine**, not a production engine. It is registered in the
 mixer so you can hear and edit it, but its purpose is to be copied and modified
 into your own `SynthEngine`.
 
-It is deliberately small: one additive oscillator, one linear AR envelope,
-four parameters, a minimal editor and a simple MIDI CC map. It shows how
+It is deliberately small: one PWM pulse oscillator, one linear AR envelope,
+three parameters, a minimal editor and a simple MIDI CC map. It shows how
 little an engine needs to provide, and which files outside the engine/editor
 folder must be touched to register it.
 
@@ -14,7 +14,7 @@ folder must be touched to register it.
 | File | Content |
 |---|---|
 | `ByosParams.h` | Parameter ids, `ByosParams`, MIDI CC ids |
-| `ByosEngine.h/.cpp` | `ByosEngine : SynthEngine`, one PFM3 `Osc`, AR envelope, persistence, CC |
+| `ByosEngine.h/.cpp` | `ByosEngine : SynthEngine`, one PWM oscillator, AR envelope, persistence, CC |
 | `EditorByos.h/.cpp` | `EditorByos : EditorEngine`, `Engine` page (`OP`/`ENV`) and the shared `Arp/Fx` page |
 | `README.md` | This file |
 
@@ -26,29 +26,29 @@ CMake adds this folder only when it is listed in `EngineList.def`; this folder's
 ```
 MIDI note → ByosEngine::noteOn
     allocate a global voice (Timbre::allocateVoice)
-    start one Osc (PFM3 wave tables) at the note frequency
+    start one PWM oscillator at the note frequency
     start a linear attack
 
 ByosEngine::voicesNextBlock (per block)
     per voice:
         envelope attack / sustain / release
-        op1 = Osc.getNextSample(...)
-        out = op1 * env * velocity
+        phase += noteFrequency / sampleRate
+        pulse = phase < width ? +1 : -1  (DC removed)
+        out = pulse * env * velocity
         write the same value to L and R
 
 Timbre::voicesToTimbre mixes the voice blocks
 ```
 
-The engine uses the PFM3 `Osc`/`OscillatorParams` and `waveTables`, so all
-PFM3 oscillator shapes are available (`sin`, `saw`, `square`, `sin²`,
-`sin-zero`, `sin-pos`, `rand`, `off`, `User1..6`).
+The oscillator is a phase accumulator and a comparator, so it needs no wave
+tables and BYOS builds with PFM3 disabled. It is not band-limited: the pulse
+edges alias, deliberately, to keep the example short.
 
 ## Parameters
 
 | Id | Name | Range | Default | UI |
 |---|---|---|---|---|
-| `BYOS_PARAM_OP1_WAVE` | op1 waveform | `0..OSC_SHAPE_LAST-1` | `SQUARE` | OP page, encoder 0 |
-| `BYOS_PARAM_OP1_MULTIPLIER` | op1 frequency multiplier | `0.25..4.0`, step `0.25` | `1.0` | OP page, encoder 1 |
+| `BYOS_PARAM_PWM` | pulse width | `0..1`, step `0.01` | `0.5` (square) | OP page, encoder 0 |
 | `BYOS_PARAM_ATTACK` | attack time | `0..5 s` | `0.01 s` | ENV page, encoder 0 |
 | `BYOS_PARAM_RELEASE` | release time | `0..5 s` | `0.3 s` | ENV page, encoder 1 |
 
@@ -59,16 +59,22 @@ the amplitude linearly.
 
 | CC | Parameter |
 |---|---|
-| 46 | op1 waveform |
+| 46 | pulse width |
 | 48 | attack |
 | 49 | release |
 
 These are BYOS-specific CCs; they do not conflict at runtime because CC
 dispatch is per active engine. CC values are mapped linearly to each range.
-The multiplier has no CC. The same CCs are sent back when a parameter changes
+The same CCs are sent back when a parameter changes
 in the editor (`midiParamFeedback`). Incoming CCs are applied with
 `propagateNewEngineParamValueFromExternal`, so they update audio and UI but are
 not echoed.
+
+The **pitch wheel** is handled directly by `midiData()` like the DX7 engine: the
+14-bit `MIDI_DATA_PITCHBEND` value is stored as -1..1 and turned into a
+frequency factor (`2^(bend * 2 / 12)`), applied to the phase increment of every
+voice. No matrix and no extra parameter; the range is the `kPitchBendRange`
+constant (2 semitones up and down).
 
 There is no NRPN map and no `midiPatchParam()` patch dump.
 
@@ -77,7 +83,7 @@ There is no NRPN map and no `midiPatchParam()` patch dump.
 `EditorByos` registers two main pages (menu buttons 1 and 2):
 
 - `Engine` (button 1)
-  - `OP` — encoder 0 is `Wave`, encoder 1 is `Mult`; encoders 2–5 are empty.
+  - `OP` — encoder 0 is `PWM`; encoders 1–5 are empty.
   - `ENV` — `Attack`, `Release`.
 - `Arp/Fx` (button 2) — the common page shared with PFM3 and DX7
   (`Arp`, `Fx1`, `Fx2`). It is not implemented by BYOS: `EditorByos` maps main
@@ -104,17 +110,16 @@ The global reverb/FX bus is applied by `Synth` as for the other engines.
 ## Persistence
 
 - Magic: `PRESET_BYOS` = `0x42594F53` (`"BYOS"`).
-- Name offset: `sizeof(ByosParams)` (16).
+- Name offset: `sizeof(ByosParams)` (12).
 - Blob layout:
 
 ```
-[0..16)   ByosParams
-[16..32)  12-byte preset name + padding
-[32..)    TimbreSharedParams (Arp, FX1, FX2, preset name)
+[0..12)   ByosParams
+[12..28)  12-byte preset name + padding
+[28..)    TimbreSharedParams (Arp, FX1, FX2, preset name)
 ```
 
 `ByosEngine::getStorageBlob()` / `loadStorageBlob()` implement it.
-`afterNewParamsLoad()` and `patchMemoryChanged()` re-apply the parameters.
 `TimbreSharedParams` includes the Arp and FX1/FX2 settings, so they are saved
 and restored with every BYOS preset (and with the mixer, which uses the same
 blob).

@@ -64,6 +64,31 @@ Linear interpolation per output sample. A 48 kHz source has ratio 0.99825, so
 resampling artifacts are negligible; a 44.1 kHz source is likewise fine. No
 offline conversion is required.
 
+## Built-in default sample
+
+The firmware ships one sample so a PreenSamp timbre is never silent before a
+file is chosen: **`OOWAHAHA.WAV`**, 16 kHz mono G.711 mu-law, 18 462 frames
+(1.15 s), compiled into `.rodata` with a 256-entry decode table (about 19 KB).
+
+- `PreenSampEngine::init()` calls `sampLoadDefault()`, which needs no FatFs and
+  therefore runs before the SD card is mounted.
+- It is browser **index 0**; SD files shift to 1..N. `sampLoadSample(0)` loads
+  it again, so it stays reachable after picking a file.
+- `PreenSampSample::readFrames()` decodes the mu-law bytes with
+  `preensampDefaultSample_Table` when `fromFlash` is set; the preload window,
+  the streaming refills and the waveform overview all go through it, so nothing
+  else in the engine knows the sample is not a file. Decoding happens at fill
+  time (main loop), never in the audio ISR.
+- The Name page is inert for it: `sampLoadedSampleName()` is empty, so a preset
+  stores no sample name and reloads to the default.
+- A fresh PreenSamp timbre is named **OoWaHaHa**: `Timbre::init()` gives every
+  engine its `getStorageDefaultName()` after the PFM3 defaults are copied, and
+  PreenSamp returns that string (PFM3 returns `""` and keeps `"Pfm3 Sound"`).
+- Regenerate with
+  `tools/gen_preensamp_sample.py AUDIO.wav --rate 16000 --name preensampDefaultSample > firmware/src/app/engine/preensamp/PreenSampDefaultSample.h`.
+  The script downmixes to mono, low-passes before decimating (no aliasing) and
+  emits the mu-law table.
+
 ## SD card capability
 
 SPI2 targets 15 MHz ([stm32h7xx_nucleo_bus.h:56](../third_party/adafruit_sd/stm32h7xx_nucleo_bus.h#L56)),
@@ -102,19 +127,19 @@ Measured from the current ELF (free space after the current firmware):
 
 | Region | Free |
 |--------|------|
-| RAM_D1 | ~165 KiB |
-| RAM_D2B | ~34 KiB |
-| RAM_D2C (non-cacheable) | ~8 KiB |
-| DTCM | ~28 KiB (incl. stack) |
-| RAM_D2 | ~9 KiB |
+| RAM_D2 | ~62 KiB (shared with the JT-8000 delay pool: the two engines cannot be built together) |
+| RAM_D1 | ~51 KiB |
+| RAM_D2B | ~4 KiB |
+| RAM_D2C (non-cacheable) | ~5 KiB |
+| DTCM | ~11 KiB (incl. stack) |
 
 Per half at 16-bit mono 47916 Hz: `2k` frames ≈ 4 KiB (≈43 ms), `4k` frames
 ≈ 8 KiB (≈86 ms). A `2×4k` double buffer is 16 KiB, plus the 8–16 KiB preload
 cache. One voice fits comfortably; this is why the engine is limited to one
 timbre.
 
-> Final shipped sizes: preload 2048 frames (4 KiB) shared + 4 voices × 2×2048
-> halves (8 KiB/voice) = **36 KiB** in `.ram_d1`.
+> Final shipped sizes: preload 2048 frames (4 KiB) per timbre + 4 voices × 2×2048
+> halves (8 KiB/voice) + the 8 KiB recorder tap = **64 KiB** in `.ram_d2`.
 
 **Format decision:** 16-bit is the default. µ-law halves RAM for the same
 duration but is only needed if the benchmark forces very long halves. Buffer
@@ -125,10 +150,14 @@ length is set by SD stall, not by format.
 `SD_read_DMA()` performs no cache maintenance
 ([sd_diskio.c:144](../third_party/fatfs/sd_diskio.c#L144)) and FatFs writes
 directly into the caller buffer. If the stream buffer lives in cacheable
-`.ram_d1`/`.ram_d2b`, call `SCB_InvalidateDCache_by_Addr()` on the read range
-before the CPU consumes it. `.ram_d2c` is non-cacheable but has only ~8 KiB free,
-too small for the stream. The preload cache and stream buffer therefore use a
-cacheable section plus explicit invalidation.
+`.ram_d1`/`.ram_d2`/`.ram_d2b`, call `SCB_InvalidateDCache_by_Addr()` on the read
+range before the CPU consumes it. `.ram_d2c` is non-cacheable but has only ~5 KiB
+free, too small for the stream. The preload cache and stream buffer therefore
+use a cacheable section plus explicit invalidation.
+
+The stream, the preloads and the recorder tap are CPU-only, so they live in
+`.ram_d2` (write-through, the same attributes as RAM_D1). The SD read chunk stays
+in non-cacheable `.ram_d2c` and is `memcpy`-ed into the cacheable buffer.
 
 ---
 
@@ -213,7 +242,7 @@ Registration:
 
 - One line in [EngineList.def](../firmware/src/app/engine/EngineList.def):
   `X(PREENSAMP, preensamp, PreenSampEngine, 6, preensamp)` (stable id **6**).
-- Descriptor magic `0x50534D50` ("PSMP"); `displayName` `"PSAM"` (4 characters,
+- Descriptor magic `0x50534D50` ("PSMP"); `displayName` `"SAMP"` (4 characters,
   the Mixer value column holds 6 at most).
 - `friend class PreenSampEngine;` in
   [Timbre.h](../firmware/src/app/synth/Timbre.h) and
@@ -255,9 +284,9 @@ Files: `PreenSampSample.h/.cpp` (shared single-instance sample + WAV loader).
   bit (24→16, 32→16); mono or stereo (stereo mixed to mono). Any sample rate
   (resampled at playback).
 - **RAM buffer:** `int16` mono, up to `PREENSAMP_MAX_FRAMES` = 49152 frames
-  (96 KiB) in `.ram_d1`. The whole short WAV is loaded there.
+  (96 KiB) in `.ram_d2`. The whole short WAV is loaded there.
 - **Cache-safe load:** FatFs reads into a non-cacheable `.ram_d2c` chunk, the CPU
-  copies/decodes into the `.ram_d1` buffer. `loaded` is cleared during the load
+  copies/decodes into the `.ram_d2` buffer. `loaded` is cleared during the load
   so the audio ISR never reads a half-written buffer.
 - **Playback:** read increment =
   `(sampleRate / PREENFM_FREQUENCY) * 2^((note-root)/12)` source frames per

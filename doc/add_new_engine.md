@@ -58,6 +58,7 @@ struct EngineDescriptor {
     const PresetMagicInfo* magics;
     uint8_t magicCount;
     uint8_t sharedVoicePool;
+    uint8_t maxInstances;
     SynthEngine* (*engineFor)(int timbre);
     void (*initDsp)();
     void (*mainLoop)();
@@ -90,14 +91,14 @@ static EditorEngine* newEngineEditorFactory() {
 }
 
 static const PresetMagicInfo newEngineMagics[] = {
-    {NEWENGINE_PRESET_MAGIC, SYNTH_ENGINE_NEWENGINE, "NEW"},
+    {NEWENGINE_PRESET_MAGIC, SYNTH_ENGINE_NEWENGINE},
 };
 
 extern const EngineDescriptor newengineEngineDescriptor = {
     SYNTH_ENGINE_NEWENGINE, "NEW",
-    newEngineMagics, 1,
-    newEngineFor, nullptr, newEngineEditorFactory,
-    nullptr, nullptr, nullptr
+    newEngineMagics, 1, 0, 0,
+    newEngineFor, nullptr, nullptr, newEngineEditorFactory,
+    nullptr
 };
 ```
 
@@ -113,6 +114,18 @@ Rules:
 - `initDsp` is `nullptr` unless the engine has global DSP tables. Only DX7 has
   one today (`Dx7SynthEngine::initGlobal()`).
 - `displayName` feeds the mixer selector; keep it short for the TFT big font.
+- `maxInstances` is how many timbres may select the engine at once, `0` for
+  no limit. Set it to `1` when the engine owns a unique runtime (one core, one
+  shared FX bus): the mixer then skips it once a timbre uses it, a loaded mixer
+  demotes the extra timbres, and loading a preset of that engine on another
+  timbre is refused. Current values: JT8000 `1`, TB303 `2`, PreenSamp `4`
+  (its voice pool), everything else `0`.
+- Both fields also drive the default mixer (no `mix.dfl`, or a newly created
+  bank): each timbre takes the first engine, in `EngineList.def` order, that
+  still has an instance left and, for a shared-pool engine, voices left in the
+  pool. A shared-pool engine is given its whole pool to the first timbre that
+  takes it; every other engine gets `MAX_NUMBER_OF_VOICES`, so timbres share the
+  global voice pool and the mixer shows the full polyphony.
 - The editor singleton lives next to the descriptor. `ScreenEditor` walks the
   descriptor table and calls `editor()`; an engine without an editor sets it to
   `nullptr`.

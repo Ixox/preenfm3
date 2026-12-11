@@ -34,6 +34,9 @@ struct TimbreSharedParams {
     struct EffectRowParams effect2;
     char presetName[13];
     struct ArpAdvancedParams arpAdvanced;
+    // Reverb send into the global (mixer) reverb, 0..1. Engine-neutral: every
+    // engine's preset carries it, and the shared "Reverb" page edits it.
+    float reverbSend;
 };
 
 struct Pfm3TimbreParams {

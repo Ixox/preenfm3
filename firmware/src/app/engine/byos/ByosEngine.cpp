@@ -9,6 +9,7 @@
 
 #include "ByosEngine.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "PersistenceMagic.h"
@@ -17,6 +18,9 @@
 #include "Voice.h"
 
 ByosVoiceState ByosEngine::voiceStates_[MAX_NUMBER_OF_VOICES] __attribute__((section(".ram_d1")));
+
+// Pitch-wheel range in semitones, both directions.
+static constexpr float kPitchBendRange = 2.0f;
 
 static float clampf(float value, float minValue, float maxValue) {
     if (value < minValue) {
@@ -36,16 +40,11 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
 
-    memset(&oscParams_, 0, sizeof(oscParams_));
-    oscParams_.frequencyType = OSC_FT_KEYBOARD;
-
-    params_.wave = OSC_SHAPE_SQUARE;
-    params_.multiplier = 1.0f;
+    params_.pwm = 0.5f;
     params_.attack = 0.01f;
     params_.release = 0.3f;
-    applyParams();
-
-    osc_.init(synthState, &oscParams_, OSC1_FREQ);
+    pitchBend_ = 0.0f;
+    bendFactor_ = 1.0f;
 
     memset(voiceStates_, 0, sizeof(voiceStates_));
     for (int slot = 0; slot < MAX_NUMBER_OF_VOICES; slot++) {
@@ -53,17 +52,10 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
     }
 }
 
-void ByosEngine::applyParams() {
-    oscParams_.shape = params_.wave;
-    oscParams_.frequencyMul = params_.multiplier;
-}
-
 void ByosEngine::afterNewParamsLoad() {
-    applyParams();
 }
 
 void ByosEngine::patchMemoryChanged() {
-    applyParams();
 }
 
 uint8_t* ByosEngine::getPatchMemory() {
@@ -77,6 +69,8 @@ void ByosEngine::bindVoice(Voice* voice) {
 
 void ByosEngine::resetVoiceState(Voice* voice) {
     ByosVoiceState& state = voiceStates_[voice->slot()];
+    state.phase = 0.0f;
+    state.basePhaseInc = 0.0f;
     state.envLevel = 0.0f;
     state.envInc = 0.0f;
     state.velocityGain = 0.0f;
@@ -98,7 +92,8 @@ void ByosEngine::startVoice(Voice* voice, int note, int velocity, uint32_t index
         state.envInc = 1.0f / (params_.attack * PREENFM_FREQUENCY);
     }
 
-    osc_.newNote(&state.osc, noteFrequency, 0.0f);
+    state.phase = 0.0f;
+    state.basePhaseInc = noteFrequency * PREENFM_FREQUENCY_INVERSED;
 
     voice->note_ = (char)note;
     voice->midiVelocity_ = (char)velocity;
@@ -205,8 +200,11 @@ void ByosEngine::renderVoice(Voice* voice) {
     }
 
     ByosVoiceState& state = voiceStates_[voice->slot()];
-    const struct WaveTable* waveTable = osc_.getWaveTable();
     float* out = voice->getSampleBlock();
+    const float width = clampf(params_.pwm, 0.01f, 0.99f);
+    // An asymmetric pulse has a DC offset; remove it so the note does not
+    // shift the mix bus.
+    const float dc = 2.0f * width - 1.0f;
 
     for (int k = 0; k < BLOCK_SIZE; k++) {
         if (state.envStage == BYOS_ENV_ATTACK) {
@@ -227,8 +225,12 @@ void ByosEngine::renderVoice(Voice* voice) {
 
         float sample = 0.0f;
         if (voice->playing_) {
-            float op1 = osc_.getNextSample(&state.osc, waveTable);
-            sample = op1 * state.envLevel * state.velocityGain;
+            state.phase += state.basePhaseInc * bendFactor_;
+            if (state.phase >= 1.0f) {
+                state.phase -= 1.0f;
+            }
+            const float pulse = (state.phase < width) ? 1.0f : -1.0f;
+            sample = (pulse - dc) * state.envLevel * state.velocityGain;
         }
         *out++ = sample;
         *out++ = sample;
@@ -256,13 +258,8 @@ void ByosEngine::engineParamChanged(int paramId, int context, float oldValue, fl
     (void)context;
 
     switch (paramId) {
-    case BYOS_PARAM_OP1_WAVE:
-        params_.wave = clampf(newValue, 0.0f, (float)(OSC_SHAPE_LAST - 1));
-        oscParams_.shape = params_.wave;
-        break;
-    case BYOS_PARAM_OP1_MULTIPLIER:
-        params_.multiplier = clampf(newValue, 0.25f, 4.0f);
-        oscParams_.frequencyMul = params_.multiplier;
+    case BYOS_PARAM_PWM:
+        params_.pwm = clampf(newValue, 0.0f, 1.0f);
         break;
     case BYOS_PARAM_ATTACK:
         params_.attack = clampf(newValue, 0.0f, 5.0f);
@@ -278,10 +275,8 @@ void ByosEngine::engineParamChanged(int paramId, int context, float oldValue, fl
 float ByosEngine::getParamValue(int paramId, int context) const {
     (void)context;
     switch (paramId) {
-    case BYOS_PARAM_OP1_WAVE:
-        return params_.wave;
-    case BYOS_PARAM_OP1_MULTIPLIER:
-        return params_.multiplier;
+    case BYOS_PARAM_PWM:
+        return params_.pwm;
     case BYOS_PARAM_ATTACK:
         return params_.attack;
     case BYOS_PARAM_RELEASE:
@@ -293,6 +288,11 @@ float ByosEngine::getParamValue(int paramId, int context) const {
 
 bool ByosEngine::midiData(int timbre, const MidiData& data) {
     (void)timbre;
+    if (data.type == MIDI_DATA_PITCHBEND) {
+        pitchBend_ = ((int)data.nrpnValue - 8192) * (1.0f / 8192.0f);
+        bendFactor_ = powf(2.0f, pitchBend_ * kPitchBendRange / 12.0f);
+        return true;
+    }
     if (data.type != MIDI_DATA_CC) {
         return false;
     }
@@ -303,9 +303,9 @@ bool ByosEngine::midiData(int timbre, const MidiData& data) {
     float newValue;
 
     switch (cc) {
-    case BYOS_CC_OP1_WAVE:
-        paramId = BYOS_PARAM_OP1_WAVE;
-        newValue = (float)((value * (OSC_SHAPE_LAST - 1) + 63) / 127);
+    case BYOS_CC_PWM:
+        paramId = BYOS_PARAM_PWM;
+        newValue = (float)value * (1.0f / 127.0f);
         break;
     case BYOS_CC_ATTACK:
         paramId = BYOS_PARAM_ATTACK;
@@ -332,9 +332,9 @@ bool ByosEngine::midiParamFeedback(int paramId, int context, float newValue, str
     int ccValue;
 
     switch (paramId) {
-    case BYOS_PARAM_OP1_WAVE:
-        cc = BYOS_CC_OP1_WAVE;
-        ccValue = (int)(newValue * 127.0f / (OSC_SHAPE_LAST - 1) + 0.5f);
+    case BYOS_PARAM_PWM:
+        cc = BYOS_CC_PWM;
+        ccValue = (int)(newValue * 127.0f + 0.5f);
         break;
     case BYOS_PARAM_ATTACK:
         cc = BYOS_CC_ATTACK;
@@ -397,6 +397,5 @@ bool ByosEngine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magi
     TimbreSharedParams shared;
     memcpy(&shared, in + sharedOffset, sizeof(shared));
     timbre_->setSharedParams(shared);
-    applyParams();
     return true;
 }

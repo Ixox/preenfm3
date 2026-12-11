@@ -85,22 +85,12 @@ const struct Pfm3MixerButtonState panButtonState = {
       {-63, 63, 127, DISPLAY_TYPE_INT, nullNames }
 };
 
-#ifdef REVERB_ENABLED
-const struct Pfm3MixerButtonState fxButtonState = {
-      "Reverb send", MIXER_VALUE_SEND,
-      {0, 1, 101, DISPLAY_TYPE_PERCENT, nullNames }
-};
-#endif
-
+// The reverb send is preset data now (TimbreSharedParams::reverbSend, edited
+// from the shared "Rev" page), so it is not a mixer row any more.
 const struct Pfm3MixerButton volumeButton = {
   "Mix",
-#ifdef REVERB_ENABLED
-  3,
-  { &volumeButtonState, &panButtonState, &fxButtonState }
-#else
   2,
   { &volumeButtonState, &panButtonState }
-#endif
 };
 
 const struct Pfm3MixerButtonState compButtonState = {
@@ -664,21 +654,6 @@ void ScreenMixer::displayMixerValue(int timbre) {
     }
 }
 
-static void engineMagic4(char* out, uint32_t magic) {
-    if (magic == PRESET_VERSION1 || magic == PRESET_VERSION2) {
-        out[0] = 'p';
-        out[1] = 'f';
-        out[2] = 'm';
-        out[3] = '3';
-    } else {
-        out[0] = (char)((magic >> 24) & 0xFF);
-        out[1] = (char)((magic >> 16) & 0xFF);
-        out[2] = (char)((magic >> 8) & 0xFF);
-        out[3] = (char)(magic & 0xFF);
-    }
-    out[4] = '\0';
-}
-
 void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus) {
     const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit];
     bool isGlobalSettings = currentButton->state[0]->mixerValueType == MIXER_VALUE_GLOBAL_SETTINGS_1;
@@ -733,11 +708,12 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
             } else {
                 tft_->printSmallChars(synthState_->getTimbreName(timbre));
             }
-            char magic[5];
-            engineMagic4(magic, synthState_->getTimbre(timbre)->getStorageMagic());
+            const char* engineName = SynthEngineFactory::getEngineDisplayName(
+                (SynthEngineType)synthState_->mixerState_.instrumentState_[timbre].engine);
             tft_->setCharColor(COLOR_GREEN_DARK);
-            tft_->setCursorInPixel(170 - 4 * Font_Small.stepX, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
-            tft_->printSmallChars(magic, 4);
+            const int engineLen = getLength(engineName);
+            tft_->setCursorInPixel(170 - engineLen * Font_Small.stepX, Y_MIXER + (timbre)*HEIGHT_MIXER_LINE);
+            tft_->printSmallChars(engineName);
 
             Rect meterRect;
             if (getMeterGeometry(timbre, meterRect)) {
@@ -1005,17 +981,28 @@ void ScreenMixer::encoderTurned(int encoder, int ticks) {
     valueP = getValuePointer(mixerValueType, encoder);
 
     if (mixerValueType == MIXER_VALUE_ENGINE) {
-        int oldType = *((uint8_t*)valueP);
+        const int oldType = *((uint8_t*)valueP);
+        const int count = SynthEngineFactory::count();
+        if (count <= 0) {
+            return;
+        }
         int index = SynthEngineFactory::indexOf((SynthEngineType)oldType);
         if (index < 0) {
             index = 0;
         }
-        index += ticks;
-        const int count = SynthEngineFactory::count();
-        if (index < 0) {
-            index = 0;
-        } else if (index >= count) {
-            index = count - 1;
+        // Walk one selectable engine per tick: an engine already used by its
+        // maximum number of timbres is skipped rather than offered.
+        const int step = ticks > 0 ? 1 : -1;
+        for (int n = ticks > 0 ? ticks : -ticks; n > 0; n--) {
+            int next = index + step;
+            while (next >= 0 && next < count &&
+                   !synthState_->canSelectEngine(SynthEngineFactory::at(next)->type, encoder)) {
+                next += step;
+            }
+            if (next < 0 || next >= count) {
+                break;
+            }
+            index = next;
         }
         const int newType = (int)SynthEngineFactory::at(index)->type;
         if (oldType != newType) {

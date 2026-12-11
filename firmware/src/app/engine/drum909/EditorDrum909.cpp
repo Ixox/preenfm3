@@ -237,6 +237,7 @@ EditorDrum909::EditorDrum909() {
 #endif
     theme_.meterVertical = true;
     theme_.meterColors = {COLOR_ORANGE_DARK, COLOR_ORANGE, COLOR_RED};
+    theme_.oscilloTraceColor = COLOR_ORANGE;
 }
 
 void EditorDrum909::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {

@@ -146,6 +146,9 @@ struct FullState {
     uint8_t previousMenuSelect;
     const MenuItem* currentMenuItem;
     char name[13];
+    // Page to return to when a temporary status popup closes. LAST_MENU means
+    // leave the menu, which is the default.
+    MenuState temporaryReturnState;
 
     uint8_t previousChoice;
     struct PreviousMenuChoice previousMenuChoice;

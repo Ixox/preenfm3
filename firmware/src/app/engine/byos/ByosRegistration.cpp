@@ -26,7 +26,6 @@ static const PresetMagicInfo byosMagics[] = {
     {
         BYOS_PRESET_MAGIC,
         SYNTH_ENGINE_BYOS,
-        "BYOS"
     },
 };
 
@@ -35,6 +34,7 @@ extern const EngineDescriptor byosEngineDescriptor = {
     "BYOS",
     byosMagics,
     1,
+    0,
     0,
     byosEngineFor,
     nullptr,

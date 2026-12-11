@@ -41,15 +41,15 @@ static const PresetMagicInfo sampMagics[] = {
     {
         PREENSAMP_PRESET_MAGIC,
         SYNTH_ENGINE_PREENSAMP,
-        "PSMP"
     },
 };
 
 extern const EngineDescriptor preensampEngineDescriptor = {
     SYNTH_ENGINE_PREENSAMP,
-    "PSAM",
+    "SAMP",
     sampMagics,
     1,
+    PREENSAMP_MAX_VOICES,
     PREENSAMP_MAX_VOICES,
     preensampEngineFor,
     preensampInitDsp,

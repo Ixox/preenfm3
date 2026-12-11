@@ -31,6 +31,10 @@ struct EngineDescriptor {
     // has none. When non-zero, Synth re-resolves the stored per-timbre counts
     // after any of them changes.
     uint8_t sharedVoicePool;
+    // Maximum number of timbres that may select this engine at once. 0 = no
+    // limit. An engine with a single runtime (one core, one shared FX bus) must
+    // be capped at 1: a second timbre would take the core and silence the first.
+    uint8_t maxInstances;
     SynthEngine* (*engineFor)(int timbre);
     // One-time DSP table initialization, before any engine/voice init.
     void (*initDsp)();

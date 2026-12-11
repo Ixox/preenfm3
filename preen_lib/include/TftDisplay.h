@@ -103,6 +103,10 @@ enum TFT_COLOR {
     COLOR_BLUE,
     COLOR_BLUE_LIGHT,
 
+    COLOR_STEEL_BLUE_LIGHT,
+    COLOR_STEEL_BLUE,
+    COLOR_STEEL_BLUE_DARK,
+
     // Purple
     COLOR_PURPLE_DARK,
     COLOR_PURPLE,
@@ -235,6 +239,7 @@ public:
     void oscilloRecord32Samples(float* samples);
     void setOscilloPosition(uint8_t x, uint8_t y);
     void setOscilloSize(uint8_t w, uint8_t h);
+    void setOscilloTraceColor(TFT_COLOR color);
     void setOscilloEnabled(bool enabled);
     void setAlgoPosition(uint8_t x, uint8_t y);
 
@@ -327,6 +332,7 @@ private:
     uint8_t* fgAlgo_;
     uint8_t oscilloX_ = 0;
     uint8_t oscilloY_ = 160;
+    TFT_COLOR oscilloTraceColor_ = COLOR_CYAN_LIGHT;
     uint8_t algoX_ = 160;
     uint8_t algoY_ = 160;
     uint8_t cursorX_;

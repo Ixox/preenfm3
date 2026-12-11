@@ -14,8 +14,11 @@
 
 // PFM3 preset compatibility: these values are the on-flash contract.
 static_assert(sizeof(ArpAdvancedParams) == 40, "ArpAdvancedParams layout changed");
-static_assert(sizeof(Pfm3Preset) == 1048, "Pfm3Preset layout changed");
+static_assert(sizeof(Pfm3Preset) == 1052, "Pfm3Preset layout changed");
 static_assert(sizeof(FlashSynthParams) == 976, "FlashSynthParams layout changed");
+// One byte (percent) in the padding after presetName, so it costs no bytes.
+static_assert(offsetof(FlashSynthParams, reverbSend) == 733, "reverbSend offset changed");
+static_assert(sizeof(FlashSynthParams) <= 1019, "preset no longer fits the slot");
 static_assert(sizeof(EnvelopeCurveFlashMemory1) == 16, "envelope curve block 1 changed");
 static_assert(sizeof(EnvelopeCurveFlashMemory2) == 8, "envelope curve block 2 changed");
 static_assert(offsetof(Pfm3Preset, arpAdvanced) == 1008, "arpAdvanced offset changed");

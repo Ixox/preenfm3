@@ -39,7 +39,7 @@ int presetMagicCount() {
 const PresetMagicInfo& presetMagicAt(int index) {
     const int count = presetMagicCount();
     if (count <= 0) {
-        static const PresetMagicInfo none = {0, SYNTH_ENGINE_INVALID, ""};
+        static const PresetMagicInfo none = {0, SYNTH_ENGINE_INVALID};
         return none;
     }
     if (index < 0) {
@@ -71,7 +71,7 @@ const PresetMagicInfo* presetMagicInfo(uint32_t magic) {
 
 const char* presetEngineName(uint32_t magic) {
     const PresetMagicInfo* info = presetMagicInfo(magic);
-    return info != nullptr ? info->engineName : nullptr;
+    return info != nullptr ? SynthEngineFactory::getEngineDisplayName(info->engine) : nullptr;
 }
 
 int SynthEngineFactory::count() {
@@ -96,6 +96,11 @@ int SynthEngineFactory::indexOf(SynthEngineType type) {
 
 bool SynthEngineFactory::isEnabled(SynthEngineType type) {
     return indexOf(type) >= 0;
+}
+
+int SynthEngineFactory::maxInstances(SynthEngineType type) {
+    const int index = indexOf(type);
+    return index < 0 ? 0 : (int)descriptors[index]->maxInstances;
 }
 
 SynthEngineType SynthEngineFactory::defaultType() {

@@ -72,18 +72,21 @@ static constexpr int kRightTaps[7] = {568, 5839, 1977, 4303, 3398, 539, 194};
 
 float FxBus::delay1Buffer[delay1BufferSize] __attribute__((section(".ram_d1")));
 float FxBus::delay2Buffer[delay2BufferSize] __attribute__((section(".ram_d1")));
-float FxBus::delay3Buffer[delay3BufferSize] __attribute__((section(".ram_d2")));
-float FxBus::delay4Buffer[delay4BufferSize] __attribute__((section(".ram_d2")));
+// RAM_D2 is the JT-8000 engine's delay (121.7 K of 128 K), so the reverb lives
+// in RAM_D2B and RAM_D3 instead. All three are AXI SRAM and DMA-reachable; the
+// split is sized so each region keeps a little headroom.
+float FxBus::delay3Buffer[delay3BufferSize] __attribute__((section(".ram_d2b")));
+float FxBus::delay4Buffer[delay4BufferSize] __attribute__((section(".ram_d2b")));
 
-int16_t FxBus::predelayBuffer[predelayBufferSize] __attribute__((section(".ram_d2")));
+int16_t FxBus::predelayBuffer[predelayBufferSize] __attribute__((section(".ram_d2b")));
 
-float FxBus::inputBuffer1[inputBufferLen1] __attribute__((section(".ram_d2")));
-float FxBus::inputBuffer2[inputBufferLen2] __attribute__((section(".ram_d2")));
-float FxBus::inputBuffer3[inputBufferLen3] __attribute__((section(".ram_d2")));
-float FxBus::inputBuffer4[inputBufferLen4] __attribute__((section(".ram_d2")));
+float FxBus::inputBuffer1[inputBufferLen1] __attribute__((section(".ram_d3")));
+float FxBus::inputBuffer2[inputBufferLen2] __attribute__((section(".ram_d3")));
+float FxBus::inputBuffer3[inputBufferLen3] __attribute__((section(".ram_d3")));
+float FxBus::inputBuffer4[inputBufferLen4] __attribute__((section(".ram_d3")));
 
-float FxBus::diffuserBuffer1[diffuserBufferLen1] __attribute__((section(".ram_d2")));
-float FxBus::diffuserBuffer2[diffuserBufferLen2] __attribute__((section(".ram_d2")));
+float FxBus::diffuserBuffer1[diffuserBufferLen1] __attribute__((section(".ram_d2b")));
+float FxBus::diffuserBuffer2[diffuserBufferLen2] __attribute__((section(".ram_d2b")));
 float FxBus::diffuserBuffer3[diffuserBufferLen3] __attribute__((section(".ram_d2b")));
 float FxBus::diffuserBuffer4[diffuserBufferLen4] __attribute__((section(".ram_d2b")));
 

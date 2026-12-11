@@ -86,9 +86,36 @@ static const struct EditorPageButton pfm3ButtonArpeggiator = {
 
 static const struct EditorPageButton pfm3ButtonFx1 = {"Fx1", BUTTONID_ONLY_ONE_STATE, 1, {&fx1GenericState}};
 
+// Reverb send into the global reverb. Engine-neutral (TimbreSharedParams), so
+// every engine that offers this page gets the same knob.
+static const EditorPageState reverbGenericState = {
+    "Send",
+    {
+        BUTTON_SIMPLE_PARAM((uint16_t)commonParam(CommonBlock::Reverb, 0, 0), CONTEXT_COMMON),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
+    } };
+
+static const struct EditorPageButton pfm3ButtonReverb = {"Rev", BUTTONID_ONLY_ONE_STATE, 1, {&reverbGenericState}};
+
+#ifdef FX2_ENABLED
 static const struct EditorPageButton pfm3ButtonFx2 = {"Fx2", BUTTONID_ONLY_ONE_STATE, 1, {&fx2GenericState}};
 
-static const struct EditorMenu pfm3ArpFilterMenu = {"Arp/Fx", 3, {&pfm3ButtonArpeggiator, &pfm3ButtonFx1, &pfm3ButtonFx2}};
+static const struct EditorMenu pfm3ArpFilterMenu =
+    {"Arp/Fx", 4, {&pfm3ButtonArpeggiator, &pfm3ButtonFx1, &pfm3ButtonFx2, &pfm3ButtonReverb}};
+#else
+// FX2 compiled out: the page would edit a parameter that does nothing, so it
+// is not offered at all.
+static const struct EditorMenu pfm3ArpFilterMenu =
+    {"Arp/Fx", 3, {&pfm3ButtonArpeggiator, &pfm3ButtonFx1, &pfm3ButtonReverb}};
+#endif
+
+// Arp only: an engine that brings its own FX chain exposes neither FX1 nor FX2.
+// The shared arpeggiator still runs for every engine, so its page is worth it.
+static const struct EditorMenu pfm3ArpOnlyMenu = {"Arp", 1, {&pfm3ButtonArpeggiator}};
 
 void EditorCommon::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
     parent_ = parent;
@@ -117,6 +144,9 @@ const struct EditorMenu* EditorCommon::getEngineMenu(int page) const {
 const struct EditorMenu* EditorCommon::getCommonMenu(int commonPage) const {
     if (commonPage == COMMON_PAGE_ARP_FX) {
         return &pfm3ArpFilterMenu;
+    }
+    if (commonPage == COMMON_PAGE_ARP) {
+        return &pfm3ArpOnlyMenu;
     }
     return nullptr;
 }

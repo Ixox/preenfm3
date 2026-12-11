@@ -150,6 +150,7 @@ EditorTb303::EditorTb303() {
     theme_.meterRect.w = 16;
     theme_.meterRect.h = 100;
     theme_.meterColors = {COLOR_YELLOW, COLOR_YELLOW, COLOR_RED};
+    theme_.oscilloTraceColor = COLOR_YELLOW;
 }
 
 void EditorTb303::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {

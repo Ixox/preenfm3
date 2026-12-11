@@ -71,7 +71,7 @@ The STM32CubeIDE project metadata names the device **STM32H753VITx** (`firmware/
 | Parameter | Value |
 |-----------|-------|
 | Core | Arm Cortex-M7 |
-| Package | LQFP100 (`VITx`) |
+| Package | LQFP100 (`VITx`) — the LQFP144 + external SDRAM study is in [pfm3_external_ram.md](pfm3_external_ram.md) |
 | Max CPU clock | 480 MHz |
 | Supply configuration | LDO, VOS0 (`firmware/Src/main.c:214-217`) |
 | Flash latency | 4 wait states (`main.c:255`) |
@@ -920,9 +920,9 @@ MIDI clock handling is also in `newByte()`: `MIDI_CLOCK` increments the clock co
 |--------|---------|------|----------------|------------------|
 | ITCMRAM | `0x00000000` | 64 KB (linker uses 63 KB from `0x4`) | `.instruction_ram` | Code placed in ITCM |
 | DTCMRAM | `0x20000000` | 128 KB | — | Stack, heap; TCM is not cached by the M7 D-cache |
-| RAM_D1 | `0x24000000` | 512 KB | `.ram_d1` | TFT framebuffer/foreground/background, LFO table, some FX delay buffers |
+| RAM_D1 | `0x24000000` | 512 KB | `.ram_d1` | TFT framebuffer/foreground/background, LFO table, engine state, FX delay lines (FX2 + global FX) |
 | RAM_D2 | `0x30000000` | 128 KB | `.ram_d2` | DAC `waveform1/2/3`, PPM image, FX buffers |
-| RAM_D2B | `0x30020000` | 128 KB | `.ram_d2b` | CPU-only audio: FX2 delay and diffusers; write-through cacheable |
+| RAM_D2B | `0x30020000` | 128 KB | `.ram_d2b` | CPU-only audio: global FX/reverb buffers; write-through cacheable |
 | RAM_D2C | `0x30040000` | 32 KB | `.ram_d2c` | FatFS/SD/file/sequence buffers; MPU region 5, non-cacheable |
 | RAM_D3 | `0x38000000` | 64 KB | `.ram_d3` | Sequencer actions and step notes |
 | Flash | `0x08000000` | 128 KB | — | Bootloader |
@@ -960,7 +960,7 @@ RAM_D2_SECTION int32_t waveform3[64 * 2];
 |------------|------|------|-----|---|---|---|--------------|-----------------------|
 | Region 1 | `0x24000000` | 512 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d1` — display buffers, LFO table, FX delays |
 | Region 2 | `0x30000000` | 128 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d2` — DAC waveforms, PPM/FX buffers |
-| Region 3 | `0x30020000` | 128 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d2b` — CPU-only audio (FX2 delay/diffusers) |
+| Region 3 | `0x30020000` | 128 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d2b` — CPU-only audio (global FX/reverb buffers) |
 | Region 4 | `0x38000000` | 64 KB | 0 | 1 | 1 | 0 | Normal, write-back, write-allocate | `.ram_d3` — sequencer data |
 | Region 5 | `0x30040000` | 32 KB | 1 | 0 | 0 | 1 | Normal, non-cacheable | `.ram_d2c` — SD/SPI2/FatFS buffers |
 
@@ -975,5 +975,6 @@ The MPU is configured first (`MPU_RegionConfig()`), then the I-cache and D-cache
 | `waveform1/2/3` | `.ram_d2` / Region 2 | Write-through | SAI1/SAI2 TX DMA | CPU fills the block, then `__DSB()` before the DMA consumes it |
 | `tftMemory`, `tftForeground`, `tftBackground` | `.ram_d1` / Region 1 | Write-through | DMA2D + SPI1 TX DMA | `pushToTft()` waits for DMA2D and issues `__DSB()` before starting SPI DMA |
 | FatFS/SD/file buffers | `.ram_d2c` / Region 5 | Non-cacheable | SPI2 TX/RX DMA | No cache maintenance required; `__DSB()` before start and after completion |
-| `Timbre::delayBuffer`, `FxBus::diffuserBuffer3/4` | `.ram_d2b` / Region 3 | Write-through | CPU only | No DMA coherency concern |
+| `Timbre::delayBuffer` (FX2) | `.ram_d1` / Region 1 | Write-through | CPU only | No DMA coherency concern |
+| `FxBus::diffuserBuffer1..4` | `.ram_d2b` / Region 3 | Write-through | CPU only | No DMA coherency concern |
 | Sequencer actions/notes | `.ram_d3` / Region 4 | Write-back, write-allocate | CPU only | No DMA coherency concern |

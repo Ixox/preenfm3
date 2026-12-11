@@ -1,0 +1,4226 @@
+# =============================================================================
+# params.yaml — JT-8000 v2 SINGLE SOURCE OF TRUTH for all parameters
+# =============================================================================
+#
+# Seeded mechanically from v1 ParamDefs.h by tools/seed_from_v1.py.
+# From this point on, THIS FILE is authoritative.  Firmware, ESP32
+# controller and JUCE editor tables are GENERATED from it by
+# tools/gen_params.py — never hand-edit the generated files.
+#
+# RULES (design brief v1.0 §4.2):
+#   * ParamIDs are PERMANENT.  id = (section << 7) | index, 14-bit.
+#     NRPN number == ParamID (MSB = section, LSB = index).
+#     Never renumber.  Deleting a param: move its id to retired_ids.
+#   * New params append at the END of their section (next free index).
+#   * 'cc' bindings come only from the curated performance set (§5.1).
+#   * range.curve: lin | log | seg2   (log needs min > 0;
+#     seg2 is two linear segments meeting at 'mid' when the control
+#     is at its physical centre — used for v1's envelope slopes).
+#   * unit 'norm' means the engine owns final scaling (v1 parity is
+#     confirmed per-param during the Phase 2 DSP port).
+#   * smooth_ms is the audio-plane slew class: 0 = step, 5 = fast, 20 = slow.
+#   * scope answers persistence AND layer instancing together:
+#       patch        saved in the patch,  ONE COPY PER LAYER  (banked)
+#       patch_shared saved in the patch,  ONE COPY TOTAL      (shared)
+#       performance  not in the patch,    ONE COPY TOTAL
+#       global       not in the patch,    ONE COPY TOTAL
+#     Only 'patch' banks.  Use 'patch_shared' for anything the patch owns
+#     but that exists as a SINGLETON in the engine — today the FX chain
+#     (fx.*) and the step sequencer (seq.*), which both layers feed.
+#     Getting this wrong is silent: a mis-scoped param either fails to
+#     track the layer, or wastes a store slot that nothing ever reads.
+
+schema_version: 1
+
+retired_ids: []          # ParamIDs may enter this list; they never leave
+
+# -----------------------------------------------------------------------------
+# Option sets — canonical display strings for select parameters.
+# Adding an option APPENDS (indices are stored in patches).
+# -----------------------------------------------------------------------------
+option_sets:
+  # 2026-10-22: "JTRIM" (JP-8000 TRIANGLE MOD, measured closed form) APPENDED
+  # at index 20 — append-only, the stored value is the option index.
+  # 2026-10-23: "JFBK" (JP-8000 FEEDBACK OSC, JpFeedbackOsc) APPENDED at 21.
+  osc_wave: ["SIN", "SAW", "SQR", "TRI", "ARB", "PLS", "rSAW", "S&H", "vTRI", "BLS", "rBLS", "BLSQ", "BLP", "SSAW", "vSAW", "BLvSAW", "vTRI", "BLvTRI", "JvSAW", "JvTRI", "JTRIM", "JFBK"]
+  pitch_offset: ["-24", "-12", "0", "+12", "+24"]
+  filter_engine: ["OBXa", "VA"]
+  filter_mode: ["4-Pole", "2-Pole", "2P BP", "2P Push", "Xpander", "Xpander M"]
+  # 2026-10-26: six JP-8000 filter modes APPENDED at 17..22 (JpFilter: two
+  # cascaded TPT SVF sections fitted to the JE-8086, scene 14). Append-only:
+  # the stored value is the option index. NOTE the DAW-side value of a select
+  # is index/(n-1), so existing va_type AUTOMATION re-maps (signed off, F1).
+  v_a_filter: ["SVF LP2", "SVF HP2", "SVF BP2", "SVF NOTCH", "SVF AP", "Moog LP4", "Moog LP2", "Moog BP2", "Diode LP4", "Korg35 LP", "Korg35 HP", "TPT1 LP", "TPT1 HP", "MoogDV LP4", "MoogDV LP2", "MoogDV HP4", "MoogDV BP", "JP LPF-24", "JP LPF-12", "JP HPF-24", "JP HPF-12", "JP BPF-24", "JP BPF-12"]
+  saturation: ["OFF", "SOFT", "WARM"]
+  # OB-Xa Xpander pole-mix modes. Names are VERBATIM from the firmware's
+  # kObxaPoleMix[15][5] table — each row mixes the five ladder taps into one
+  # classic Xpander response. The bare "0".."14" these replace were a seed
+  # placeholder, exactly like the FX effect names were.
+  xpander_mode: ["LP4", "LP3", "LP2", "LP1", "HP3", "HP2", "HP1", "BP4", "BP2",
+                 "N2", "PH3", "HP2+LP1", "HP3+LP1", "N2+LP1", "PH3+LP1"]
+  l_f_o_wave: ["SIN", "TRI", "SAW", "SQR", "S&H", "NOISE"]
+  # JP-8000 "LFO1 & ENV Destination" (patch offset 0x18): routes the SUM of
+  # LFO1-pitch and the pitch envelope to both oscs, OSC2 alone, or into the
+  # cross-mod depth.  LFO2-pitch is NOT routed (manual p.112/118): it always
+  # hits both oscs.
+  # D4: delay ENGINE, not a preset.  Digital is the pre-D4 signal path exactly;
+  # Tape adds a damped, saturated feedback loop and a drifting read head.  The
+  # five delay PRESETS (fx.delay_effect) are orthogonal — they still choose the
+  # L/R ratio and feedback default under either engine.
+  delay_engine: ["Digital", "Tape"]
+  # Reverb algorithms.  ORDER IS LOAD-BEARING and matches ReverbRack::Algo —
+  # a select stores its OPTION INDEX, so append new algorithms, never insert.
+  # (Same rule that governs timing_mode; see ledger D-13.)
+  # preenFM3 port: only the plate is built. Shimmer (123.5 KB) and hall
+  # (56.8 KB) were dropped — see ReverbRack.h.  The option list is shortened so
+  # the editor shows a single, unmovable "Plate"; the INDICES still have to
+  # match ReverbRack::Algo for old patches, hence the comment on kNumAlgos.
+  reverb_algo: ["Plate"]
+  pitch_mod_dest: ["OSC1+2", "OSC2", "X-MOD"]
+  xmod_type: ["JtXmod", "JpXmod"]
+  pwm_law: ["JtPwm", "JpPwm"]
+  lfo_rate_law: ["JtRate", "JpRate"]
+  env_law: ["JtEnv", "JpEnv"]
+  l_f_o_dest: ["None", "Pitch", "Filter", "PWM", "Amp"]
+  # T2: dotted family APPENDED at indices 12..14, never inserted.  The stored
+  # value of every select is its OPTION INDEX, and this set is shared by
+  # lfo1.rate, lfo2.rate, seq.timing_mode, arp.rate and fx.delay_sync — an
+  # insert would silently re-point every saved patch and performance (arp's
+  # default 7 = "1/16" would become "1/32").  Appending keeps 0..11 frozen.
+  # The list is already grouped by FAMILY rather than sorted by duration —
+  # the triplets sit after 1/32 despite 1/4T being longer than 1/8 — so the
+  # dotted family following the triplets matches the existing convention.
+  # ORDER IS LOAD-BEARING: it must match TempoClock::Mode and kMult[] exactly.
+  timing_mode: ["Free", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T", "1/4D", "1/8D", "1/16D"]
+  poly_mode: ["Poly", "Mono", "Unison"]
+  glide_mode: ["Cascade", "Parallel", "Positional"]
+  # Canonical FX names — these come from the firmware FX design, not from v1 CC
+  # buckets. The numeric placeholders they replace were a seed artefact.
+  # 3a (JP capture gap analysis 2026-10-22): the twelve JP-8000 Multi-FX
+  # modulation types APPENDED at indices 12..23 (FxChain types 11..22, same
+  # order as the JP dropdown).  0..11 stay frozen: a select stores its index.
+  f_x_mod_effect: ["OFF", "Chorus 1", "Chorus 2", "Chorus 3", "Flanger 1", "Flanger 2",
+                   "Flanger 3", "Phaser 1", "Phaser 2", "Phaser 3", "Phaser 4",
+                   "Super Chorus",
+                   "SChorus SLW", "SChorus MID", "SChorus FST", "SChorus CLR",
+                   "Flanger SLW", "Flanger DEEP", "Flanger FST", "DeepPhs SLW",
+                   "Jet Phasing", "Twisting", "Freeze Ph 1", "Freeze Ph 2"]
+  f_x_delay_effect: ["OFF", "Mono Short", "Mono Long", "Pan L>R", "Pan R>L", "Pan Stereo"]
+  drive: ["OFF", "Soft", "Hard"]
+  seq_dir: ["Fwd", "Rev", "Bounce", "Random"]
+  seq_dest: ["None", "Pitch", "Filter", "PWM", "Amp"]
+  # Aux lane runs parallel to the gate lane on the SAME clock (shared position/
+  # rate/direction/gate/slide).  All six destinations are wired.
+  # Index 4 was historically labelled "Drive" but the engine has always
+  # implemented it as a bass<->treble TILT on the Tone EQ.  Renamed to the
+  # truth (the stored INDEX is unchanged, so patches are unaffected); a real
+  # drive-amount destination is APPENDED at index 5.
+  seq_aux_dest: ["None", "Filter", "Pan", "DelaySend", "Tone", "Drive"]
+  perf_mode: ["Single", "Layer", "Split"]
+  edit_target: ["A", "B", "Both"]
+  clock_source: ["Internal", "Ext MIDI"]
+  # Voice allocation across layers A+B (always sums to 8).
+  voice_split: ["1+7", "2+6", "3+5", "4+4", "5+3", "6+2", "7+1"]
+  # Arpeggiator note-ordering modes (section 17).  Order is FROZEN with
+  # ArpMode in Arpeggiator.h — stored in patches, never reorder.
+  #   Up/Down INC repeats the top & bottom notes; Up/Down EXC does not.
+  #   AsPlayed follows key-press order; Chord fires all held notes per step.
+  arp_mode: ["Up", "Down", "UpDn Inc", "UpDn Exc", "AsPlayed", "Random", "Chord"]
+  # Arp octave span: how many octaves the pattern repeats up through.
+  arp_octaves: ["1", "2", "3", "4"]
+  midi_channel: ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Ch 7", "Ch 8",
+                 "Ch 9", "Ch 10", "Ch 11", "Ch 12", "Ch 13", "Ch 14", "Ch 15", "Ch 16"]
+  # Which layer the front panel edits. NOT an audio crossfade — it is a
+  # selector, so it carries no slew (the v1 seed gave it smooth_ms: 5).
+  layer_balance: ["A", "AB", "B"]
+  # Bass sequencer (section 18).  bass.enable is a 2-entry SELECT rather than a
+  # toggle because visible_when may only depend on a select: the editors flip
+  # between the bass page and the arp page on it (decision 7).
+  on_off: ["Off", "On"]
+  # Order FROZEN with BassDir / BassScale in BassSequencer.h — append only.
+  bass_dir: ["Fwd", "Rev", "PingPong", "Random"]
+  bass_scale: ["Chromatic", "Major", "Minor", "Dorian", "Phrygian", "Mixolydian",
+               "Harm Minor", "Min Pent", "Maj Pent", "Blues"]
+
+# -----------------------------------------------------------------------------
+# Sections — index IS the NRPN MSB.  Order is frozen (from v1).
+# Section 16 MASTER is new in v2 (holds the CC-7 master volume).
+# -----------------------------------------------------------------------------
+sections:
+  - {index: 0, name: "Oscillator 1", groups: ["Wave & Tuning", "Supersaw", "Feedback", "DC & Ring", "Arbitrary"]}
+  - {index: 1, name: "Oscillator 2", groups: ["Wave & Tuning", "Supersaw", "Feedback", "DC & Ring", "Arbitrary"]}
+  - {index: 2, name: "Mixer", groups: ["Levels", "Cross Mod & Sync"]}
+  - {index: 3, name: "Filter", groups: ["Core", "Engine", "Multimode", "Xpander"]}
+  - {index: 4, name: "Amp Envelope", groups: ["Main"]}
+  - {index: 5, name: "Filter Envelope", groups: ["Main"]}
+  - {index: 6, name: "Pitch Envelope", groups: ["Main"]}
+  - {index: 7, name: "LFO 1", groups: ["Core", "Per-Destination", "Routing"]}
+  - {index: 8, name: "LFO 2", groups: ["Core", "Per-Destination", "Routing"]}
+  # P-a: FX split into five groups so each fits a knob row on the ESP32.  The
+  # 10-param "Delay" group was the one overflowing; it is now Delay (the core
+  # controls) + Tape Echo (the D4 engine).  Groups are UI-only and never stored
+  # in a patch, so unlike option indices they can be renumbered freely.
+  - {index: 9, name: "Effects", groups: ["EQ & Drive", "Modulation", "Delay", "Tape Echo", "Output"]}
+  - {index: 10, name: "Velocity", groups: ["Sensitivity"]}
+  - {index: 11, name: "Performance", groups: ["Glide", "Voice", "Bend & Level"]}
+  - {index: 12, name: "BPM Clock", groups: ["Clock"]}
+  - {index: 13, name: "Step Sequencer", groups: ["Control", "Routing", "Timing", "Steps", "Aux Lane"]}
+  - {index: 14, name: "Voice Mode", groups: ["Layer Mode", "Voice Split"]}
+  - {index: 15, name: "Global Reverb", groups: ["Tank", "Extended"]}
+  - {index: 16, name: "Master", groups: ["Output"]}
+  - {index: 17, name: "Arpeggiator", groups: ["Control", "Timing", "Steps"]}
+  - {index: 18, name: "Bass Sequencer", groups: ["Control", "Timing", "Generator", "Accent & Slide", "Steps"]}
+
+# -----------------------------------------------------------------------------
+# Parameters — 139 seeded from v1 + 1 new (master.volume).
+# Defaults were converted from v1 CC defaults through the SAME curves the
+# v1 firmware used (Mapping.h), so the init patch is bit-identical in intent.
+# -----------------------------------------------------------------------------
+params:
+
+  # ---- [0] Oscillator 1 ----
+  - id: 0x0000            # v1: CC::OSC1_WAVE (was CC 21)
+    key: osc1.wave
+    name: "Osc1 Wave"
+    label: "WAVE"
+    type: select
+    scope: patch
+    options: osc_wave
+    default: 0
+    smooth_ms: 0
+    ui: {section: 0, group: 0}
+  - id: 0x0001            # v1: CC::OSC1_PITCH_OFFSET (was CC 41)
+    key: osc1.pitch_offset
+    name: "Osc1 Pitch"
+    label: "PITCH"
+    type: select
+    scope: patch
+    options: pitch_offset
+    default: 2
+    smooth_ms: 0
+    ui: {section: 0, group: 0}
+  - id: 0x0002            # v1: CC::OSC1_FINE_TUNE (was CC 45)
+    key: osc1.fine_tune
+    name: "Osc1 Fine"
+    label: "FINE"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 0}
+  - id: 0x0003            # v1: CC::OSC1_DETUNE (was CC 43)
+    key: osc1.detune
+    name: "Osc1 Detune"
+    label: "DETUNE"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 0}
+  - id: 0x0004            # v1: CC::SUPERSAW1_DETUNE (was CC 77)
+    key: osc1.supersaw_detune
+    name: "SS1 Detune"
+    label: "DET"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 1}
+    # SuperSaw only.
+    visible_when: {param: osc1.wave, is: SSAW}
+  - id: 0x0005            # v1: CC::SUPERSAW1_MIX (was CC 78)
+    key: osc1.supersaw_mix
+    name: "SS1 Mix"
+    label: "SS MIX"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 5
+    ui: {section: 0, group: 1}
+    # SuperSaw only.
+    visible_when: {param: osc1.wave, is: SSAW}
+  - id: 0x0006            # v1: CC::OSC1_FEEDBACK_AMOUNT (was CC 123)
+    key: osc1.feedback_amount
+    name: "Osc1 FB Amt"
+    label: "AMT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 2}
+  - id: 0x0007            # v1: CC::OSC1_FEEDBACK_MIX (was CC 125)
+    key: osc1.feedback_mix
+    name: "Osc1 FB Mix"
+    label: "FB MIX"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 2}
+  - id: 0x0008            # v1: CC::OSC1_FREQ_DC (was CC 86)
+    key: osc1.freq_dc
+    name: "Osc1 Freq DC"
+    label: "FREQ DC"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 3}
+  - id: 0x0009            # v1: CC::OSC1_SHAPE_DC (was CC 87)
+    key: osc1.shape_dc
+    name: "Osc1 Shape DC"
+    label: "SHAPE DC"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 3}
+  - id: 0x000A            # v1: CC::RING1_MIX (was CC 91)
+    key: osc1.ring_mix
+    name: "Ring 1 Mix"
+    label: "RING"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 3}
+  - id: 0x000B            # v1: CC::OSC1_ARB_BANK (was CC 101)
+    key: osc1.arb_bank
+    name: "Osc1 Arb Bank"
+    label: "BANK"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 0, group: 4}
+    # Wavetable (ARB) only.
+    visible_when: {param: osc1.wave, is: ARB}
+  - id: 0x000C            # v1: CC::OSC1_ARB_INDEX (was CC 83)
+    key: osc1.arb_index
+    name: "Osc1 Arb Idx"
+    label: "IDX"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 0, group: 4}
+    # Wavetable (ARB) only.
+    visible_when: {param: osc1.wave, is: ARB}
+  - id: 0x000D            # v2: JP-8000 OSC1 Control 2 in SQR(PWM) — per-osc
+    key: osc1.pwm_lfo1_depth
+    name: "Osc1 PWM Amt"
+    label: "PWM AMT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1
+    smooth_ms: 5
+    ui: {section: 0, group: 3}
+    # Scales LFO1's PWM contribution for THIS osc only (default 1.0 = the
+    # pre-split behaviour, so existing patches render byte-identically).
+    # lfo1.pwm_depth stays the global master; LFO2/seq PWM are unscaled.
+  - id: 0x000E            # v2: JP-8000 OSC1 FEEDBACK OSC Control 2 (2026-10-23)
+    key: osc1.jfbk_feedback
+    name: "Osc1 JFBK Feedback"
+    label: "FBK AMT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 0, group: 1}
+    # JP FEEDBACK OSC Ctrl2 = FEEDBACK AMOUNT (Ctrl1 HARMONICS rides
+    # osc1.shape_dc).  Drives JpFeedbackOsc only — independent of the
+    # FeedbackComb (osc1.feedback_amount/mix), which is unchanged.
+    visible_when: {param: osc1.wave, is: JFBK}
+
+  # ---- [1] Oscillator 2 ----
+  - id: 0x0080            # v1: CC::OSC2_WAVE (was CC 22)
+    key: osc2.wave
+    name: "Osc2 Wave"
+    label: "WAVE"
+    type: select
+    scope: patch
+    options: osc_wave
+    default: 0
+    smooth_ms: 0
+    ui: {section: 1, group: 0}
+  - id: 0x0081            # v1: CC::OSC2_PITCH_OFFSET (was CC 42)
+    key: osc2.pitch_offset
+    name: "Osc2 Pitch"
+    label: "PITCH"
+    type: select
+    scope: patch
+    options: pitch_offset
+    default: 2
+    smooth_ms: 0
+    ui: {section: 1, group: 0}
+  - id: 0x0082            # v1: CC::OSC2_FINE_TUNE (was CC 46)
+    key: osc2.fine_tune
+    name: "Osc2 Fine"
+    label: "FINE"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 0}
+  - id: 0x0083            # v1: CC::OSC2_DETUNE (was CC 44)
+    key: osc2.detune
+    name: "Osc2 Detune"
+    label: "DETUNE"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 0}
+  - id: 0x0084            # v1: CC::SUPERSAW2_DETUNE (was CC 79)
+    key: osc2.supersaw_detune
+    name: "SS2 Detune"
+    label: "DET"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 1}
+    # SuperSaw only.
+    visible_when: {param: osc2.wave, is: SSAW}
+  - id: 0x0085            # v1: CC::SUPERSAW2_MIX (was CC 80)
+    key: osc2.supersaw_mix
+    name: "SS2 Mix"
+    label: "SS MIX"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 5
+    ui: {section: 1, group: 1}
+    # SuperSaw only.
+    visible_when: {param: osc2.wave, is: SSAW}
+  - id: 0x0086            # v1: CC::OSC2_FEEDBACK_AMOUNT (was CC 124)
+    key: osc2.feedback_amount
+    name: "Osc2 FB Amt"
+    label: "AMT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 2}
+  - id: 0x0087            # v1: CC::OSC2_FEEDBACK_MIX (was CC 126)
+    key: osc2.feedback_mix
+    name: "Osc2 FB Mix"
+    label: "FB MIX"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 2}
+  - id: 0x0088            # v1: CC::OSC2_FREQ_DC (was CC 88)
+    key: osc2.freq_dc
+    name: "Osc2 Freq DC"
+    label: "FREQ DC"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 3}
+  - id: 0x0089            # v1: CC::OSC2_SHAPE_DC (was CC 89)
+    key: osc2.shape_dc
+    name: "Osc2 Shape DC"
+    label: "SHAPE DC"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 3}
+  - id: 0x008A            # v1: CC::RING2_MIX (was CC 92)
+    key: osc2.ring_mix
+    name: "Ring 2 Mix"
+    label: "RING"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 3}
+  - id: 0x008B            # v1: CC::OSC2_ARB_BANK (was CC 102)
+    key: osc2.arb_bank
+    name: "Osc2 Arb Bank"
+    label: "BANK"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 1, group: 4}
+    # Wavetable (ARB) only.
+    visible_when: {param: osc2.wave, is: ARB}
+  - id: 0x008C            # v1: CC::OSC2_ARB_INDEX (was CC 85)
+    key: osc2.arb_index
+    name: "Osc2 Arb Idx"
+    label: "IDX"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 1, group: 4}
+    # Wavetable (ARB) only.
+    visible_when: {param: osc2.wave, is: ARB}
+  - id: 0x008D            # v2: JP-8000 OSC2 Control 2 in SQR(PWM) — per-osc
+    key: osc2.pwm_lfo1_depth
+    name: "Osc2 PWM Amt"
+    label: "PWM AMT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1
+    smooth_ms: 5
+    ui: {section: 1, group: 3}
+    # Scales LFO1's PWM contribution for THIS osc only (default 1.0 = the
+    # pre-split behaviour, so existing patches render byte-identically).
+    # lfo1.pwm_depth stays the global master; LFO2/seq PWM are unscaled.
+  - id: 0x008E            # v2: JP-8000 OSC2 FEEDBACK OSC Control 2 (2026-10-23)
+    key: osc2.jfbk_feedback
+    name: "Osc2 JFBK Feedback"
+    label: "FBK AMT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 1, group: 1}
+    # JP FEEDBACK OSC Ctrl2 = FEEDBACK AMOUNT (Ctrl1 HARMONICS rides
+    # osc2.shape_dc).  Drives JpFeedbackOsc only — independent of the
+    # FeedbackComb (osc2.feedback_amount/mix), which is unchanged.
+    visible_when: {param: osc2.wave, is: JFBK}
+
+  # ---- [2] Mixer ----
+  - id: 0x0100            # v1: CC::OSC_MIX_BALANCE (was CC 47)
+    key: mix.balance
+    name: "Osc Balance"
+    label: "BAL"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    cc: 17              # curated performance CC (General Purpose 2 - osc balance (perf-based))
+    smooth_ms: 5
+    ui: {section: 2, group: 0}
+  - id: 0x0101            # v1: CC::OSC1_MIX (was CC 60)
+    key: mix.osc1
+    name: "Osc1 Mix"
+    label: "OSC1"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.787402
+    smooth_ms: 5
+    ui: {section: 2, group: 0}
+  - id: 0x0102            # v1: CC::OSC2_MIX (was CC 61)
+    key: mix.osc2
+    name: "Osc2 Mix"
+    label: "OSC2"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.787402
+    smooth_ms: 5
+    ui: {section: 2, group: 0}
+  - id: 0x0103            # v1: CC::SUB_MIX (was CC 58)
+    key: mix.sub
+    name: "Sub Mix"
+    label: "SUB"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    cc: 19              # curated performance CC (General Purpose 4 - sub level (perf-based; spec sec7 "filter drive" has no v2 param - flagged substitution))
+    smooth_ms: 5
+    ui: {section: 2, group: 0}
+  - id: 0x0104            # v1: CC::NOISE_MIX (was CC 59)
+    key: mix.noise
+    name: "Noise Mix"
+    label: "NOISE"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 2, group: 0}
+  - id: 0x0105            # v1: CC::OSC_CROSS_MOD_DEPTH (was CC 19)
+    key: mix.cross_mod
+    name: "Cross Mod"
+    label: "XMOD"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 2, group: 1}
+  - id: 0x0106            # v1: CC::OSC_SYNC_ENABLE (was CC 20)
+    key: mix.osc_sync
+    name: "Osc Sync"
+    label: "SYNC"
+    type: toggle
+    scope: patch
+    default: false
+    smooth_ms: 0
+    ui: {section: 2, group: 1}
+  - id: 0x0107            # v2: JP-8000 "LFO1 & ENV Destination" (patch 0x18)
+    key: mix.pitch_mod_dest
+    name: "Pitch Mod Dest"
+    label: "P.DEST"
+    type: select
+    scope: patch
+    options: pitch_mod_dest
+    default: 0
+    smooth_ms: 0
+    ui: {section: 2, group: 1}
+    # Default "OSC1+2" = pre-routing behaviour: render baseline byte-identical.
+  - id: 0x0108            # v2: X-MOD law select (2026-10-18)
+    key: mix.xmod_type
+    name: "X-Mod Type"
+    label: "XM TYPE"
+    type: select
+    scope: patch
+    options: xmod_type
+    default: 1
+    smooth_ms: 0
+    ui: {section: 2, group: 1}
+    # JtXmod (default) = the JT-8000 exponential law, unchanged: existing
+    # patches and the render baseline stay byte-identical.  JpXmod = the
+    # JP-8000 law measured from JE-8086 captures: through-zero linear FM,
+    # OSC1 rate x (1 + 33.6 x depth x OSC2), depth relative to OSC1 pitch.
+  - id: 0x0109            # v2: pulse-width modulation law select (2026-10-22)
+    key: mix.pwm_law
+    name: "PWM Law"
+    label: "PWM LAW"
+    type: select
+    scope: patch
+    options: pwm_law
+    default: 1
+    smooth_ms: 0
+    ui: {section: 2, group: 1}
+    # JtPwm (default) = the JT-8000 law, unchanged: pulse width = shape +
+    # LFO, clamped 5..95 %, so modulation swings THROUGH 50 % (existing
+    # patches and the render baseline byte-identical).  JpPwm = the JP-8000
+    # law measured from JE-8086 captures: width + LFO is clamped at 50 %
+    # (the JP's PW knob only narrows one way), so at low PW half of each LFO
+    # cycle sits flat at 50 % instead of folding back.  Pulse waves only —
+    # the SHAPE morphs already clamp to their 0..1 range like the JP.
+
+  # ---- [3] Filter ----
+  - id: 0x0180            # v1: CC::FILTER_CUTOFF (was CC 23)
+    key: filter.cutoff
+    name: "Cutoff"
+    label: "CUTOFF"
+    type: continuous
+    scope: patch
+    range: {min: 20, max: 20000, curve: log}
+    unit: "Hz"
+    default: 20000
+    smooth_ms: 5
+    cc: 74              # curated performance CC (brief §5.1)
+    ui: {section: 3, group: 0}
+  - id: 0x0181            # v1: CC::FILTER_RESONANCE (was CC 24)
+    key: filter.resonance
+    name: "Resonance"
+    label: "RESO"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    cc: 71              # curated performance CC (brief §5.1)
+    ui: {section: 3, group: 0}
+  - id: 0x0182            # v1: CC::FILTER_ENV_AMOUNT (was CC 48)
+    key: filter.env_amount
+    name: "Filt Env Amt"
+    label: "ENV"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    cc: 16              # curated performance CC (General Purpose 1 - filter env amount (perf-based))
+    smooth_ms: 5
+    ui: {section: 3, group: 0}
+  - id: 0x0183            # v1: CC::FILTER_KEY_TRACK (was CC 50)
+    key: filter.key_track
+    name: "Key Track"
+    label: "KEY TRK"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 3, group: 0}
+  - id: 0x0184            # v1: CC::FILTER_ENGINE (was CC 113)
+    key: filter.engine
+    name: "Filt Engine"
+    label: "ENGINE"
+    type: select
+    scope: patch
+    options: filter_engine
+    default: 1
+    smooth_ms: 0
+    ui: {section: 3, group: 1}
+  - id: 0x0185            # v1: CC::FILTER_MODE (was CC 112)
+    key: filter.mode
+    name: "Filt Mode"
+    label: "MODE"
+    type: select
+    scope: patch
+    options: filter_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 3, group: 1}
+    # Pole/mode selection is an OBXa ladder concept. The VA bank picks its shape via va_type.
+    visible_when: {param: filter.engine, is: OBXa}
+  - id: 0x0186            # v1: CC::VA_FILTER_TYPE (was CC 115)
+    key: filter.va_type
+    name: "VA Type"
+    label: "VA TYPE"
+    type: select
+    scope: patch
+    options: v_a_filter
+    default: 0
+    smooth_ms: 0
+    ui: {section: 3, group: 1}
+    # The VA filter bank has 23 types (17 VA + 6 JP-8000); the OBXa ladder has none. Dead under OBXa.
+    visible_when: {param: filter.engine, is: VA}
+  - id: 0x0187            # v1: CC::FILTER_OCTAVE_CONTROL (was CC 84)
+    key: filter.octave_control
+    name: "Oct Control"
+    label: "OCT CTRL"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    # 0.4 norm × 10 = 4.0 octaves — restores v1's power-on default filter-mod
+    # depth (v1 FilterBlock _octaveControl = 4.0f; CC scaling norm×10, see
+    # SynthEngine::handleCC FILTER_OCTAVE_CONTROL). Env-amount and key-track
+    # both default to 0, so the *silent* default patch is unchanged; this only
+    # restores v1 depth once the user opens env-amount or key-track.
+    default: 1.0
+    smooth_ms: 5
+    ui: {section: 3, group: 2}
+  - id: 0x0188            # v1: CC::FILTER_OBXA_RES_MOD_DEPTH (was CC 117)
+    key: filter.obxa_res_mod_depth
+    name: "Res Mod"
+    label: "RES MOD"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 3, group: 2}
+    # OBXa ladder only.
+    visible_when: {param: filter.engine, is: OBXa}
+  - id: 0x0189            # v1: CC::FILTER_OBXA_MULTIMODE (was CC 111)
+    key: filter.obxa_multimode
+    name: "Multimode"
+    label: "MULTI"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 3, group: 2}
+    # OBXa ladder only.
+    visible_when: {param: filter.engine, is: OBXa}
+  - id: 0x018A            # v1: CC::FILTER_OBXA_XPANDER_MODE (was CC 114)
+    key: filter.obxa_xpander_mode
+    name: "Xpander"
+    label: "XP MODE"
+    type: select
+    scope: patch
+    options: xpander_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 3, group: 3}
+    # The 15-way pole mix only applies in the two Xpander modes.
+    visible_when: {param: filter.mode, in: [Xpander, Xpander M]}
+  - id: 0x018B            # v2: NEW — no v1 counterpart (see note below)
+    key: filter.drive
+    name: "Filt Drive"
+    label: "F.DRIVE"
+    type: continuous
+    scope: patch
+    # RANGE IS THE MULTIPLIER ITSELF, not a norm the engine rescales.
+    # min 1 / max 4 with a linear curve makes eng = 1.0 + 3.0·norm, so the
+    # knob's ZERO position is exactly unity gain.  That is the whole reason
+    # for this range: default 1.0 sits at norm 0.0, FilterSection::setDrive
+    # flags itself inactive, its per-sample multiplies are hoisted out of the
+    # block loop, and every existing patch renders byte-identical.
+    #
+    # The JtFilterTest demo's equivalent control (JtfilterTest.ino CC25) spanned
+    # 0.1..4.0 on an AudioAmplifier ahead of the filter.  We deliberately drop
+    # the sub-unity half: attenuating into the filter is a headroom control, not
+    # a drive control, and it would put unity at an unfindable norm of 0.231.
+    # FilterSection still clamps to [0.1, 4.0] so the seam stays open for bench
+    # work, but no patch parameter can reach below 1.0.
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 5
+    ui: {section: 3, group: 0}
+    # VA engine only: the OBXa ladder carries its own coloration and is
+    # deliberately excluded from the VA saturator that drive feeds.
+    # Also inert on SVF AP and Diode LP4, which are excluded from that
+    # saturator for their own reasons (see FilterSection.h).
+    # Level RISES with drive by design: an earlier 1/sqrt(drive) make-up was
+    # measured to turn this into a fader on self-oscillation and nothing else.
+    visible_when: {param: filter.engine, is: VA}
+    # No 'cc' binding: CC numbers come only from the curated performance set
+    # (§5.1) and drive is not in it.  Reachable by NRPN like any other param.
+
+  # ---- [4] Amp Envelope ----
+  - id: 0x0200            # v1: CC::AMP_ATTACK (was CC 25)
+    key: env_amp.attack
+    name: "Amp Attack"
+    label: "ATTACK"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 1
+    cc: 73              # curated performance CC (standard Attack Time (Sound Ctrl 4))
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+  - id: 0x0201            # v1: CC::AMP_ATTACK_CURVE (was CC 147)
+    key: env_amp.attack_curve
+    name: "Amp Atk Slp"
+    label: "ATK SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+  - id: 0x0202            # v1: CC::AMP_DECAY (was CC 26)
+    key: env_amp.decay
+    name: "Amp Decay"
+    label: "DECAY"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 113.097
+    cc: 75              # curated performance CC (standard Decay Time (Sound Ctrl 6))
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+  - id: 0x0203            # v1: CC::AMP_DECAY_CURVE (was CC 148)
+    key: env_amp.decay_curve
+    name: "Amp Dec Slp"
+    label: "DEC SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+  - id: 0x0204            # v1: CC::AMP_SUSTAIN (was CC 27)
+    key: env_amp.sustain
+    name: "Amp Sustain"
+    label: "SUSTAIN"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1
+    cc: 70              # curated performance CC (Sound Variation slot - nearest performance fit)
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+  - id: 0x0205            # v1: CC::AMP_RELEASE (was CC 28)
+    key: env_amp.release
+    name: "Amp Release"
+    label: "RELEASE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 4.38231
+    cc: 72              # curated performance CC (standard Release Time (Sound Ctrl 3))
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+  - id: 0x0206            # v1: CC::AMP_RELEASE_CURVE (was CC 149)
+    key: env_amp.release_curve
+    name: "Amp Rel Slp"
+    label: "REL SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 4, group: 0}
+
+  # ---- [5] Filter Envelope ----
+  - id: 0x0280            # v1: CC::FILTER_ENV_ATTACK (was CC 29)
+    key: env_filter.attack
+    name: "Filt Attack"
+    label: "ATTACK"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+  - id: 0x0281            # v1: CC::FILTER_ATTACK_CURVE (was CC 150)
+    key: env_filter.attack_curve
+    name: "Filt Atk Slp"
+    label: "ATK SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+  - id: 0x0282            # v1: CC::FILTER_ENV_DECAY (was CC 30)
+    key: env_filter.decay
+    name: "Filt Decay"
+    label: "DECAY"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 113.097
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+  - id: 0x0283            # v1: CC::FILTER_DECAY_CURVE (was CC 151)
+    key: env_filter.decay_curve
+    name: "Filt Dec Slp"
+    label: "DEC SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+  - id: 0x0284            # v1: CC::FILTER_ENV_SUSTAIN (was CC 31)
+    key: env_filter.sustain
+    name: "Filt Sustain"
+    label: "SUSTAIN"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+  - id: 0x0285            # v1: CC::FILTER_ENV_RELEASE (was CC 32)
+    key: env_filter.release
+    name: "Filt Release"
+    label: "RELEASE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 4.38231
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+  - id: 0x0286            # v1: CC::FILTER_RELEASE_CURVE (was CC 152)
+    key: env_filter.release_curve
+    name: "Filt Rel Slp"
+    label: "REL SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 5, group: 0}
+
+  # ---- [6] Pitch Envelope ----
+  - id: 0x0300            # v1: CC::PITCH_ENV_DEPTH (was CC 69)
+    key: env_pitch.depth
+    name: "Pitch Depth"
+    label: "DEPTH"
+    type: continuous
+    scope: patch
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    # ui.control OVERRIDES the default binding policy (continuous -> pot).
+    #
+    # Without it this lands on pot A1, which pushes ATTACK/DECAY/SUSTAIN/RELEASE
+    # down one slot on the Pitch envelope ONLY — so the three envelope pages
+    # would not share a pot layout and muscle memory would not transfer.
+    # Binding it to an encoder keeps pots A1..A7 identical across all three.
+    #
+    # It also suits the parameter: bipolar and set-and-forget, an encoder detent
+    # gives finer control near zero than a pot, and an encoder push re-centres
+    # to exactly 0.0 — which a pot cannot reliably hit.
+    ui: {section: 6, group: 0, control: encoder}
+  - id: 0x0301            # v1: CC::PITCH_ENV_ATTACK (was CC 65)
+    key: env_pitch.attack
+    name: "Pitch Attack"
+    label: "ATTACK"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+  - id: 0x0302            # v1: CC::PITCH_ATTACK_CURVE (was CC 153)
+    key: env_pitch.attack_curve
+    name: "Pitch Atk Slp"
+    label: "ATK SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+  - id: 0x0303            # v1: CC::PITCH_ENV_DECAY (was CC 66)
+    key: env_pitch.decay
+    name: "Pitch Decay"
+    label: "DECAY"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 113.097
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+  - id: 0x0304            # v1: CC::PITCH_DECAY_CURVE (was CC 154)
+    key: env_pitch.decay_curve
+    name: "Pitch Dec Slp"
+    label: "DEC SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+  - id: 0x0305            # v1: CC::PITCH_ENV_SUSTAIN (was CC 67)
+    key: env_pitch.sustain
+    name: "Pitch Sustain"
+    label: "SUSTAIN"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+  - id: 0x0306            # v1: CC::PITCH_ENV_RELEASE (was CC 68)
+    key: env_pitch.release
+    name: "Pitch Release"
+    label: "RELEASE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 1, max: 11880, curve: log}
+    unit: "ms"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+  - id: 0x0307            # v1: CC::PITCH_RELEASE_CURVE (was CC 155)
+    key: env_pitch.release_curve
+    name: "Pitch Rel Slp"
+    label: "REL SLOPE"
+    type: continuous
+    widget: envelope
+    scope: patch
+    range: {min: 0.15, max: 5, curve: seg2, mid: 1}
+    unit: "slope"
+    default: 1
+    smooth_ms: 0
+    ui: {section: 6, group: 0}
+
+  # ---- [7] LFO 1 ----
+  - id: 0x0380            # v1: CC::LFO1_WAVEFORM (was CC 62)
+    key: lfo1.waveform
+    name: "LFO1 Wave"
+    label: "WAVE"
+    type: select
+    scope: patch
+    options: l_f_o_wave
+    default: 0
+    smooth_ms: 0
+    ui: {section: 7, group: 0}
+  - id: 0x0381            # v1: CC::LFO1_FREQ (was CC 54)
+    key: lfo1.freq
+    name: "LFO1 Rate"
+    label: "RATE"
+    type: continuous
+    scope: patch
+    range: {min: 0.03, max: 39, curve: log}
+    unit: "Hz"
+    default: 0.03
+    cc: 76              # curated performance CC (standard Vibrato Rate (Sound Ctrl 7))
+    smooth_ms: 0
+    ui: {section: 7, group: 0}
+  - id: 0x0382            # v1: CC::LFO1_DEPTH (was CC 55)
+    key: lfo1.depth
+    name: "LFO1 Depth"
+    label: "DEPTH"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 7, group: 0}
+  - id: 0x0383            # v1: CC::LFO1_SYNC (was CC 120)
+    key: lfo1.sync
+    name: "LFO1 Sync"
+    label: "SYNC"
+    type: select
+    scope: patch
+    options: timing_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 7, group: 0}
+  - id: 0x0384            # v1: CC::LFO1_PITCH_DEPTH (was CC 33)
+    key: lfo1.pitch_depth
+    name: "LFO1 Pitch"
+    label: "PITCH"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    cc: 77              # curated performance CC (standard Vibrato Depth (Sound Ctrl 8))
+    smooth_ms: 5
+    ui: {section: 7, group: 1}
+  - id: 0x0385            # v1: CC::LFO1_FILTER_DEPTH (was CC 34)
+    key: lfo1.filter_depth
+    name: "LFO1 Filter"
+    label: "FILTER"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 7, group: 1}
+  - id: 0x0386            # v1: CC::LFO1_PWM_DEPTH (was CC 35)
+    key: lfo1.pwm_depth
+    name: "LFO1 PWM"
+    label: "PWM"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 7, group: 1}
+  - id: 0x0387            # v1: CC::LFO1_AMP_DEPTH (was CC 36)
+    key: lfo1.amp_depth
+    name: "LFO1 Amp"
+    label: "AMP"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 7, group: 1}
+  - id: 0x0388            # v1: CC::LFO1_DESTINATION (was CC 56)
+    key: lfo1.destination
+    name: "LFO1 Dest"
+    label: "DEST"
+    type: select
+    scope: patch
+    options: l_f_o_dest
+    default: 0
+    smooth_ms: 0
+    ui: {section: 7, group: 2}
+  - id: 0x0389            # v1: CC::LFO1_DELAY (was CC 37)
+    key: lfo1.delay
+    name: "LFO1 Delay"
+    label: "DELAY"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    cc: 78              # curated performance CC (standard Vibrato Delay (Sound Ctrl 9))
+    smooth_ms: 5
+    ui: {section: 7, group: 2}
+  - id: 0x038A            # v2: LFO1 rate law select (2026-10-25)
+    key: lfo1.rate_law
+    name: "LFO1 Rate Law"
+    label: "RATE LAW"
+    type: select
+    scope: patch
+    options: lfo_rate_law
+    default: 1
+    smooth_ms: 0
+    ui: {section: 7, group: 0}
+    # JtRate (default) = the JT-8000 law, unchanged: LFO1 RATE is a log
+    # sweep 0.03..39 Hz (existing patches and the render baseline stay
+    # byte-identical).  JpRate = the JP-8000 law measured from JE-8086
+    # captures (lfo/lfo1-rate-capture-analysis-2026-10-25.md): the same
+    # knob position read through the JP curve, 0.049 Hz at 0, 3.23 Hz at
+    # 64, ~25 Hz at 127 (two log segments, knee at 64).  Free rate only:
+    # LFO1 SYNC divisions are unaffected; lfo2.rate_law is the LFO2 twin.
+    # lfo1.freq still stores and
+    # displays the JT-law Hz; with JpRate the engine reinterprets its knob
+    # position.
+
+  # ---- [8] LFO 2 ----
+  - id: 0x0400            # v1: CC::LFO2_WAVEFORM (was CC 63)
+    key: lfo2.waveform
+    name: "LFO2 Wave"
+    label: "WAVE"
+    type: select
+    scope: patch
+    options: l_f_o_wave
+    default: 1
+    smooth_ms: 0
+    ui: {section: 8, group: 0}
+  - id: 0x0401            # v1: CC::LFO2_FREQ (was CC 51)
+    key: lfo2.freq
+    name: "LFO2 Rate"
+    label: "RATE"
+    type: continuous
+    scope: patch
+    range: {min: 0.03, max: 39, curve: log}
+    unit: "Hz"
+    default: 0.03
+    smooth_ms: 0
+    ui: {section: 8, group: 0}
+  - id: 0x0402            # v1: CC::LFO2_DEPTH (was CC 52)
+    key: lfo2.depth
+    name: "LFO2 Depth"
+    label: "DEPTH"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 8, group: 0}
+  - id: 0x0403            # v1: CC::LFO2_SYNC (was CC 121)
+    key: lfo2.sync
+    name: "LFO2 Sync"
+    label: "SYNC"
+    type: select
+    scope: patch
+    options: timing_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 8, group: 0}
+  - id: 0x0404            # v1: CC::LFO2_PITCH_DEPTH (was CC 38)
+    key: lfo2.pitch_depth
+    name: "LFO2 Pitch"
+    label: "PITCH"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 8, group: 1}
+  - id: 0x0405            # v1: CC::LFO2_FILTER_DEPTH (was CC 39)
+    key: lfo2.filter_depth
+    name: "LFO2 Filter"
+    label: "FILTER"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 8, group: 1}
+  - id: 0x0406            # v1: CC::LFO2_PWM_DEPTH (was CC 40)
+    key: lfo2.pwm_depth
+    name: "LFO2 PWM"
+    label: "PWM"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 8, group: 1}
+  - id: 0x0407            # v1: CC::LFO2_AMP_DEPTH (was CC 57)
+    key: lfo2.amp_depth
+    name: "LFO2 Amp"
+    label: "AMP"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 8, group: 1}
+  - id: 0x0408            # v1: CC::LFO2_DESTINATION (was CC 53)
+    key: lfo2.destination
+    name: "LFO2 Dest"
+    label: "DEST"
+    type: select
+    scope: patch
+    options: l_f_o_dest
+    default: 0
+    smooth_ms: 0
+    ui: {section: 8, group: 2}
+  - id: 0x0409            # v1: CC::LFO2_DELAY (was CC 64)
+    key: lfo2.delay
+    name: "LFO2 Delay"
+    label: "DELAY"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 8, group: 2}
+  - id: 0x040A            # NEW: mod-wheel routing switch for LFO2 (JP-8000 authentic)
+    key: lfo2.mod_wheel
+    name: "LFO2 ModWhl"
+    label: "MOD WHL"
+    type: toggle
+    scope: patch
+    default: true         # ON = JP-8000 behaviour: wheel scales LFO2 depth
+    smooth_ms: 0          # a switch never smooths
+    ui: {section: 8, group: 2}
+  - id: 0x040B            # v2: LFO2 rate law select (2026-10-25)
+    key: lfo2.rate_law
+    name: "LFO2 Rate Law"
+    label: "RATE LAW"
+    type: select
+    scope: patch
+    options: lfo_rate_law
+    default: 1
+    smooth_ms: 0
+    ui: {section: 8, group: 0}
+    # Twin of lfo1.rate_law.  JpRate uses the JE-8086 LFO1 curve: the JP-8000
+    # LFO2 rate has NOT been captured yet and is assumed to share it (confirm
+    # with an LFO2 capture; the table lives in JpLfoRate).  Free rate only.
+
+  # ---- [9] Effects ----
+  - id: 0x0480            # v1: CC::FX_BASS_GAIN (was CC 99)
+    key: fx.bass_gain
+    name: "Bass"
+    label: "BASS"
+    # JP panel steps -64..+63, 0 = flat (sign-off 2026-10-23, 5a).  The engine
+    # derives the step from norm on the same lattice as the int display;
+    # the measured JP shelf law lives in FxChain::computeTone().
+    type: int
+    scope: patch_shared
+    range: {min: -64, max: 63, curve: lin}
+    unit: ""
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 9, group: 0, control: pot}
+  - id: 0x0481            # v1: CC::FX_TREBLE_GAIN (was CC 100)
+    key: fx.treble_gain
+    name: "Treble"
+    label: "TREBLE"
+    # JP panel steps -64..+63, 0 = flat (sign-off 2026-10-23, 5a).  The engine
+    # derives the step from norm on the same lattice as the int display;
+    # the measured JP shelf law lives in FxChain::computeTone().
+    type: int
+    scope: patch_shared
+    range: {min: -64, max: 63, curve: lin}
+    unit: ""
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 9, group: 0, control: pot}
+  - id: 0x0482            # v1: CC::FX_DRIVE (was CC 16)
+    key: fx.drive
+    name: "Drive"
+    label: "DRIVE"
+    # Drive AMOUNT 0..1, 0 = off (sign-off 2026-10-24, was Select OFF/Soft/Hard).
+    # Old patches keep their norm: Off -> 0, Soft -> 0.5, Hard -> 1.0.
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 20
+    ui: {section: 9, group: 0}
+  - id: 0x0483            # v1: CC::FX_MOD_EFFECT (was CC 103)
+    key: fx.mod_effect
+    name: "Mod FX"
+    label: "MOD TYPE"
+    type: select
+    scope: patch_shared
+    options: f_x_mod_effect
+    default: 0
+    smooth_ms: 0
+    ui: {section: 9, group: 1}
+  - id: 0x0484            # v1: CC::FX_MOD_MIX (was CC 104)
+    key: fx.mod_mix
+    name: "Mod Mix"
+    label: "MOD MIX"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    cc: 93              # curated performance CC (standard Effects 3 (Chorus) Depth)
+    smooth_ms: 5
+    ui: {section: 9, group: 1}
+  - id: 0x0485            # v1: CC::FX_MOD_RATE (was CC 105)
+    key: fx.mod_rate
+    name: "Mod Rate"
+    label: "MOD RATE"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    # N1 (2026-10-22): default 0 = "use the preset's own rate".  It was 0.5,
+    # which SynthCore maps to setModRate(0.5 * 20) = a 10 Hz OVERRIDE, so every
+    # v1 chorus/flanger/phaser preset ran at 10 Hz unless the knob was moved.
+    # Saved patches keep their stored value.  The JP types ignore this knob.
+    default: 0
+    smooth_ms: 5
+    ui: {section: 9, group: 1}
+  - id: 0x0486            # v1: CC::FX_MOD_FEEDBACK (was CC 106)
+    key: fx.mod_feedback
+    name: "Mod FB"
+    label: "MOD FB"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 9, group: 1}
+  - id: 0x0487            # v1: CC::FX_JPFX_DELAY_EFFECT (was CC 107)
+    key: fx.delay_effect
+    name: "Delay FX"
+    label: "DLY TYPE"
+    type: select
+    scope: patch_shared
+    options: f_x_delay_effect
+    default: 0
+    smooth_ms: 0
+    ui: {section: 9, group: 2}
+  - id: 0x0488            # v1: CC::FX_JPFX_DELAY_TIME (was CC 110)
+    key: fx.delay_time
+    name: "Delay Time"
+    label: "DLY TIME"
+    type: continuous
+    scope: patch_shared
+    # T2: this is now the FREE-RATE FALLBACK, used only while fx.delay_sync ==
+    # Free — the same idiom as lfo*.free_hz and arp.free_hz.  visible_when
+    # hides it on the panels while a division is selected, so the knob never
+    # shows a time the engine is not using.
+    #
+    # S3/C2: log sweep 10 ms .. 650 ms, mirroring FxChain::kMinDelayMs /
+    # kMaxDelayMs (a static_assert in SynthCore.cpp fails the build if these
+    # drift apart).  preenFM3 port: 650 ms, because the delay lines are 650 ms
+    # long; upstream used 10 s, which no factory program needs (the longest is
+    # 1056 ms and only one exceeds 650 ms).  Replaces a bare 0..1 "norm" whose scale was duplicated as
+    # a hardcoded 1500.0f in SynthCore::applyParam.  preenFM3 port: the default
+    # is 600 ms, which is inside the new 650 ms ceiling (upstream's 750 ms is
+    # not, and would normalise to the very top of the knob).
+    range: {min: 10, max: 650, curve: log}
+    unit: "ms"
+    default: 600
+    smooth_ms: 5
+    visible_when: {param: fx.delay_sync, is: "Free"}
+    ui: {section: 9, group: 2}
+  - id: 0x0489            # v1: CC::FX_JPFX_DELAY_MIX (was CC 108)
+    key: fx.delay_mix
+    name: "Delay Mix"
+    label: "DLY MIX"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    cc: 94              # curated performance CC (Effects 4 Depth slot - delay mix (perf-based))
+    smooth_ms: 5
+    ui: {section: 9, group: 2}
+  - id: 0x048A            # v1: CC::FX_JPFX_DELAY_FEEDBACK (was CC 109)
+    key: fx.delay_feedback
+    name: "Delay FB"
+    label: "DLY FB"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 9, group: 2}
+  - id: 0x048B            # v1: CC::FX_DELAY_SYNC (was CC 122)
+    key: fx.delay_sync
+    name: "Delay Sync"
+    label: "DLY SYNC"
+    type: select
+    scope: patch_shared
+    options: timing_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 9, group: 2}
+  - id: 0x048C            # v1: CC::FX_DRY_MIX (was CC 74)
+    key: fx.dry_mix
+    name: "Dry Mix"
+    label: "DRY"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    # 2a (JP capture gap analysis 2026-10-22): default 0 so a new patch runs
+    # the chain SERIALLY like the JP (the chain already passes the dry signal
+    # through every stage).  At 1 the bus dry ADDS to that pass-through, which
+    # is the +5.8 dB jump measured on engaging any FX stage.  Saved patches
+    # keep their stored value.
+    default: 0
+    smooth_ms: 5
+    ui: {section: 9, group: 4}
+  - id: 0x048D            # v1: CC::FX_JPFX_MIX (was CC 76)
+    key: fx.jpfx_mix
+    name: "JPFX Mix"
+    label: "JPFX"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1
+    smooth_ms: 5
+    ui: {section: 9, group: 4}
+
+  # ---- D4: tape-delay engine -------------------------------------------------
+  # Everything below is INERT while fx.delay_engine == Digital.  FxChain caches
+  # one bool at block rate and the per-sample tape work sits behind it, so the
+  # Digital path costs a single predictable branch and is bit-for-bit what it
+  # was before D4 (the render baseline proves this, not just the intent).
+  - id: 0x048E
+    key: fx.delay_engine
+    name: "Delay Engine"
+    label: "DLY ENG"
+    type: select
+    scope: patch_shared
+    options: delay_engine
+    default: 0            # Digital — default patch unchanged
+    smooth_ms: 0
+    ui: {section: 9, group: 3}
+  - id: 0x048F
+    key: fx.delay_tone
+    name: "Delay Tone"
+    label: "DLY TONE"
+    type: continuous
+    scope: patch_shared
+    # One-pole LP INSIDE the feedback loop, so each repeat is darker than the
+    # last — the single most recognisable tape-delay behaviour.  A shelf outside
+    # the loop would darken the wet signal once and never progress.
+    # 12 kHz is effectively open at 44.1 kHz, which is why it is the default.
+    range: {min: 500, max: 12000, curve: log}
+    unit: "Hz"
+    default: 12000
+    smooth_ms: 20
+    visible_when: {param: fx.delay_engine, is: "Tape"}
+    ui: {section: 9, group: 3}
+  - id: 0x0490
+    key: fx.delay_sat
+    name: "Delay Saturation"
+    label: "DLY SAT"
+    type: continuous
+    scope: patch_shared
+    # Drive into a cubic soft-clip in the feedback path, gain-compensated so the
+    # control changes TIMBRE and not level.  Also acts as the runaway limiter a
+    # real tape loop has: repeats compress instead of clipping at high feedback.
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 20
+    visible_when: {param: fx.delay_engine, is: "Tape"}
+    ui: {section: 9, group: 3}
+  - id: 0x0491
+    key: fx.delay_wow
+    name: "Delay Wow"
+    label: "DLY WOW"
+    type: continuous
+    scope: patch_shared
+    # Slow capstan drift (~0.7 Hz).  Depth is a FRACTION of the delay time, as
+    # on real tape where wow is a speed error — but clamped in absolute ms
+    # (see FxChain::kWowMaxMs), or a 10 s delay would swing by a third of a
+    # second and sound seasick rather than vintage.
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 20
+    visible_when: {param: fx.delay_engine, is: "Tape"}
+    ui: {section: 9, group: 3}
+  - id: 0x0492
+    key: fx.delay_flutter
+    name: "Delay Flutter"
+    label: "DLY FLUT"
+    type: continuous
+    scope: patch_shared
+    # Fast scrape flutter (~7.3 Hz), deliberately not an integer multiple of the
+    # wow rate so the two never lock into a repeating pattern.  Shallower than
+    # wow by design — kFlutterMaxMs is a fraction of kWowMaxMs.
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 20
+    visible_when: {param: fx.delay_engine, is: "Tape"}
+    ui: {section: 9, group: 3}
+
+  # ---- [10] Velocity ----
+  - id: 0x0493
+    key: fx.delay_wow_rate
+    name: "Delay Wow Rate"
+    label: "DLY WOWR"
+    type: continuous
+    scope: patch_shared
+    # Capstan rate.  Exposed because it changes the CHARACTER far more than the
+    # depth does: below ~0.5 Hz it is a seasick drift, around 1 Hz it is a
+    # classic echo wobble, above ~2 Hz it starts to sound like chorus.  Depth is
+    # specified in cents (see FxChain::kWowMaxCents), so changing this does NOT
+    # change how much wobble you hear — only how fast it moves.
+    range: {min: 0.2, max: 3.0, curve: log}
+    unit: "Hz"
+    default: 0.7
+    smooth_ms: 20
+    visible_when: {param: fx.delay_engine, is: "Tape"}
+    ui: {section: 9, group: 3}
+  - id: 0x0500            # v1: CC::VELOCITY_AMP_SENS (was CC 10)
+    key: velocity.amp_sens
+    name: "Vel Amp"
+    label: "AMP"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.0        # Pass-8 hand-edit re-synced: v1 boot state is 0.0 = linear velocity (VoiceBlock.h:368)
+    smooth_ms: 0   # latched at note-on (Voice.cpp:84), so a slew can never
+    # run: the value is read once and held as per-note DC.  A non-zero
+    # smooth_ms here claimed a smoothing that was physically impossible.
+    ui: {section: 10, group: 0}
+  - id: 0x0501            # v1: CC::VELOCITY_FILTER_SENS (was CC 11)
+    key: velocity.filter_sens
+    name: "Vel Filter"
+    label: "FILTER"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0   # latched at note-on (Voice.cpp:97), so a slew can never
+    # run: the value is read once and held as per-note DC.  A non-zero
+    # smooth_ms here claimed a smoothing that was physically impossible.
+    ui: {section: 10, group: 0}
+  - id: 0x0502            # v1: CC::VELOCITY_ENV_SENS (was CC 12)
+    key: velocity.env_sens
+    name: "Vel Env"
+    label: "ENV"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0   # latched at note-on (Voice.cpp:101), so a slew can never
+    # run: the value is read once and held as per-note DC.  A non-zero
+    # smooth_ms here claimed a smoothing that was physically impossible.
+    ui: {section: 10, group: 0}
+
+  # ---- [11] Performance ----
+  - id: 0x0580            # v1: CC::GLIDE_ENABLE (was CC 81)
+    key: glide.enable
+    name: "Glide"
+    label: "ON"
+    type: toggle
+    scope: patch
+    default: false
+    smooth_ms: 0
+    cc: 65              # curated performance CC (brief §5.1)
+    ui: {section: 11, group: 0}
+  - id: 0x0581            # v1: CC::GLIDE_TIME (was CC 82)
+    key: glide.time
+    name: "Glide Time"
+    label: "TIME"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    cc: 5              # curated performance CC (brief §5.1)
+    ui: {section: 11, group: 0}
+  - id: 0x0582            # v1: CC::POLY_MODE (was CC 14)
+    key: voice.poly_mode
+    name: "Poly Mode"
+    label: "MODE"
+    type: select
+    scope: patch
+    options: poly_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 11, group: 1}
+  - id: 0x0583            # v1: CC::UNISON_DETUNE (was CC 15)
+    key: voice.unison_detune
+    name: "Unison Det"
+    label: "UNI DET"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    cc: 18              # curated performance CC (General Purpose 3 - unison detune (perf-based))
+    smooth_ms: 5
+    ui: {section: 11, group: 1}
+  - id: 0x0584            # v1: CC::PITCH_BEND_RANGE (was CC 127) — the UP range since 2026-10-31 (down: 0x0588)
+    key: voice.bend_range
+    name: "Bend Range"
+    label: "BEND"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 24, curve: lin}
+    unit: "st"
+    # v1's CC-12 default landed at 2.2677 st through the 0..24 curve — the
+    # intent was clearly the MIDI-standard ±2 semitones, which 7-bit CC could
+    # not express exactly.  Rounded to 2.0 (signed off, July 2026).
+    default: 2.0
+    smooth_ms: 0
+    ui: {section: 11, group: 2}
+  - id: 0x0585            # v1: CC::AMP_MOD_FIXED_LEVEL (was CC 90)
+    key: voice.amp_level
+    name: "Amp Level"
+    label: "AMP LVL"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1
+    smooth_ms: 5
+    ui: {section: 11, group: 2}
+  - id: 0x0586            # v2: NEW — poly-glide seeding model (no v1 counterpart)
+    key: glide.mode
+    name: "Glide Mode"
+    label: "GLIDE"
+    type: select
+    scope: patch
+    options: glide_mode
+    default: 0            # Cascade — existing behaviour, default patch unchanged
+    smooth_ms: 0
+    ui: {section: 11, group: 2}
+  # LEGATO switch (bass-seq Phase 2, decision 8).  Mono/Unison only: a key
+  # pressed while another is held moves the pitch WITHOUT restarting the
+  # envelopes (and the glide, if armed, slides it).  In Mono the return to a
+  # still-held key on release is legato too.  OFF = v1 behaviour exactly, so
+  # the default patch is unchanged.  The bass sequencer's SLIDE steps always
+  # move legato whatever this switch says.
+  - id: 0x0587            # section 11, index 7
+    key: voice.legato
+    name: "Legato"
+    label: "LEGATO"
+    type: toggle
+    scope: patch
+    default: false
+    smooth_ms: 0
+    ui: {section: 11, group: 1}
+  - id: 0x0588            # section 11, index 8 (2026-10-31)
+    key: voice.bend_range_down
+    name: "Bend Range Down"
+    label: "BEND DN"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 24, curve: lin}
+    unit: "st"
+    # The JP-8000 has independent up/down bend ranges (JE-8086 scene 19:
+    # up and down measured independently, 0..24 st).  voice.bend_range is the
+    # UP range; this is the DOWN range.  Default 2.0 = the up default, so a
+    # default patch bends exactly as before.  A patch saved with a custom up
+    # range now bends DOWN by this value (2 st) until it is set.
+    default: 2.0
+    smooth_ms: 0
+    ui: {section: 11, group: 2}
+  - id: 0x0589            # section 11, index 9 (2026-10-31, sign-off 1a)
+    key: voice.env_law
+    name: "Envelope Law"
+    label: "ENV LAW"
+    type: select
+    scope: patch
+    options: env_law
+    default: 1
+    smooth_ms: 0
+    ui: {section: 11, group: 2}
+    # JtEnv (default) = the JT-8000 envelopes, unchanged: times in ms, shaped
+    # by the *_curve slopes (existing patches and the render baseline stay
+    # byte-identical).  JpEnv = the JP-8000 law measured on the JE-8086
+    # (fm1-port scenes 17/18/19): every envelope TIME knob position (byte/127)
+    # is read through one measured tau table (JpEnvLaw); decay/release are
+    # exponential, attack charges toward 1.25 x full and stops at full, and
+    # LFO1 DELAY becomes the JP's LFO1 FADE (the same attack generator on the
+    # LFO1 depth).  Applies to the amp, filter and pitch envelopes together;
+    # the *_curve slopes are ignored under JpEnv.  JP imports select JpEnv.
+  # ---- [12] BPM Clock ----
+  - id: 0x0600            # v1: CC::BPM_CLOCK_SOURCE (was CC 118)
+    key: clock.clock_source
+    name: "Clock Src"
+    label: "SRC"
+    type: select
+    scope: performance
+    options: clock_source
+    default: 0
+    smooth_ms: 0
+    ui: {section: 12, group: 0}
+  - id: 0x0601            # v1: CC::BPM_TEMPO (was CC 119)
+    key: clock.tempo
+    name: "BPM"
+    label: "BPM"
+    type: continuous
+    scope: performance
+    range: {min: 40, max: 300, curve: lin}
+    unit: "BPM"
+    default: 170
+    smooth_ms: 0
+    ui: {section: 12, group: 0}
+
+  # ---- [13] Step Sequencer ----
+  - id: 0x0680            # v1: CC::SEQ_ENABLE (was CC 2)
+    key: seq.enable
+    name: "Seq Enable"
+    label: "ON"
+    type: toggle
+    scope: patch_shared
+    default: false
+    smooth_ms: 0
+    ui: {section: 13, group: 0}
+  - id: 0x0681            # v1: CC::SEQ_STEPS (was CC 3)
+    key: seq.steps
+    name: "Seq Steps"
+    label: "STEPS"
+    # type:int (defect F): displays as a whole number of steps, not a
+    # percentage. The wire mapping is bit-identical to the firmware's
+    # long-standing decode `1 + lroundf(norm * 15)` (SynthCore.cpp), so
+    # existing patches decode to the same step count. Default 9 preserves the
+    # previous effective default (norm 0.5 -> 9 steps).
+    type: int
+    scope: patch_shared
+    range: {min: 1, max: 16, curve: lin}
+    unit: ""
+    default: 9
+    smooth_ms: 0
+    ui: {section: 13, group: 0}
+  - id: 0x0682            # v1: CC::SEQ_GATE_LENGTH (was CC 4)
+    key: seq.gate_length
+    name: "Seq Gate"
+    label: "GATE"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 5
+    ui: {section: 13, group: 0}
+  - id: 0x0683            # v1: CC::SEQ_SLIDE (was CC 5)
+    key: seq.slide
+    name: "Seq Slide"
+    label: "SLIDE"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 13, group: 0}
+  - id: 0x0684            # v1: CC::SEQ_DIRECTION (was CC 6)
+    key: seq.direction
+    name: "Seq Dir"
+    label: "DIR"
+    type: select
+    scope: patch_shared
+    options: seq_dir
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 1}
+  - id: 0x0685            # v1: CC::SEQ_DESTINATION (was CC 9)
+    key: seq.destination
+    name: "Seq Dest"
+    label: "DEST"
+    type: select
+    scope: patch_shared
+    options: seq_dest
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 1}
+  - id: 0x0686            # v1: CC::SEQ_DEPTH (was CC 8)
+    key: seq.depth
+    name: "Seq Depth"
+    label: "DEPTH"
+    type: continuous
+    scope: patch_shared
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 13, group: 1}
+  - id: 0x0687            # v1: CC::SEQ_RETRIGGER (was CC 13)
+    key: seq.retrigger
+    name: "Seq Retrig"
+    label: "RETRIG"
+    type: toggle
+    scope: patch_shared
+    default: false
+    smooth_ms: 0
+    ui: {section: 13, group: 1}
+  - id: 0x0688            # v1: CC::SEQ_RATE (was CC 7)
+    key: seq.rate
+    name: "Seq Rate"
+    label: "RATE"
+    type: continuous
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 5
+    # D-6 closed: seq.rate is now the FREE-RATE FALLBACK, used only while
+    # seq.timing_mode == Free — the lfo*.free_hz / fx.delay_time idiom.  Hidden
+    # on the panels while a division is selected, so the knob never shows a
+    # rate the engine is not using.
+    visible_when: {param: seq.timing_mode, is: "Free"}
+    ui: {section: 13, group: 2}
+  - id: 0x0689            # v1: CC::SEQ_TIMING_MODE (was CC 116)
+    key: seq.timing_mode
+    name: "Seq Sync"
+    label: "SYNC"
+    type: select
+    scope: patch_shared
+    options: timing_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 2}
+  - id: 0x068A            # v1: CC::SEQ_STEP_SELECT (was CC 17)
+    key: seq.step_select
+    name: "Step Select"
+    label: "SEL"
+    # type:int — displayed 1..16 (musicians count from 1); the engine's
+    # internal index stays 0..15 via its own `lroundf(norm * 15)`. Norm 0 is
+    # exactly step 1 / index 0 on both ends.
+    type: int
+    widget: grid
+    scope: patch_shared
+    range: {min: 1, max: 16, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x068B            # v1: CC::SEQ_STEP_VALUE (was CC 18)
+    key: seq.step_value
+    name: "Step Value"
+    label: "VAL"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+
+  # ---- [13] Step Sequencer — AUX LANE (Stage B) ----------------------------
+  # A second modulation lane sharing the gate lane's clock: same step position,
+  # rate, direction, gate timing and slide.  It contributes ONLY its own step
+  # values, depth and destination.  Off by default (dest None, depth 0), so the
+  # default patch stays byte-identical.  Pan/DelaySend/Drive are inert until
+  # Stages C/D (see seq_aux_dest note + DEFERRALS_LEDGER D-B1).
+  - id: 0x068C
+    key: seq.aux_destination
+    name: "Seq Aux Dest"
+    label: "AUX DEST"
+    type: select
+    scope: patch_shared
+    options: seq_aux_dest
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x068D
+    key: seq.aux_depth
+    name: "Seq Aux Depth"
+    label: "AUX DEP"
+    type: continuous
+    scope: patch_shared
+    range: {min: -1, max: 1, curve: lin}
+    unit: "norm"
+    bipolar_display: true
+    default: 0
+    smooth_ms: 5
+    ui: {section: 13, group: 4}
+  - id: 0x068E
+    key: seq.aux_step_select
+    name: "Aux Step Select"
+    label: "AUX SEL"
+    # Same 1..16 display / 0..15 internal convention as seq.step_select.
+    type: int
+    widget: grid
+    scope: patch_shared
+    range: {min: 1, max: 16, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x068F
+    key: seq.aux_step_value
+    name: "Aux Step Value"
+    label: "AUX VAL"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+
+  # ---- [13] Step Sequencer — EXPLICIT STEP ARRAYS -------------------------
+  # WHY THESE EXIST.  The original design addressed steps through a CURSOR
+  # (seq.step_select then seq.step_value), which meant the store held ONE
+  # scalar for a sixteen-value pattern.  Consequences: a patch saved the last
+  # edited step instead of the pattern, a full resync sent one value, and two
+  # editors could never agree on what the pattern was.  These 32 parameters
+  # give every step its own permanent ParamID, so the pattern is ordinary
+  # parameter state — saved, broadcast and resynced like any knob.
+  #
+  # The cursor parameters (seq.step_select / seq.step_value and their aux
+  # twins) are RETAINED because ParamIDs are permanent, but the engine now
+  # IGNORES them.  See DEFERRALS_LEDGER.md.
+  #
+  # Defaults are 0.0 (no modulation), matching the engine's own zero-filled
+  # step array.  seq.depth defaults to 0 as well, so the pattern is silent at
+  # the default patch whatever these hold.
+  - id: 0x0690
+    key: seq.step_1
+    name: "Seq Step 1"
+    label: "S1"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0691
+    key: seq.step_2
+    name: "Seq Step 2"
+    label: "S2"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0692
+    key: seq.step_3
+    name: "Seq Step 3"
+    label: "S3"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0693
+    key: seq.step_4
+    name: "Seq Step 4"
+    label: "S4"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0694
+    key: seq.step_5
+    name: "Seq Step 5"
+    label: "S5"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0695
+    key: seq.step_6
+    name: "Seq Step 6"
+    label: "S6"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0696
+    key: seq.step_7
+    name: "Seq Step 7"
+    label: "S7"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0697
+    key: seq.step_8
+    name: "Seq Step 8"
+    label: "S8"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0698
+    key: seq.step_9
+    name: "Seq Step 9"
+    label: "S9"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x0699
+    key: seq.step_10
+    name: "Seq Step 10"
+    label: "S10"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x069A
+    key: seq.step_11
+    name: "Seq Step 11"
+    label: "S11"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x069B
+    key: seq.step_12
+    name: "Seq Step 12"
+    label: "S12"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x069C
+    key: seq.step_13
+    name: "Seq Step 13"
+    label: "S13"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x069D
+    key: seq.step_14
+    name: "Seq Step 14"
+    label: "S14"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x069E
+    key: seq.step_15
+    name: "Seq Step 15"
+    label: "S15"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+  - id: 0x069F
+    key: seq.step_16
+    name: "Seq Step 16"
+    label: "S16"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 3}
+
+  # Aux-lane step array — same clock and position as the gate lane, its own
+  # sixteen values.
+  - id: 0x06A0
+    key: seq.aux_step_1
+    name: "Seq Aux Step 1"
+    label: "A1"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A1
+    key: seq.aux_step_2
+    name: "Seq Aux Step 2"
+    label: "A2"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A2
+    key: seq.aux_step_3
+    name: "Seq Aux Step 3"
+    label: "A3"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A3
+    key: seq.aux_step_4
+    name: "Seq Aux Step 4"
+    label: "A4"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A4
+    key: seq.aux_step_5
+    name: "Seq Aux Step 5"
+    label: "A5"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A5
+    key: seq.aux_step_6
+    name: "Seq Aux Step 6"
+    label: "A6"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A6
+    key: seq.aux_step_7
+    name: "Seq Aux Step 7"
+    label: "A7"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A7
+    key: seq.aux_step_8
+    name: "Seq Aux Step 8"
+    label: "A8"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A8
+    key: seq.aux_step_9
+    name: "Seq Aux Step 9"
+    label: "A9"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06A9
+    key: seq.aux_step_10
+    name: "Seq Aux Step 10"
+    label: "A10"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06AA
+    key: seq.aux_step_11
+    name: "Seq Aux Step 11"
+    label: "A11"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06AB
+    key: seq.aux_step_12
+    name: "Seq Aux Step 12"
+    label: "A12"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06AC
+    key: seq.aux_step_13
+    name: "Seq Aux Step 13"
+    label: "A13"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06AD
+    key: seq.aux_step_14
+    name: "Seq Aux Step 14"
+    label: "A14"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06AE
+    key: seq.aux_step_15
+    name: "Seq Aux Step 15"
+    label: "A15"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+  - id: 0x06AF
+    key: seq.aux_step_16
+    name: "Seq Aux Step 16"
+    label: "A16"
+    type: continuous
+    widget: grid
+    scope: patch_shared
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 0
+    ui: {section: 13, group: 4}
+
+  # ---- [13] Step Sequencer — BIPOLAR STEP INTERPRETATION ------------------
+  # OFF (default): a step reads 0..1 and the depth sign chooses the direction,
+  # so the pattern can only depart from base in ONE direction.  ON: a step
+  # reads (2v - 1), so 0.5 is the centre and a single pattern can go both
+  # above and below base — the only way an aux Pan lane can sweep L<->R
+  # rather than centre->one side.  Default OFF keeps existing patches sounding
+  # exactly as they did.
+  - id: 0x06B0
+    key: seq.step_bipolar
+    name: "Seq Step Bipolar"
+    label: "BIPOL"
+    type: toggle
+    scope: patch_shared
+    default: false
+    smooth_ms: 0
+    ui: {section: 13, group: 1}
+  - id: 0x06B1
+    key: seq.aux_bipolar
+    name: "Seq Aux Bipolar"
+    label: "AUX BIP"
+    type: toggle
+    scope: patch_shared
+    default: false
+    smooth_ms: 0
+    ui: {section: 13, group: 1}
+
+  # ---- [14] Voice Mode ----
+  - id: 0x0700            # v1: CC::PERF_MODE (was CC 140)
+    key: perf.mode
+    name: "Perf Mode"
+    label: "MODE"
+    type: select
+    scope: performance
+    options: perf_mode
+    default: 0
+    smooth_ms: 0
+    ui: {section: 14, group: 0}
+  - id: 0x0701            # v1: CC::PERF_EDIT_TARGET (was CC 144)
+    key: perf.edit_target
+    name: "Edit Target"
+    label: "EDIT"
+    type: select
+    scope: performance
+    options: edit_target
+    default: 0
+    smooth_ms: 0
+    ui: {section: 14, group: 0}
+  - id: 0x0702            # v1: CC::PERF_MIDI_CHANNEL_A (was CC 145)
+    key: perf.midi_channel_a
+    name: "MIDI Ch A"
+    label: "CH A"
+    type: select
+    scope: performance
+    options: midi_channel
+    default: 0            # Ch 1
+    smooth_ms: 0
+    ui: {section: 14, group: 0}
+  - id: 0x0703            # v1: CC::PERF_MIDI_CHANNEL_B (was CC 146)
+    key: perf.midi_channel_b
+    name: "MIDI Ch B"
+    label: "CH B"
+    type: select
+    scope: performance
+    options: midi_channel
+    default: 1            # Ch 2  (was 0.125984 == 16/127, a v1 CC-math artefact)
+    smooth_ms: 0
+    ui: {section: 14, group: 0}
+  - id: 0x0704            # v1: CC::PERF_VOICE_SPLIT (was CC 141)
+    key: perf.voice_split
+    name: "Voice Split"
+    label: "VOICES"
+    type: select
+    scope: performance
+    options: voice_split
+    default: 3            # 4+4
+    smooth_ms: 0
+    ui: {section: 14, group: 1}
+  - id: 0x0705            # v1: CC::PERF_SPLIT_NOTE (was CC 142)
+    key: perf.split_note
+    name: "Split Point"
+    label: "SPLIT"
+    type: continuous
+    scope: performance
+    range: {min: 0, max: 127, curve: lin}
+    unit: "note"
+    default: 60
+    smooth_ms: 0
+    ui: {section: 14, group: 1}
+  - id: 0x0706            # v1: CC::PERF_BALANCE (was CC 143)
+    key: perf.balance
+    name: "Layer Bal"
+    label: "BALANCE"
+    # CONTINUOUS crossfade, 0..127 with 64 = centre — the JP-8000 performance
+    # header carries balance as a 7-bit value (byte 29), so a 3-way selector
+    # could only ever quantise it and throw the crossfade away.
+    #
+    # The law is "full at centre": layer A is at unity for 0..64 and fades to
+    # silence by 127, layer B mirrors it.  Centre therefore means BOTH layers
+    # at unity, which is exactly the pre-Performance behaviour and is what lets
+    # the engine skip its mixing stage entirely at the default value.
+    type: continuous
+    scope: performance
+    range: {min: 0, max: 127, curve: lin}
+    unit: ""
+    default: 64           # centre — both layers at unity
+    smooth_ms: 0          # the engine ramps this itself, per sample
+    ui: {section: 14, group: 1}
+
+  # ---- [15] Global Reverb ----
+  - id: 0x0780            # v1: CC::FX_REVERB_SIZE (was CC 70)
+    key: reverb.size
+    name: "Rev Size"
+    label: "SIZE"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.0        # Phase-5 sign-off: all reverb defaults 0.0 (PHASE5_REVERB_SPEC.md Q1)
+    smooth_ms: 5
+    ui: {section: 15, group: 0}
+  - id: 0x0781            # v1: CC::FX_REVERB_DAMP (was CC 71)
+    key: reverb.damp
+    name: "Rev Hi Damp"
+    label: "HI DMP"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.0        # Phase-5 sign-off: all reverb defaults 0.0 (PHASE5_REVERB_SPEC.md Q1)
+    smooth_ms: 5
+    ui: {section: 15, group: 0}
+  - id: 0x0782            # v1: CC::FX_REVERB_LODAMP (was CC 93)
+    key: reverb.lodamp
+    name: "Rev Lo Damp"
+    label: "LO DMP"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.0        # Phase-5 sign-off: all reverb defaults 0.0 (PHASE5_REVERB_SPEC.md Q1)
+    smooth_ms: 5
+    ui: {section: 15, group: 0}
+  - id: 0x0783            # v1: CC::FX_REVERB_MIX (was CC 75)
+    key: reverb.mix
+    name: "Rev Mix"
+    label: "MIX"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.0        # Phase-5 sign-off: all reverb defaults 0.0 (PHASE5_REVERB_SPEC.md Q1)
+    cc: 91              # curated performance CC (standard Effects 1 (Reverb) Depth)
+    smooth_ms: 5
+    ui: {section: 15, group: 0}
+  - id: 0x0784            # v1: CC::FX_REVERB_BYPASS (was CC 94)
+    key: reverb.bypass
+    name: "Rev Bypass"
+    label: "BYPASS"
+    type: toggle
+    scope: global
+    default: false
+    smooth_ms: 0
+    ui: {section: 15, group: 0}
+  - id: 0x0785            # v1: CC::FX_REVERB_SHIMMER (was CC 95)
+    key: reverb.shimmer
+    name: "Rev Shimmer"
+    label: "SHIMMER"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    # Split out of the plate: the octave-up shifters now live only in the
+    # Shimmer algorithm, so this control is meaningless on any other one.
+    visible_when: {param: reverb.algorithm, is: "Shimmer"}
+    ui: {section: 15, group: 1}
+  - id: 0x0786            # v1: CC::FX_REVERB_FREEZE (was CC 96)
+    key: reverb.freeze
+    name: "Rev Freeze"
+    label: "FREEZE"
+    type: toggle
+    scope: global
+    default: false
+    smooth_ms: 0
+    ui: {section: 15, group: 1}
+  - id: 0x0787            # v1: CC::FX_REVERB_LOWPASS (was CC 97)
+    key: reverb.lowpass
+    name: "Rev Lo Pass"
+    label: "LO PASS"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.0        # Phase-5 sign-off: all reverb defaults 0.0 (PHASE5_REVERB_SPEC.md Q1)
+    smooth_ms: 5
+    ui: {section: 15, group: 1}
+  - id: 0x0788            # v1: CC::FX_REVERB_HIPASS (was CC 98)
+    key: reverb.hipass
+    name: "Rev Hi Pass"
+    label: "HI PASS"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0
+    smooth_ms: 5
+    ui: {section: 15, group: 1}
+
+  # ---- [16] Master (NEW in v2 — covered by brief §5.1 sign-off) ----
+  - id: 0x0789
+    key: reverb.algorithm
+    name: "Reverb Algorithm"
+    label: "REV ALGO"
+    type: select
+    scope: global
+    options: reverb_algo
+    # Plate is the default so the render baseline and every existing patch keep
+    # the reverb they were written against.  Only ONE algorithm is processed at
+    # a time; the rest are memory, not cycles.
+    default: 0
+    smooth_ms: 0
+    ui: {section: 15, group: 1}
+  - id: 0x0800            # section 16, index 0
+    key: master.volume
+    name: "Master Volume"
+    label: "VOLUME"
+    type: continuous
+    scope: global
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.8
+    smooth_ms: 20
+    cc: 7               # standard MIDI Channel Volume
+    ui: {section: 16, group: 0}
+  - id: 0x0801            # section 16, index 1
+    key: master.usb_return_level
+    name: "USB Return Level"
+    label: "USB RTN"
+    type: continuous
+    scope: global
+    # Level of the DAW/laptop audio arriving over USB (AudioInputUSB) mixed
+    # into the physical output (I2S DAC + USB-host sink) on return-mixer ch1.
+    # Monitor-only: never reaches the USB record path (gUsbOut), so no loop.
+    # Read by main.cpp loop() via ID::MASTER_USB_RETURN_LEVEL; 0 = muted.
+    # Not part of the synth engine (SynthCore ignores it).
+    # Restored 2026-10-22: main.cpp read 0x0801 since a0546ed but the entry
+    # was never in this file, so get() returned 0.0f and muted the return.
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 20
+    ui: {section: 16, group: 0}
+
+  # ---------------------------------------------------------------------------
+  # [17] Arpeggiator (NEW in v2)
+  # ---------------------------------------------------------------------------
+  # Section base 0x0880 == (17 << 7).  Independent of the step sequencer: its
+  # own division/phase, but it reads the SHARED TempoClock BPM (so internal-
+  # tempo and external-MIDI-clock changes move the arp, LFOs and seq together).
+  #
+  # Playback model (docs/PHASE9_ARP_SPEC.md):
+  #   * When arp.enable is ON, played notes are CONSUMED — they feed the arp's
+  #     held-note list and only the arp sounds (classic hardware behaviour).
+  #   * 7 note-ordering modes x 1..4 octaves.
+  #   * A 16-step pattern layer: per step on/off + accent(0..127) + ratchet(1..4).
+  #     Ratchet subdivides the GATE portion of the step, so gate-length still
+  #     shapes staccato within each ratchet sub-hit.
+  #   * Rate uses the shared 15-entry timing_mode set.  arp.free_hz is the
+  #     fallback rate while rate==Free (mode 0), mirroring the LFO freeHz idiom.
+  #   * arp.latch holds the pattern running after keys are released.
+  #   * Start (MIDI 0xFA) resets phase to step 0; BPM follows the clock.
+  #
+  # DEFAULT PATCH INVARIANCE: arp.enable defaults OFF, so drainNoteEvents keeps
+  # its current path and the render baseline is byte-identical.
+  - id: 0x0880            # section 17, index 0
+    key: arp.enable
+    name: "Arp Enable"
+    label: "ON"
+    type: toggle
+    scope: patch
+    default: false
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 0}
+  - id: 0x0881            # section 17, index 1
+    key: arp.mode
+    name: "Arp Mode"
+    label: "MODE"
+    type: select
+    scope: patch
+    options: arp_mode
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 0}
+  - id: 0x0882            # section 17, index 2
+    key: arp.octaves
+    name: "Arp Octaves"
+    label: "OCT"
+    type: select
+    scope: patch
+    options: arp_octaves
+    default: 0            # option 0 == "1" octave
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 0}
+  - id: 0x0883            # section 17, index 3
+    key: arp.latch
+    name: "Arp Latch"
+    label: "LATCH"
+    type: toggle
+    scope: patch
+    default: false
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 0}
+  - id: 0x0884            # section 17, index 4
+    key: arp.rate
+    name: "Arp Rate"
+    label: "RATE"
+    # Shared 12-entry musical-division set.  Option 0 (Free) falls back to
+    # arp.free_hz.  Default 1/16 is the trance staple.
+    type: select
+    scope: patch
+    options: timing_mode
+    default: 7            # timing_mode index 7 == "1/16"
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 1}
+  - id: 0x0885            # section 17, index 5
+    key: arp.free_hz
+    name: "Arp Free Rate"
+    label: "FREE"
+    # Fallback rate (Hz) used only while arp.rate == Free.  Exp-mapped in the
+    # engine (0.1..20 Hz), same law the step sequencer's SEQ_RATE uses.
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 1}
+  - id: 0x0886            # section 17, index 6
+    key: arp.gate_length
+    name: "Arp Gate"
+    label: "GATE"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 1}
+  - id: 0x0887            # section 17, index 7
+    key: arp.swing
+    name: "Arp Swing"
+    label: "SWING"
+    # 0.5 = straight; >0.5 delays even steps (shuffle).  Engine maps norm to a
+    # 0..0.75 even-step phase delay so extreme values stay musical.
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 1}
+  - id: 0x0888            # section 17, index 8
+    key: arp.step_count
+    name: "Arp Steps"
+    label: "STEPS"
+    type: int
+    scope: patch
+    range: {min: 1, max: 16, curve: lin}
+    unit: ""
+    default: 16
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0889            # section 17, index 9
+    key: arp.step_select
+    name: "Arp Step Select"
+    label: "STEP"
+    # Edit cursor: which step arp.step_onoff / _accent / _ratchet write to.
+    # Same select-then-value NRPN idiom as seq.step_select (0..15 internal).
+    type: int
+    scope: patch
+    range: {min: 1, max: 16, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x088A            # section 17, index 10
+    key: arp.step_onoff
+    name: "Arp Step On/Off"
+    label: "GATE"
+    # Per-step rest/trigger for the step at arp.step_select.  Default ON so a
+    # fresh 16-step pattern plays every step (the expected arp behaviour).
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x088B            # section 17, index 11
+    key: arp.step_accent
+    name: "Arp Step Accent"
+    label: "ACCENT"
+    # Per-step velocity scale for the step at arp.step_select, 0..127 -> 0..1
+    # multiplier on the arp's output velocity.  Default full.
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x088C            # section 17, index 12
+    key: arp.step_ratchet
+    name: "Arp Step Ratchet"
+    label: "RATCH"
+    # Per-step ratchet count 1..4 for the step at arp.step_select.  1 = single
+    # hit; N = N rapid re-triggers dividing the step's gate portion.
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  # ---- [17] Arpeggiator — EXPLICIT STEP ARRAYS ----------------------------
+  # Same reasoning as the sequencer's explicit arrays above: three lanes of
+  # sixteen steps each get permanent ParamIDs so the pattern is saved,
+  # broadcast and resynced.  The cursor parameters (arp.step_select and the
+  # three arp.step_* writes) are retained for ID permanence but the engine
+  # now IGNORES them.
+  #
+  # Lane meanings, stated once here because they were previously only
+  # discoverable from the engine source:
+  #   on      — REST vs TRIGGER.  Off is a rest: no note sounds, but the
+  #             melodic pointer still advances, so rhythm and note order stay
+  #             independent.
+  #   accent  — VELOCITY MULTIPLIER (0..1) applied to the held key's own
+  #             velocity.  It attenuates; it never boosts above the key.
+  #   ratchet — number of re-triggers packed into the step's GATE window.
+  - id: 0x088D
+    key: arp.step_on_1
+    name: "Arp Step On 1"
+    label: "O1"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x088E
+    key: arp.step_on_2
+    name: "Arp Step On 2"
+    label: "O2"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x088F
+    key: arp.step_on_3
+    name: "Arp Step On 3"
+    label: "O3"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0890
+    key: arp.step_on_4
+    name: "Arp Step On 4"
+    label: "O4"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0891
+    key: arp.step_on_5
+    name: "Arp Step On 5"
+    label: "O5"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0892
+    key: arp.step_on_6
+    name: "Arp Step On 6"
+    label: "O6"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0893
+    key: arp.step_on_7
+    name: "Arp Step On 7"
+    label: "O7"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0894
+    key: arp.step_on_8
+    name: "Arp Step On 8"
+    label: "O8"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0895
+    key: arp.step_on_9
+    name: "Arp Step On 9"
+    label: "O9"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0896
+    key: arp.step_on_10
+    name: "Arp Step On 10"
+    label: "O10"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0897
+    key: arp.step_on_11
+    name: "Arp Step On 11"
+    label: "O11"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0898
+    key: arp.step_on_12
+    name: "Arp Step On 12"
+    label: "O12"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x0899
+    key: arp.step_on_13
+    name: "Arp Step On 13"
+    label: "O13"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x089A
+    key: arp.step_on_14
+    name: "Arp Step On 14"
+    label: "O14"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x089B
+    key: arp.step_on_15
+    name: "Arp Step On 15"
+    label: "O15"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x089C
+    key: arp.step_on_16
+    name: "Arp Step On 16"
+    label: "O16"
+    type: toggle
+    scope: patch
+    default: true
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+
+  - id: 0x089D
+    key: arp.step_accent_1
+    name: "Arp Step Accent 1"
+    label: "C1"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x089E
+    key: arp.step_accent_2
+    name: "Arp Step Accent 2"
+    label: "C2"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x089F
+    key: arp.step_accent_3
+    name: "Arp Step Accent 3"
+    label: "C3"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A0
+    key: arp.step_accent_4
+    name: "Arp Step Accent 4"
+    label: "C4"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A1
+    key: arp.step_accent_5
+    name: "Arp Step Accent 5"
+    label: "C5"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A2
+    key: arp.step_accent_6
+    name: "Arp Step Accent 6"
+    label: "C6"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A3
+    key: arp.step_accent_7
+    name: "Arp Step Accent 7"
+    label: "C7"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A4
+    key: arp.step_accent_8
+    name: "Arp Step Accent 8"
+    label: "C8"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A5
+    key: arp.step_accent_9
+    name: "Arp Step Accent 9"
+    label: "C9"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A6
+    key: arp.step_accent_10
+    name: "Arp Step Accent 10"
+    label: "C10"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A7
+    key: arp.step_accent_11
+    name: "Arp Step Accent 11"
+    label: "C11"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A8
+    key: arp.step_accent_12
+    name: "Arp Step Accent 12"
+    label: "C12"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08A9
+    key: arp.step_accent_13
+    name: "Arp Step Accent 13"
+    label: "C13"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08AA
+    key: arp.step_accent_14
+    name: "Arp Step Accent 14"
+    label: "C14"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08AB
+    key: arp.step_accent_15
+    name: "Arp Step Accent 15"
+    label: "C15"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08AC
+    key: arp.step_accent_16
+    name: "Arp Step Accent 16"
+    label: "C16"
+    type: continuous
+    widget: grid
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 1.0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+
+  - id: 0x08AD
+    key: arp.step_ratchet_1
+    name: "Arp Step Ratchet 1"
+    label: "R1"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08AE
+    key: arp.step_ratchet_2
+    name: "Arp Step Ratchet 2"
+    label: "R2"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08AF
+    key: arp.step_ratchet_3
+    name: "Arp Step Ratchet 3"
+    label: "R3"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B0
+    key: arp.step_ratchet_4
+    name: "Arp Step Ratchet 4"
+    label: "R4"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B1
+    key: arp.step_ratchet_5
+    name: "Arp Step Ratchet 5"
+    label: "R5"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B2
+    key: arp.step_ratchet_6
+    name: "Arp Step Ratchet 6"
+    label: "R6"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B3
+    key: arp.step_ratchet_7
+    name: "Arp Step Ratchet 7"
+    label: "R7"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B4
+    key: arp.step_ratchet_8
+    name: "Arp Step Ratchet 8"
+    label: "R8"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B5
+    key: arp.step_ratchet_9
+    name: "Arp Step Ratchet 9"
+    label: "R9"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B6
+    key: arp.step_ratchet_10
+    name: "Arp Step Ratchet 10"
+    label: "R10"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B7
+    key: arp.step_ratchet_11
+    name: "Arp Step Ratchet 11"
+    label: "R11"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B8
+    key: arp.step_ratchet_12
+    name: "Arp Step Ratchet 12"
+    label: "R12"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08B9
+    key: arp.step_ratchet_13
+    name: "Arp Step Ratchet 13"
+    label: "R13"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08BA
+    key: arp.step_ratchet_14
+    name: "Arp Step Ratchet 14"
+    label: "R14"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08BB
+    key: arp.step_ratchet_15
+    name: "Arp Step Ratchet 15"
+    label: "R15"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+  - id: 0x08BC
+    key: arp.step_ratchet_16
+    name: "Arp Step Ratchet 16"
+    label: "R16"
+    type: int
+    scope: patch
+    range: {min: 1, max: 4, curve: lin}
+    unit: ""
+    default: 1
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "Off"}   # decision 7: bass page replaces arp page
+    ui: {section: 17, group: 2}
+
+  # NOTE: the arp deliberately has NO clock-source param of its own.  It follows
+  # the GLOBAL clock source (clock.clock_source) — a single shared TempoClock
+  # drives LFOs, seq and arp together.  An earlier mirror param here was removed:
+  # two params writing one piece of state fought each other at snapshot-drain
+  # time (the mirror's Internal default overwrote an External selection every
+  # block).  Select External once via clock.clock_source and the arp follows.
+
+  # ===========================================================================
+  # [18] BASS SEQUENCER — 303-style bass line (bass-seq/phase0-proposal.md)
+  # ===========================================================================
+  # Section base 0x0900 == (18 << 7).  A third NOTE SOURCE beside the keys and
+  # the arp: while bass.enable is On, played keys are CONSUMED — the most
+  # recent held key is the transpose root — and only the bass line sounds.
+  # bass.enable On WINS over arp.enable (the arp's own value is kept, so turning
+  # the bass off brings the arp back exactly as it was — decision 4a).
+  #
+  # PATTERN STATE = (bass.seed, bass.mutation) + the amounts + bass.step_n.
+  # The generator is deterministic, so those params ARE the pattern: a patch
+  # reload reproduces it exactly.  New seed / Mutate / Undo are UI ACTIONS that
+  # write bass.seed and bass.mutation (no action params are spent).
+  #
+  # bass.step_n — packed per-step OVERRIDE (BassSequencer.h, "Packed step"):
+  #   bits 0-4 degree, 5 gate, 6 accent, 7 slide, 8-9 octave (0=-1,1=0,2=+1),
+  #   bit 10 USER.  0 = "use the generated step" (the default); bit 10 set =
+  #   this hand edit replaces it.
+  #
+  # DEFAULT PATCH INVARIANCE: bass.enable defaults Off, so key routing, the
+  # arp and every voice are untouched and the render baseline is unchanged.
+  - id: 0x0900            # section 18, index 0
+    key: bass.enable
+    name: "Bass Seq Enable"
+    label: "ON"
+    type: select
+    scope: patch
+    options: on_off
+    default: 0
+    smooth_ms: 0
+    ui: {section: 18, group: 0}
+  - id: 0x0901            # section 18, index 1
+    key: bass.latch
+    name: "Bass Latch"
+    label: "LATCH"
+    type: toggle
+    scope: patch
+    default: false
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 0}
+  - id: 0x0902            # section 18, index 2
+    key: bass.timing
+    name: "Bass Rate"
+    label: "RATE"
+    type: select
+    scope: patch
+    options: timing_mode
+    default: 7
+    # default 7 == "1/16"
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 1}
+  - id: 0x0903            # section 18, index 3
+    key: bass.free_hz
+    name: "Bass Free Rate"
+    label: "FREE"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.timing, is: "Free"}
+    ui: {section: 18, group: 1}
+  - id: 0x0904            # section 18, index 4
+    key: bass.length
+    name: "Bass Steps"
+    label: "STEPS"
+    type: int
+    scope: patch
+    range: {min: 1, max: 32, curve: lin}
+    unit: ""
+    default: 16
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x0905            # section 18, index 5
+    key: bass.direction
+    name: "Bass Direction"
+    label: "DIR"
+    type: select
+    scope: patch
+    options: bass_dir
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x0906            # section 18, index 6
+    key: bass.scale
+    name: "Bass Scale"
+    label: "SCALE"
+    type: select
+    scope: patch
+    options: bass_scale
+    default: 2
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x0907            # section 18, index 7
+    key: bass.range
+    name: "Bass Range"
+    label: "RANGE"
+    type: int
+    scope: patch
+    range: {min: 1, max: 15, curve: lin}
+    unit: ""
+    default: 7
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x0908            # section 18, index 8
+    key: bass.gate_length
+    name: "Bass Gate"
+    label: "GATE"
+    type: continuous
+    scope: patch
+    range: {min: 0.1, max: 0.9, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 1}
+  - id: 0x0909            # section 18, index 9
+    key: bass.density
+    name: "Bass Density"
+    label: "DENS"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.75
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x090A            # section 18, index 10
+    key: bass.accent
+    name: "Bass Accent Prob"
+    label: "ACC%"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.25
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 3}
+  - id: 0x090B            # section 18, index 11
+    key: bass.slide
+    name: "Bass Slide Prob"
+    label: "SLD%"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.25
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 3}
+  - id: 0x090C            # section 18, index 12
+    key: bass.octave
+    name: "Bass Octave Prob"
+    label: "OCT%"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.15
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x090D            # section 18, index 13
+    key: bass.seed
+    name: "Bass Seed"
+    label: "SEED"
+    type: int
+    scope: patch
+    range: {min: 0, max: 16383, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x090E            # section 18, index 14
+    key: bass.mutation
+    name: "Bass Mutation"
+    label: "MUT"
+    type: int
+    scope: patch
+    range: {min: 0, max: 255, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 2}
+  - id: 0x090F            # section 18, index 15
+    key: bass.slide_time
+    name: "Bass Slide Time"
+    label: "SLIDE"
+    type: continuous
+    scope: patch
+    range: {min: 10, max: 500, curve: log}
+    unit: "ms"
+    default: 80
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 3}
+  - id: 0x0910            # section 18, index 16
+    key: bass.accent_amp
+    name: "Bass Accent Level"
+    label: "ACC AMP"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 3}
+  - id: 0x0911            # section 18, index 17
+    key: bass.accent_filter
+    name: "Bass Accent Filter"
+    label: "ACC FLT"
+    type: continuous
+    scope: patch
+    range: {min: 0, max: 1, curve: lin}
+    unit: "norm"
+    default: 0.5
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 3}
+  - id: 0x0912            # section 18, index 18
+    key: bass.step_1
+    name: "Bass Step 1"
+    label: "S1"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0913            # section 18, index 19
+    key: bass.step_2
+    name: "Bass Step 2"
+    label: "S2"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0914            # section 18, index 20
+    key: bass.step_3
+    name: "Bass Step 3"
+    label: "S3"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0915            # section 18, index 21
+    key: bass.step_4
+    name: "Bass Step 4"
+    label: "S4"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0916            # section 18, index 22
+    key: bass.step_5
+    name: "Bass Step 5"
+    label: "S5"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0917            # section 18, index 23
+    key: bass.step_6
+    name: "Bass Step 6"
+    label: "S6"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0918            # section 18, index 24
+    key: bass.step_7
+    name: "Bass Step 7"
+    label: "S7"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0919            # section 18, index 25
+    key: bass.step_8
+    name: "Bass Step 8"
+    label: "S8"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x091A            # section 18, index 26
+    key: bass.step_9
+    name: "Bass Step 9"
+    label: "S9"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x091B            # section 18, index 27
+    key: bass.step_10
+    name: "Bass Step 10"
+    label: "S10"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x091C            # section 18, index 28
+    key: bass.step_11
+    name: "Bass Step 11"
+    label: "S11"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x091D            # section 18, index 29
+    key: bass.step_12
+    name: "Bass Step 12"
+    label: "S12"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x091E            # section 18, index 30
+    key: bass.step_13
+    name: "Bass Step 13"
+    label: "S13"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x091F            # section 18, index 31
+    key: bass.step_14
+    name: "Bass Step 14"
+    label: "S14"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0920            # section 18, index 32
+    key: bass.step_15
+    name: "Bass Step 15"
+    label: "S15"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0921            # section 18, index 33
+    key: bass.step_16
+    name: "Bass Step 16"
+    label: "S16"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0922            # section 18, index 34
+    key: bass.step_17
+    name: "Bass Step 17"
+    label: "S17"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0923            # section 18, index 35
+    key: bass.step_18
+    name: "Bass Step 18"
+    label: "S18"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0924            # section 18, index 36
+    key: bass.step_19
+    name: "Bass Step 19"
+    label: "S19"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0925            # section 18, index 37
+    key: bass.step_20
+    name: "Bass Step 20"
+    label: "S20"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0926            # section 18, index 38
+    key: bass.step_21
+    name: "Bass Step 21"
+    label: "S21"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0927            # section 18, index 39
+    key: bass.step_22
+    name: "Bass Step 22"
+    label: "S22"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0928            # section 18, index 40
+    key: bass.step_23
+    name: "Bass Step 23"
+    label: "S23"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0929            # section 18, index 41
+    key: bass.step_24
+    name: "Bass Step 24"
+    label: "S24"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x092A            # section 18, index 42
+    key: bass.step_25
+    name: "Bass Step 25"
+    label: "S25"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x092B            # section 18, index 43
+    key: bass.step_26
+    name: "Bass Step 26"
+    label: "S26"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x092C            # section 18, index 44
+    key: bass.step_27
+    name: "Bass Step 27"
+    label: "S27"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x092D            # section 18, index 45
+    key: bass.step_28
+    name: "Bass Step 28"
+    label: "S28"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x092E            # section 18, index 46
+    key: bass.step_29
+    name: "Bass Step 29"
+    label: "S29"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x092F            # section 18, index 47
+    key: bass.step_30
+    name: "Bass Step 30"
+    label: "S30"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0930            # section 18, index 48
+    key: bass.step_31
+    name: "Bass Step 31"
+    label: "S31"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+  - id: 0x0931            # section 18, index 49
+    key: bass.step_32
+    name: "Bass Step 32"
+    label: "S32"
+    type: int
+    scope: patch
+    range: {min: 0, max: 2047, curve: lin}
+    unit: ""
+    default: 0
+    smooth_ms: 0
+    visible_when: {param: bass.enable, is: "On"}
+    ui: {section: 18, group: 4}
+
+# =============================================================================
+# Pattern presets — factory rhythm patterns for the arp and the sequencer gate
+# =============================================================================
+# WHAT A PRESET IS.  An ACTION, not a parameter: applying one writes ordinary
+# parameters (the explicit step arrays plus a few globals) through the normal
+# edit path, so the result is saved, broadcast and resynced like any knob turn.
+# No ParamID is spent, nothing is stored in a patch, and the Teensy firmware
+# never sees this block — tools/emit_presets.py turns it into
+# gen/PatternPresets.h for the ESP32 controller and the JUCE plugin.
+#
+# EACH PRESET IS A COMPLETE STATE.  family.fixed is applied first, then the
+# preset's own `set:` overrides it, then the step string.  Every global a
+# family touches is listed in `fixed`, so applying preset B after preset A
+# never inherits A's swing or gate by accident.  Steps past the string's
+# length are written back to the lane defaults, so a 4-step preset leaves no
+# stale tail behind steps 5..16.
+#
+# STEP STRING — one character per step, spaces ignored (group by beat):
+#   X   hit, full level            x   hit, softer (accent 0.6 / half gate)
+#   .   rest                       2 3 4   hit with that many ratchets (arp only)
+# The string's length becomes the step count (arp.step_count / seq.steps).
+#
+# FAMILY `arp` — writes arp.step_on_n / step_accent_n / step_ratchet_n.
+#   Accent is a velocity MULTIPLIER (it never boosts above the key), so it is
+#   only audible on a patch with velocity -> amp or filter.  Ratchet packs N hits
+#   into the step's GATE window: keep arp.gate_length >= 0.75 on ratchet presets
+#   or each sub-hit is a click.
+#
+# FAMILY `seq_gate` — a TRANCE GATE on the step sequencer's Amp lane.
+#   The Amp destination is ADDITIVE (SynthCore: ampMul = voice.amp_level +
+#   step x depth), so a chop is encoded INVERTED with depth -1:
+#       X -> step 0.0 (open)    x -> step 0.5 (-6 dB)    . -> step 1.0 (muted)
+#   Disabling the sequencer therefore always returns to full level — the safe
+#   failure.  Two consequences worth knowing:
+#     * the grid shows rests as TALL bars (tall = closed);
+#     * it assumes voice.amp_level 1.0 (the default).  Below that, a rest's gain
+#       goes negative and leaks an inverted signal — see ledger.
+#   seq.gate_length is pinned to 1.0: outside the gate window the lane outputs
+#   0, which in this encoding means OPEN, so a short gate would un-mute rests.
+#   Duty cycle comes from the RATE instead: 16 steps at 1/32 is a half-bar loop
+#   where "X." is one 16th note at 50% duty.  1/16 presets loop over a full bar
+#   with no duty control (each hit is a whole 16th).
+# =============================================================================
+pattern_presets:
+  arp:
+    fixed:
+      arp.enable: true
+      arp.mode: Up
+      arp.octaves: "1"
+      arp.rate: "1/16"
+      arp.gate_length: 0.5
+      arp.swing: 0.5
+    presets:
+      # ---- Chord mode: gates and stabs (hold a chord) ------------------------
+      - name: "Straight 16"
+        steps: "Xxxx Xxxx Xxxx Xxxx"
+        set: {arp.mode: Chord}
+      - name: "Offbeat 8"
+        steps: "..X. ..X. ..X. ..X."
+        set: {arp.mode: Chord, arp.gate_length: 0.6}
+      - name: "Gallop"
+        steps: "X.xx X.xx X.xx X.xx"
+        set: {arp.mode: Chord}
+      - name: "Rev Gallop"
+        steps: "Xx.x Xx.x Xx.x Xx.x"
+        set: {arp.mode: Chord}
+      - name: "Tresillo"
+        steps: "X..X ..X. X..X ..X."
+        set: {arp.mode: Chord, arp.gate_length: 0.7, arp.swing: 0.55}
+      - name: "Dotted Cross"
+        steps: "X..X ..X. .X.. X..."
+        set: {arp.mode: Chord, arp.gate_length: 0.6}
+      - name: "Half-Time"
+        steps: "X... ..x. X... x.x."
+        set: {arp.mode: Chord, arp.gate_length: 0.3}
+      - name: "Breath"
+        steps: "Xxxx Xxxx Xxxx x..."
+        set: {arp.mode: Chord}
+      - name: "Stutter Tail"
+        steps: "Xxxx Xxxx Xxxx X234"
+        set: {arp.mode: Chord, arp.gate_length: 0.9}
+      - name: "Build"
+        steps: "X... X.x. Xxxx 2222"
+        set: {arp.mode: Chord, arp.gate_length: 0.8}
+      # ---- Note mode: one held key is enough ---------------------------------
+      - name: "Psy Roll"
+        steps: ".Xxx .Xxx .Xxx .Xxx"
+        set: {arp.gate_length: 0.6}
+      - name: "Offbeat Bass"
+        steps: "..X. ..X. ..X. ..X."
+      - name: "Octave Bounce"
+        steps: "XxXx XxXx XxXx XxXx"
+        set: {arp.octaves: "2"}
+
+  seq_gate:
+    fixed:
+      seq.enable: true
+      seq.destination: Amp
+      seq.depth: -1.0
+      seq.gate_length: 1.0
+      seq.slide: 0.0
+      seq.direction: Fwd
+      seq.retrigger: true
+      seq.step_bipolar: false
+      seq.timing_mode: "1/32"
+    presets:
+      # ---- 1/32: half-bar loops, "X." = one 16th at 50% duty -----------------
+      - name: "Gate 16ths"
+        steps: "X.X. X.X. X.X. X.X."
+      - name: "Gate 8ths"
+        steps: "XX.. XX.. XX.. XX.."
+      - name: "Gallop Gate"
+        steps: "X... X.X. X... X.X."
+      - name: "Pump"
+        steps: "..xX XXXX ..xX XXXX"
+      # ---- 1/16: full-bar loops, each hit a whole 16th -----------------------
+      - name: "Tresillo Gate"
+        steps: "X..X ..X. X..X ..X."
+        set: {seq.timing_mode: "1/16"}
+      - name: "Trance Chop"
+        steps: "XX.X X.XX .X.X XX.X"
+        set: {seq.timing_mode: "1/16"}

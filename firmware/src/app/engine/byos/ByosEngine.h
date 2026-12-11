@@ -13,15 +13,14 @@
 #include "ByosParams.h"
 #include "Common.h"
 #include "SynthEngine.h"
-#include "engine/pfm3/Osc.h"
-#include "engine/pfm3/Pfm3Params.h"
 
 constexpr uint32_t BYOS_PRESET_MAGIC = 0x42594F53; // "BYOS"
 
 enum ByosEnvStage { BYOS_ENV_IDLE = 0, BYOS_ENV_ATTACK, BYOS_ENV_SUSTAIN, BYOS_ENV_RELEASE };
 
 struct ByosVoiceState {
-    OscState osc;
+    float phase;        // 0..1
+    float basePhaseInc; // per sample, before pitch bend
     float envLevel;
     float envInc;
     float velocityGain;
@@ -30,7 +29,7 @@ struct ByosVoiceState {
 
 /*
  * Minimal single-operator engine used as a BYOS (bring your own synth) example.
- * One PFM3 oscillator, one linear AR envelope per voice.
+ * One PWM pulse oscillator (no wave tables), one linear AR envelope per voice.
  */
 class ByosEngine : public SynthEngine {
 public:
@@ -79,7 +78,6 @@ public:
     bool loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) override;
 
 private:
-    void applyParams();
     float getParamValue(int paramId, int context) const;
     void startVoice(Voice* voice, int note, int velocity, uint32_t index, float noteFrequency);
     void releaseVoice(Voice* voice);
@@ -89,9 +87,9 @@ private:
     Timbre* timbre_;
     SynthState* synthState_;
     int timbreNumber_;
-    OscillatorParams oscParams_;
-    Osc osc_;
     ByosParams params_;
+    float pitchBend_;  // -1..1
+    float bendFactor_; // 2^(pitchBend * range / 12)
     static ByosVoiceState voiceStates_[MAX_NUMBER_OF_VOICES];
 };
 

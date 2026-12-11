@@ -354,7 +354,9 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
         }
 
         // Send to bus fx, to mix with other timbres
-        fxBus->mixAdd(timbres_[timbre].getSampleBlock(), synthState_->mixerState_.instrumentState_[timbre].send,
+        // The send is preset data (TimbreSharedParams), not a mixer setting:
+        // every engine carries one, edited from the shared "Reverb" page.
+        fxBus->mixAdd(timbres_[timbre].getSampleBlock(), timbres_[timbre].sharedParams().reverbSend,
                       synthState_->mixerState_.reverbLevel_);
     }
 

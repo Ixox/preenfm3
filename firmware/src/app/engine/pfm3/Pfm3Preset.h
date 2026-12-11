@@ -93,10 +93,11 @@ struct Pfm3Preset {
     struct EffectRowParams effect2;
     char presetName[13];
     struct ArpAdvancedParams arpAdvanced;
+    float reverbSend;
 };
 
 static const size_t PFM3_LEGACY_PRESET_SIZE = 1008;
-static const size_t PFM3_PRESET_SIZE = 1048;
+static const size_t PFM3_PRESET_SIZE = 1052;
 
 /*
  * Float offsets in the flat Pfm3Preset layout.

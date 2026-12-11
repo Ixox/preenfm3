@@ -30,15 +30,15 @@ static const PresetMagicInfo dx7Magics[] = {
     {
         PRESET_DX7,
         SYNTH_ENGINE_DX7,
-        "DX7"
     },
 };
 
 extern const EngineDescriptor dx7EngineDescriptor = {
     SYNTH_ENGINE_DX7,
-    "DX7",
+    "YDX7",
     dx7Magics,
     1,
+    0,
     0,
     dx7EngineFor,
     dx7InitDsp,

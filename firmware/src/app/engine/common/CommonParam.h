@@ -47,7 +47,18 @@ constexpr uint8_t paramIdFieldOf(uint16_t id) {
  * Shared (engine-neutral) parameters: Arp/Fx and preset name.
  * A separate namespace so DX7/BYOS common pages never depend on Pfm3Param.
  */
-enum class CommonBlock : uint8_t { Arp1 = 0, Arp2, ArpPattern, Effect1, Effect2, PresetName, Count };
+enum class CommonBlock : uint8_t {
+    Arp1 = 0,
+    Arp2,
+    ArpPattern,
+    Effect1,
+    Effect2,
+    PresetName,
+    // Reverb send into the global (mixer) reverb. Engine-neutral: it lives in
+    // TimbreSharedParams, so every engine's preset carries one.
+    Reverb,
+    Count
+};
 
 // Context reserved for engine-neutral/shared (Arp/Fx) parameters. Engine
 // editors use small values (0..N) for their own grouping, so 0xFF is free.

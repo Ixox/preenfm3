@@ -33,7 +33,11 @@
 // Engine state in RAM_D1.
 float midiNoteScale[2][NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d1")));
 TimbreSharedParams Timbre::sharedParams_[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
-float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__((section(".ram_d2b")));
+#ifdef FX2_ENABLED
+// CPU-only, like the rest of the engine state: RAM_D1 has room for it now that
+// the plate reverb is gone, and RAM_D2B is left to the global reverb's buffers.
+float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__((section(".ram_d1")));
+#endif
 
 #define CALLED_PER_SECOND (PREENFM_FREQUENCY / 32.0f)
 
@@ -356,6 +360,12 @@ void Timbre::init(SynthState* synthState, int timbreNumber) {
     synthState_ = synthState;
     timbreNumber_ = timbreNumber;
 
+    // Take this timbre's engine from the mixer before clamping: the constructor
+    // only knows the fallback engine, and clamping against the wrong one can
+    // zero the stored voice count (a shared pool engine reports 0 once another
+    // timbre holds the pool).
+    engine_ = (SynthEngineType)mixerState_->instrumentState_[timbreNumber_].engine;
+
     SynthEngineFactory::init(this, synthState);
     engineImpl_ = SynthEngineFactory::get(engine_, timbreNumber_);
     clampVoicesToEngineMax();
@@ -365,6 +375,14 @@ void Timbre::init(SynthState* synthState, int timbreNumber) {
     sharedParams().effect1 = preenMainPreset.effect1;
     sharedParams().effect2 = preenMainPreset.effect2;
     memcpy(sharedParams().presetName, preenMainPreset.presetName, sizeof(sharedParams().presetName));
+    // Engines that name their default patch override the PFM3 placeholder (PFM3
+    // returns "" and keeps "Pfm3 Sound").
+    {
+        const char* engineDefault = engineImpl_->getStorageDefaultName();
+        if (engineDefault != nullptr && engineDefault[0] != 0) {
+            setPresetName(engineDefault, false);
+        }
+    }
 
     for (int s = 0; s < 2; s++) {
         for (int n = 0; n < 128; n++) {
@@ -377,11 +395,13 @@ void Timbre::init(SynthState* synthState, int timbreNumber) {
 
     /** --------------FX init--------------  */
 
+#ifdef FX2_ENABLED
     delayBuffer_ = delayBuffer[timbreNumber_];
 
     for (int s = 0; s < delayBufferSize; s++) {
         delayBuffer_[s] = 0;
     }
+#endif
     initFx();
 }
 
@@ -471,7 +491,7 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
 }
 
 void Timbre::noteOn(char note, char velocity) {
-    if (sharedParams().engineArp1.clock) {
+    if (sharedParams().engineArp1.clock && !engineImpl_->usesOwnArpeggiator()) {
         arpeggiatorNoteOn(note, velocity);
     } else {
         engineNoteOn(note, velocity);
@@ -479,7 +499,7 @@ void Timbre::noteOn(char note, char velocity) {
 }
 
 void Timbre::noteOff(char note) {
-    if (sharedParams().engineArp1.clock) {
+    if (sharedParams().engineArp1.clock && !engineImpl_->usesOwnArpeggiator()) {
         arpeggiatorNoteOff(note);
     } else {
         engineNoteOff(note);
@@ -809,6 +829,9 @@ void Timbre::setArpeggiatorClock(float clockValue) {
 }
 
 void Timbre::updateArpegiatorInternalClock() {
+    if (engineImpl_->usesOwnArpeggiator()) {
+        return;   // the engine arpeggiates internally
+    }
 
     // Apeggiator clock : internal
     if (sharedParams().engineArp1.clock == CLOCK_INTERNAL) {

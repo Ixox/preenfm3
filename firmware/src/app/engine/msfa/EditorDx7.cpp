@@ -282,6 +282,7 @@ EditorDx7::EditorDx7() {
     theme_.oscilloX = 92;
     theme_.oscilloY = 160;
     theme_.oscilloW = 144;
+    theme_.oscilloTraceColor = COLOR_RED_LIGHT;
 }
 
 void EditorDx7::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {

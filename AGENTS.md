@@ -95,6 +95,7 @@ visual debugging.
   is worth investigating.
 - If the user asks a question, do not change code. Answer the question and wait
   for an explicit "Go" before making any code change.
+- The user often writes message for the wrong AI agent. You only work in the firmware. In case of a message about the web console, reply "Wrong agent, firmware only here"
 
 ## Code conventions
 
@@ -102,8 +103,8 @@ visual debugging.
 - Match the surrounding style; avoid adding comments unless they explain
   non-obvious hardware behaviour. Keep comments short and clear.
 - No dynamic allocation in the audio path.
-- The 16 global voices are shared by all engines; do not add a separate voice
-  pool per engine.
+- The 20 global voices (`MAX_NUMBER_OF_VOICES`) are shared by all engines; do
+  not add a separate voice pool per engine.
 - `TFTAction.actionType` is a plain `uint8_t` (not a bitfield).
 - `TftAlgo.cpp` exists twice: `preen_lib/src/display/TftAlgo.cpp` (real) and
   `bootloader/src/TftAlgo.cpp` (dummy). Every new `TftAlgo` method needs a

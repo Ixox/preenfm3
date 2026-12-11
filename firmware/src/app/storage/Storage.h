@@ -59,7 +59,7 @@ public:
     FileSystemUtils* getFileSystemUtils() {
         return &fsu_;
     }
-#ifdef PPMIMAGE_ENABLE
+#if PPMIMAGE_ENABLE
     PPMImage* getPPMImage() {
         return &ppmImage_;
     };
@@ -78,7 +78,7 @@ private:
     DX7SysexFile dx7SysexFile_;
     PatchBank patchBank_;
     ScalaFile scalaFile_;
-#ifdef PPMIMAGE_ENABLE
+#if PPMIMAGE_ENABLE
     PPMImage ppmImage_;
 #endif
     SequenceBank sequenceBank_;
