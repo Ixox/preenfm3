@@ -56,9 +56,22 @@ typedef struct {
   tu_edpt_stream_t tx_stream;
   tu_edpt_stream_t rx_stream;
 
-  uint8_t tx_ff_buf[CFG_TUD_CDC_TX_BUFSIZE];
-  uint8_t rx_ff_buf[CFG_TUD_CDC_RX_BUFSIZE];
+  // Pointers, not arrays: the FIFO storage lives in _cdcd_tx_ff_buf /
+  // _cdcd_rx_ff_buf below so it can be placed in a chosen memory region.
+  // Keeping the arrays inline forced the CDC buffers into DTCMRAM, which is
+  // the scarcest region for the audio engines.
+  uint8_t *tx_ff_buf;
+  uint8_t *rx_ff_buf;
 } cdcd_interface_t;
+
+// FIFO storage for all CDC instances. CFG_TUD_CDC_FF_BUF_SECTION (set by the
+// port's tusb_config.h) places it outside DTCMRAM; the buffers are only ever
+// touched by the CPU, so any normal-memory region works.
+#ifndef CFG_TUD_CDC_FF_BUF_SECTION
+#define CFG_TUD_CDC_FF_BUF_SECTION
+#endif
+CFG_TUD_CDC_FF_BUF_SECTION static uint8_t _cdcd_tx_ff_buf[CFG_TUD_CDC][CFG_TUD_CDC_TX_BUFSIZE];
+CFG_TUD_CDC_FF_BUF_SECTION static uint8_t _cdcd_rx_ff_buf[CFG_TUD_CDC][CFG_TUD_CDC_RX_BUFSIZE];
 
 #define ITF_MEM_RESET_SIZE offsetof(cdcd_interface_t, line_coding)
 
@@ -259,6 +272,9 @@ void cdcd_init(void) {
     uint8_t *epout_buf = _cdcd_epbuf[i].epout;
     uint8_t *epin_buf  = _cdcd_epbuf[i].epin;
   #endif
+
+    p_cdc->tx_ff_buf = _cdcd_tx_ff_buf[i];
+    p_cdc->rx_ff_buf = _cdcd_rx_ff_buf[i];
 
     tu_edpt_stream_init(&p_cdc->rx_stream, false, false, false, p_cdc->rx_ff_buf, CFG_TUD_CDC_RX_BUFSIZE, epout_buf);
 

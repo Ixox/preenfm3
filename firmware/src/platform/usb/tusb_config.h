@@ -30,13 +30,21 @@ extern "C" {
 #define CFG_TUD_MIDI_TX_BUFSIZE 128
 
 /* CDC-ACM console (all USB Audio modes).
-   32-byte bulk endpoints keep the DFIFO budget within 320 words in 2/6 mode. */
+   32-byte bulk endpoints keep the DFIFO budget within 320 words in 2/6 mode.
+   The TX/RX sizes below are the software FIFOs (tu_fifo, in DTCMRAM), not the
+   DWC2 hardware DFIFO: they do not touch the 320-word budget. RX must be large
+   enough to feed a whole SD sector per main-loop pass, otherwise `push` is
+   capped at RX_BUFSIZE bytes per pass. */
 #define CFG_TUD_CDC            1
 #define CFG_TUD_CDC_TX_BUFSIZE 1024
-#define CFG_TUD_CDC_RX_BUFSIZE 256
+#define CFG_TUD_CDC_RX_BUFSIZE 1024
 #define CFG_TUD_CDC_TX_EPSIZE  32
 #define CFG_TUD_CDC_RX_EPSIZE  32
 #define CFG_TUD_CDC_NOTIFY     0
+/* Keep the CDC FIFO storage out of DTCMRAM: the audio engines need that region,
+   and these buffers are only touched by the CPU (TinyUSB is in slave mode).
+   .ram_d2 is write-through cacheable, no cache maintenance needed. */
+#define CFG_TUD_CDC_FF_BUF_SECTION __attribute__((section(".ram_d2")))
 
 /* UAC2: mode 1 = one duplex 2ch 24-bit function; mode 2 = one duplex function
    with 6ch 16-bit capture + 2ch 16-bit playback. The descriptors carry the

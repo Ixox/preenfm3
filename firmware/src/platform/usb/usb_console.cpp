@@ -27,6 +27,7 @@ extern SynthState synthState;
 extern int ili9341NumberOfErrors;
 extern uint16_t tftMemory[240 * 320];
 extern DMA2D_HandleTypeDef hdma2d;
+extern RNG_HandleTypeDef hrng;
 
 // Linker-provided symbols. The application is linked at kFirmwareBase and
 // .data is the last section with a flash load address, so these give the
@@ -52,6 +53,25 @@ constexpr uint8_t kCancelByte = 0x18;
 constexpr uint8_t kCancelByteAlt = 0x03;
 // The application runs from flash at this address, right after the bootloader.
 constexpr uint32_t kFirmwareBase = 0x08020000u;
+
+// sdbench: one chunk per console pass, so the main loop keeps running. The
+// buffer lives in .ram_d2c (non-cacheable, DMA-visible) and its size is what
+// limits the chunk, not the SD driver (it bursts up to 64 blocks).
+constexpr uint32_t kBenchChunkMax = 4096;
+constexpr uint32_t kBenchChunkDefaultKb = 4;
+constexpr uint32_t kBenchMbDefault = 3;
+constexpr uint32_t kBenchMbMax = 64;
+constexpr uint32_t kBenchProgressBytes = 128 * 1024;
+// Same threshold sdprof uses: long enough to starve the sample stream.
+constexpr uint32_t kBenchSlowUs = 40000;
+// 480 MHz core: one microsecond is 480 cycles (see sd_profiler.c).
+constexpr uint32_t kBenchCyclesPerUs = 480;
+
+// usbbench: payload sizes in KB, and the progress cadence.
+constexpr uint32_t kUsbBenchKbMax = 16384;
+constexpr uint32_t kUsbBenchProgressBytes = 128 * 1024;
+// A gap this long between two byte movements is reported as a stall.
+constexpr uint32_t kUsbBenchStallMs = 10;
 
 constexpr uint16_t kMaxEngineParams = 256;
 constexpr uint16_t kMaxCommonParams = 164;
@@ -259,8 +279,11 @@ bool rebootPending;
 
 // --- SD file navigation / upload -------------------------------------------
 constexpr uint16_t kPathMax = 128;
-constexpr uint16_t kFileChunk = 512;
 constexpr uint32_t kFilePushMaxBytes = 32u * 1024u * 1024u;
+// One main-loop pass moves at most this much file data. 4 KB = 8 sectors, so
+// f_write issues a single CMD25 burst on FatFs's direct path. Keep it no larger
+// than CFG_TUD_CDC_RX_BUFSIZE, otherwise a block needs several passes to fill.
+constexpr uint32_t kFilePassBytes = 4096;
 
 char consoleCwd[kPathMax] = "0:/";
 char consolePath[kPathMax];
@@ -274,8 +297,11 @@ __attribute__((section(".ram_d2c"))) FILINFO lsInfo;
 
 bool filePushActive;
 bool filePullActive;
+// Bytes currently staged in sdIoBuf for the next f_write. push accumulates a
+// whole pass budget before writing so f_write sees 4 KB-aligned multi-sector
+// requests and takes FatFs's direct disk_write() path.
+uint32_t filePushFill;
 __attribute__((section(".ram_d2c"))) FIL fileXferFile;
-__attribute__((section(".ram_d2c"))) uint8_t fileXferBuf[kFileChunk];
 // fileXferPath is the path actually opened: the target for a pull, the
 // temporary file for a push. filePushTarget holds the final destination.
 char fileXferPath[kPathMax];
@@ -287,6 +313,54 @@ uint32_t filePullRemaining;
 uint32_t filePullLastMs;
 bool discardInput;
 uint32_t discardInputSince;
+
+// --- SD benchmark (sdbench) -------------------------------------------------
+// Writes a file of PRNG bytes, reads it back and compares the CRCs. Progress
+// goes out every kBenchProgressBytes through the normal Writer/output path.
+bool benchActive;
+bool benchKeep;
+enum BenchPhase : uint8_t { BENCH_WRITE, BENCH_READ };
+BenchPhase benchPhase;
+char benchName[13];
+char benchPath[kPathMax];
+uint32_t benchTotal;
+uint32_t benchDone;
+uint32_t benchChunk;
+uint32_t benchNextReport;
+uint32_t benchStartMs;
+uint32_t benchWriteMs;
+uint32_t benchWriteKbps;
+uint32_t benchCrcWrite;
+uint32_t benchCrcRead;
+uint32_t benchSeed;
+uint32_t benchWriteMaxUs;
+uint32_t benchReadMaxUs;
+uint32_t benchWriteSlow;
+uint32_t benchReadSlow;
+// FIL and the chunk buffer are touched by the SPI2 DMA path, like fileXferFile.
+// sdIoBuf is shared by sdbench and the push/pull paths, which are mutually
+// exclusive, so one 4 KB DMA buffer serves all of them.
+__attribute__((section(".ram_d2c"))) FIL benchFile;
+__attribute__((section(".ram_d2c"))) uint8_t sdIoBuf[kBenchChunkMax];
+
+// --- USB benchmark (usbbench) -----------------------------------------------
+// One direction per run: `usbbench rx|tx <kb>`. The clock starts on the first
+// byte actually moved, so the measurement is of the link, not of the command.
+bool usbBenchActive;
+bool usbBenchTx;
+uint32_t usbBenchBytes;
+uint32_t usbBenchDone;
+uint32_t usbBenchNextReport;
+SdProfStamp usbBenchStamp;
+bool usbBenchStarted;
+uint32_t usbBenchCrc;
+uint32_t usbBenchSeed;
+uint32_t usbBenchWorstGapMs;
+uint32_t usbBenchStalls;
+uint32_t usbBenchLastMoveMs;
+uint32_t usbBenchLastMs;
+// Plain RAM: TinyUSB is in slave mode, so only the CPU touches this.
+uint8_t usbBenchBuf[256];
 
 // Active engine of `timbre`, or nullptr when it is not part of the build.
 SynthEngine* engineForTimbre(int timbre);
@@ -395,8 +469,12 @@ void sendStr(const char* s);
 // True while the device is streaming something to the host, i.e. while a CAN
 // byte is meaningful.
 bool deviceToHostActive() {
-    return filePullActive || dumpActive || lsActive || shotPending || outState == OUT_SHOT_BODY || outState == OUT_SHOT_RLE ||
-           outState == OUT_RLE_TEXT;
+    // usbbench rx is excluded on purpose: its payload is random bytes, so a
+    // 0x18 inside it must not be read as a cancel byte. An rx run is abandoned
+    // through the idle timeout instead.
+    const bool usbBenchStreaming = usbBenchActive && usbBenchTx;
+    return filePullActive || dumpActive || lsActive || shotPending || benchActive || usbBenchStreaming ||
+           outState == OUT_SHOT_BODY || outState == OUT_SHOT_RLE || outState == OUT_RLE_TEXT;
 }
 
 // Return every subsystem to a usable state: close the open file or directory,
@@ -420,6 +498,21 @@ void cancelTransfer(const char* err) {
         f_closedir(&navDir);
         lsActive = false;
     }
+    if (benchActive) {
+        f_close(&benchFile);
+        if (!benchKeep) {
+            f_unlink(benchPath);
+        }
+        benchActive = false;
+    }
+    if (usbBenchActive) {
+        // A cancelled rx run leaves payload bytes in the RX FIFO.
+        if (!usbBenchTx) {
+            discardInput = true;
+            discardInputSince = HAL_GetTick();
+        }
+        usbBenchActive = false;
+    }
     filePullActive = false;
     filePushActive = false;
     pushActive = false;
@@ -437,6 +530,7 @@ void cancelTransfer(const char* err) {
     lineOverflow = false;
     filePullRemaining = 0;
     filePushRemaining = 0;
+    filePushFill = 0;
     if (err != nullptr) {
         sendStr(err);
     }
@@ -642,9 +736,13 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
     return DumpTargetParse::INVALID;
 }
 
+// Console protocol version, reported by both `help` and `status`. A macro
+// rather than a constant so it can be concatenated into the literal below.
+#define PFM3_CONSOLE_VERSION "9"
+
 // Sent directly (not via Writer) so sendStr/drainOutput can stream it across
 // several USB task passes; the text lives in flash, no RAM cost.
-static const char kHelp[] = "preenfm3 console 7\n"
+static const char kHelp[] = "preenfm3 console " PFM3_CONSOLE_VERSION "\n"
                             "- help\n"
                             "- status\n"
                             "- stats\n"
@@ -664,6 +762,9 @@ static const char kHelp[] = "preenfm3 console 7\n"
                             "- push <remote> <bytes>  upload a file, then raw bytes\n"
                             "- pull <path>  send a file to the host\n"
                             "- sdprof [on|off|reset]  worst FatFs call durations\n"
+                            "- sdbench [mb] [chunk_kb] [keep]  write+read throughput test\n"
+                            "- sdsize  card size, used and free space\n"
+                            "- usbbench rx|tx <kb>  USB console throughput test\n"
                             "- usbdrops [reset]  frames lost in the USB audio paths\n"
                             "- ps / shot  raw screenshot\n"
                             "- pc  compressed screenshot\n"
@@ -701,6 +802,9 @@ void cmdStatus() {
     writer.reset();
     writer.str("firmware ");
     writer.str(PFM3_FIRMWARE_VERSION);
+    writer.ch('\n');
+    writer.str("console version ");
+    writer.str(PFM3_CONSOLE_VERSION);
     writer.ch('\n');
     writer.str("mode ");
     writer.str(modeName(synthState.getSynthMode()));
@@ -762,6 +866,11 @@ bool resolvePath(const char* arg, char* out) {
         while (consoleCwd[n] != 0 && n < kPathMax - 1) {
             tmp[n] = consoleCwd[n];
             ++n;
+        }
+        // Drop a trailing '/': the loop below always re-adds one, otherwise
+        // "0:/" + "file" becomes "0://file".
+        if (n > 2 && tmp[n - 1] == '/') {
+            --n;
         }
     }
     while (*p != 0) {
@@ -1056,6 +1165,42 @@ FRESULT commitPush(const char* tempPath, const char* targetPath) {
     return f_rename(tempPath, targetPath);
 }
 
+// `ERR <what> fr=<n>`: the numeric FatFs code makes a failure diagnosable
+// instead of a bare "ERR sd".
+void sendFrError(const char* what, FRESULT fr) {
+    writer.reset();
+    writer.str("ERR ");
+    writer.str(what);
+    writer.str(" fr=");
+    writer.u32((uint32_t)fr);
+    writer.ch('\n');
+    sendWriter();
+}
+
+// Flush `len` bytes from the staging buffer, then keep any leftover. `len` is
+// always a multiple of 512 (or the final remainder), so f_write takes the
+// multi-sector path. Returns false when the push has been aborted.
+bool filePushWriteBlock(uint32_t len) {
+    if (len == 0) {
+        return true;
+    }
+    UINT written = 0;
+    FRESULT fr = f_write(&fileXferFile, sdIoBuf, len, &written);
+    const uint32_t leftover = filePushFill - len;
+    if (leftover > 0) {
+        memmove(sdIoBuf, sdIoBuf + len, leftover);
+    }
+    filePushFill = leftover;
+    if (fr != FR_OK || written == 0) {
+        f_close(&fileXferFile);
+        f_unlink(fileXferPath);
+        filePushActive = false;
+        sendFrError("write", fr);
+        return false;
+    }
+    return true;
+}
+
 void cmdPushFile(const char* arg) {
     const char* p = arg;
     char name[kPathMax];
@@ -1076,7 +1221,7 @@ void cmdPushFile(const char* arg) {
         sendStr("ERR push too big\n");
         return;
     }
-    if (filePushActive || filePullActive) {
+    if (filePushActive || filePullActive || benchActive) {
         sendStr("ERR busy\n");
         return;
     }
@@ -1086,8 +1231,14 @@ void cmdPushFile(const char* arg) {
     }
     // Does the target already exist? (determines Added vs Updated)
     FileChangeType changeType = FileChangeType::Added;
-    if (f_stat(consolePath, &lsInfo) == FR_OK) {
+    FRESULT targetFr = f_stat(consolePath, &lsInfo);
+    if (targetFr == FR_OK) {
         changeType = FileChangeType::Updated;
+    } else if (targetFr == FR_INVALID_NAME) {
+        // Reject an invalid 8.3 name now, not after the host has uploaded
+        // megabytes only to fail at the final rename.
+        sendStr("ERR invalid name, 8.3 only\n");
+        return;
     }
     memcpy(filePushTarget, consolePath, sizeof(filePushTarget));
     if (!buildTempPath(consolePath, fileXferPath)) {
@@ -1106,7 +1257,7 @@ void cmdPushFile(const char* arg) {
         }
         if (fr != FR_OK) {
             f_unlink(fileXferPath);
-            sendStr(kErrSd);
+            sendFrError("sd", fr);
         } else {
             notifyFileChanged(changeType, filePushTarget);
             sendStr("PUSH 0\nOK\n");
@@ -1114,6 +1265,7 @@ void cmdPushFile(const char* arg) {
         return;
     }
     filePushLastMs = HAL_GetTick();
+    filePushFill = 0;
     filePushActive = true;
     filePushChangeType = changeType;
     writer.reset();
@@ -1128,31 +1280,46 @@ void processFilePush() {
         return;
     }
     uint32_t now = HAL_GetTick();
-    uint32_t available = tud_cdc_available();
-    if (available == 0) {
+    if (tud_cdc_available() == 0) {
         if (now - filePushLastMs > kIdleMs) {
             cancelTransfer(kErrCancelled);
         }
         return;
     }
-    uint32_t toRead = available > kFileChunk ? kFileChunk : available;
-    if (toRead > filePushRemaining) {
-        toRead = filePushRemaining;
+
+    // Accumulate a full block before writing. f_write only reaches FatFs's
+    // direct multi-sector path for a large aligned request; writing whatever
+    // happened to arrive (or flushing at 512 B) issues one single-block CMD24
+    // per sector, which caps `push` at ~250 KB/s.
+    while (filePushRemaining > 0) {
+        uint32_t room = kFilePassBytes - filePushFill;
+        uint32_t available = tud_cdc_available();
+        if (available == 0) {
+            break;
+        }
+        uint32_t toRead = available < room ? available : room;
+        if (toRead > filePushRemaining) {
+            toRead = filePushRemaining;
+        }
+        uint32_t n = tud_cdc_read(sdIoBuf + filePushFill, toRead);
+        if (n == 0) {
+            break;
+        }
+        filePushLastMs = HAL_GetTick();
+        filePushFill += n;
+        filePushRemaining -= n;
+        if (filePushFill == kFilePassBytes) {
+            if (!filePushWriteBlock(filePushFill)) {
+                return;
+            }
+        }
     }
-    uint32_t n = tud_cdc_read(fileXferBuf, toRead);
-    if (n == 0) {
-        return;
+    if (filePushRemaining == 0 && filePushFill > 0) {
+        if (!filePushWriteBlock(filePushFill)) {
+            return;
+        }
     }
-    filePushLastMs = now;
-    UINT written = 0;
-    if (f_write(&fileXferFile, fileXferBuf, n, &written) != FR_OK || written != n) {
-        f_close(&fileXferFile);
-        f_unlink(fileXferPath);
-        filePushActive = false;
-        sendStr("ERR write\n");
-        return;
-    }
-    filePushRemaining -= n;
+
     if (filePushRemaining == 0) {
         FRESULT fr = f_close(&fileXferFile);
         filePushActive = false;
@@ -1161,7 +1328,7 @@ void processFilePush() {
         }
         if (fr != FR_OK) {
             f_unlink(fileXferPath);
-            sendStr(kErrSd);
+            sendFrError("sd", fr);
         } else {
             notifyFileChanged(filePushChangeType, filePushTarget);
             sendStr("OK\n");
@@ -1176,7 +1343,7 @@ void cmdPull(const char* arg) {
         sendStr("ERR usage: pull <path>\n");
         return;
     }
-    if (filePushActive || filePullActive) {
+    if (filePushActive || filePullActive || benchActive) {
         sendStr("ERR busy\n");
         return;
     }
@@ -1216,18 +1383,18 @@ void processPull() {
         }
         return;
     }
-    uint32_t toRead = available > kFileChunk ? kFileChunk : available;
+    uint32_t toRead = available > sizeof(sdIoBuf) ? (uint32_t)sizeof(sdIoBuf) : available;
     if (toRead > filePullRemaining) {
         toRead = filePullRemaining;
     }
     UINT br = 0;
-    if (f_read(&fileXferFile, fileXferBuf, toRead, &br) != FR_OK) {
+    if (f_read(&fileXferFile, sdIoBuf, toRead, &br) != FR_OK) {
         f_close(&fileXferFile);
         filePullActive = false;
         sendStr("ERR read\n");
         return;
     }
-    uint32_t written = tud_cdc_write(fileXferBuf, br);
+    uint32_t written = tud_cdc_write(sdIoBuf, br);
     tud_cdc_write_flush();
     if (written < br) {
         // Rewind the bytes the host did not accept yet.
@@ -1240,6 +1407,753 @@ void processPull() {
         filePullActive = false;
         sendStr("OK\n");
     }
+}
+
+// --- sdbench ---------------------------------------------------------------
+
+uint32_t benchRandom() {
+    // xorshift32: no allocation, no dependency, and a long enough period that
+    // a 64 MB file never repeats a chunk.
+    benchSeed ^= benchSeed << 13;
+    benchSeed ^= benchSeed >> 17;
+    benchSeed ^= benchSeed << 5;
+    return benchSeed;
+}
+
+void fillBenchBuffer(uint8_t* dst, uint32_t len) {
+    uint32_t i = 0;
+    for (; i + 4 <= len; i += 4) {
+        uint32_t v = benchRandom();
+        dst[i] = (uint8_t)v;
+        dst[i + 1] = (uint8_t)(v >> 8);
+        dst[i + 2] = (uint8_t)(v >> 16);
+        dst[i + 3] = (uint8_t)(v >> 24);
+    }
+    for (; i < len; ++i) {
+        dst[i] = (uint8_t)benchRandom();
+    }
+}
+
+// Microseconds since `start`, the same way sd_profiler.c does it: the tick
+// counter when a millisecond elapsed, the cycle counter otherwise. Only read
+// here, never recorded through sdProfEnd(), so `sdprof` stays clean.
+uint32_t benchElapsedUs(const SdProfStamp& start) {
+    const uint32_t tickDelta = HAL_GetTick() - start.tick;
+    if (tickDelta != 0) {
+        return tickDelta * 1000u;
+    }
+    return (DWT->CYCCNT - start.cycles) / kBenchCyclesPerUs;
+}
+
+uint32_t benchKbps(uint32_t bytes, uint32_t ms) {
+    if (ms == 0) {
+        return 0;
+    }
+    return (uint32_t)(((uint64_t)bytes * 1000u) / ((uint64_t)ms * 1024u));
+}
+
+// Same in microsecond resolution, for runs too short for the 1 ms tick.
+uint32_t benchKbpsUs(uint32_t bytes, uint32_t us) {
+    if (us == 0) {
+        return 0;
+    }
+    return (uint32_t)(((uint64_t)bytes * 1000000u) / ((uint64_t)us * 1024u));
+}
+
+// KB with one decimal below 100, so a chunk size reads as 4.0 KB and a whole
+// pass as 3072 KB.
+void writeKb(Writer& w, uint32_t bytes) {
+    if (bytes < 100u * 1024u) {
+        w.u32(bytes / 1024u);
+        w.ch('.');
+        w.u32((bytes % 1024u) * 10u / 1024u);
+    } else {
+        w.u32(bytes / 1024u);
+    }
+    w.str(" KB");
+}
+
+// Human-readable size for anything from a few KB to a multi-GB card. Always
+// one decimal, so used/free/total line up and the unit carries the magnitude.
+void writeSize(Writer& w, uint64_t bytes) {
+    uint64_t scale;
+    const char* unit;
+    if (bytes >= ((uint64_t)1 << 30)) {
+        scale = (uint64_t)1 << 30;
+        unit = " GB";
+    } else if (bytes >= ((uint64_t)1 << 20)) {
+        scale = (uint64_t)1 << 20;
+        unit = " MB";
+    } else {
+        scale = 1024u;
+        unit = " KB";
+    }
+    w.u32((uint32_t)(bytes / scale));
+    w.ch('.');
+    w.u32((uint32_t)(((bytes % scale) * 10u) / scale));
+    w.str(unit);
+}
+
+// 8.3 upper-case name: SB + 6 hex digits + .BIN.
+void buildBenchName(char* out) {
+    static const char hex[] = "0123456789ABCDEF";
+    uint32_t r = 0;
+    if (HAL_RNG_GenerateRandomNumber(&hrng, &r) != HAL_OK) {
+        r = HAL_GetTick();
+    }
+    out[0] = 'S';
+    out[1] = 'B';
+    for (int i = 0; i < 6; ++i) {
+        out[2 + i] = hex[(r >> (4 * (5 - i))) & 0x0F];
+    }
+    out[8] = '.';
+    out[9] = 'B';
+    out[10] = 'I';
+    out[11] = 'N';
+    out[12] = 0;
+}
+
+void benchTrackChunk(uint32_t us) {
+    if (benchPhase == BENCH_WRITE) {
+        if (us > benchWriteMaxUs) {
+            benchWriteMaxUs = us;
+        }
+        if (us >= kBenchSlowUs) {
+            ++benchWriteSlow;
+        }
+    } else {
+        if (us > benchReadMaxUs) {
+            benchReadMaxUs = us;
+        }
+        if (us >= kBenchSlowUs) {
+            ++benchReadSlow;
+        }
+    }
+}
+
+void benchFail(const char* what, FRESULT fr, bool removeFile) {
+    f_close(&benchFile);
+    if (removeFile) {
+        f_unlink(benchPath);
+    }
+    benchActive = false;
+    writer.reset();
+    writer.str("ERR ");
+    writer.str(what);
+    if (fr != FR_OK) {
+        writer.str(" fr=");
+        writer.u32((uint32_t)fr);
+    }
+    writer.ch('\n');
+    sendWriter();
+}
+
+// Signed rate difference, always with an explicit sign so a host can tell
+// "+72 KB/s" from "-72 KB/s" without comparing fields.
+void writeSignedKbps(Writer& w, uint32_t a, uint32_t b) {
+    if (a >= b) {
+        w.ch('+');
+        w.u32(a - b);
+    } else {
+        w.ch('-');
+        w.u32(b - a);
+    }
+}
+
+// Progress, one line per kBenchProgressBytes. The volume comes first and the
+// rate is the derived figure in parentheses, so the line reads as English:
+// `W 128 KB in 118 ms (1085 KB/s)`.
+void sendBenchProgress() {
+    const uint32_t ms = HAL_GetTick() - benchStartMs;
+    const uint32_t kbps = benchKbps(benchDone, ms);
+    writer.reset();
+    if (benchPhase == BENCH_WRITE) {
+        writer.str("W ");
+    } else {
+        writer.str("R ");
+    }
+    writeKb(writer, benchDone);
+    writer.str("/");
+    writeKb(writer, benchTotal);
+    writer.str(" in ");
+    writer.u32(ms);
+    writer.str(" ms (");
+    writer.u32(kbps);
+    writer.str(" KB/s");
+    if (benchPhase == BENCH_READ) {
+        writer.str(", ");
+        writeSignedKbps(writer, kbps, benchWriteKbps);
+        writer.str(" vs write");
+    }
+    writer.str(")\n");
+    sendWriter();
+}
+
+void startBenchRead() {
+    // Freeze the write timing before the close, so the summary matches the
+    // last W line instead of including the file close.
+    benchWriteMs = HAL_GetTick() - benchStartMs;
+    benchWriteKbps = benchKbps(benchTotal, benchWriteMs);
+    f_close(&benchFile);
+    FRESULT fr = f_open(&benchFile, benchPath, FA_READ);
+    if (fr != FR_OK) {
+        benchFail("open", fr, !benchKeep);
+        return;
+    }
+    benchPhase = BENCH_READ;
+    benchDone = 0;
+    benchNextReport = kBenchProgressBytes;
+    benchStartMs = HAL_GetTick();
+}
+
+void finishBench() {
+    const uint32_t readMs = HAL_GetTick() - benchStartMs;
+    const uint32_t readKbps = benchKbps(benchTotal, readMs);
+    f_close(&benchFile);
+    if (!benchKeep) {
+        f_unlink(benchPath);
+    }
+    benchActive = false;
+    writer.reset();
+    writer.str("SDBENCH write ");
+    writeKb(writer, benchTotal);
+    writer.str(" in ");
+    writer.u32(benchWriteMs);
+    writer.str(" ms (");
+    writer.u32(benchWriteKbps);
+    writer.str(" KB/s)\n");
+    writer.str("SDBENCH read ");
+    writeKb(writer, benchTotal);
+    writer.str(" in ");
+    writer.u32(readMs);
+    writer.str(" ms (");
+    writer.u32(readKbps);
+    writer.str(" KB/s, ");
+    writeSignedKbps(writer, readKbps, benchWriteKbps);
+    writer.str(" vs write)\n");
+    writer.str("SDBENCH crc ");
+    writer.str(benchCrcRead == benchCrcWrite ? "ok" : "BAD");
+    writer.str(", chunk ");
+    writeKb(writer, benchChunk);
+    writer.ch('\n');
+    writer.str("SDBENCH worst chunk: write ");
+    writer.u32(benchWriteMaxUs / 1000u);
+    writer.str(" ms, read ");
+    writer.u32(benchReadMaxUs / 1000u);
+    writer.str(" ms; slow chunks (>=40 ms): ");
+    writer.u32(benchWriteSlow);
+    writer.str(" write, ");
+    writer.u32(benchReadSlow);
+    writer.str(" read\n");
+    writer.str("OK\n");
+    sendWriter();
+}
+
+void cmdBench(const char* arg) {
+    if (benchActive || usbBenchActive || filePushActive || filePullActive || lsActive || dumpActive) {
+        sendStr("ERR busy\n");
+        return;
+    }
+    uint32_t mb = kBenchMbDefault;
+    uint32_t chunkKb = kBenchChunkDefaultKb;
+    bool keep = false;
+    const char* p = arg;
+    uint32_t value;
+    if (*p != 0) {
+        if (!parseUintToken(p, &value)) {
+            sendStr("ERR usage: sdbench [mb] [chunk_kb] [keep]\n");
+            return;
+        }
+        mb = value;
+        if (*p != 0) {
+            if (!parseUintToken(p, &value)) {
+                sendStr("ERR usage: sdbench [mb] [chunk_kb] [keep]\n");
+                return;
+            }
+            chunkKb = value;
+            if (*p != 0) {
+                if (strcmp(p, "keep") != 0) {
+                    sendStr("ERR usage: sdbench [mb] [chunk_kb] [keep]\n");
+                    return;
+                }
+                keep = true;
+            }
+        }
+    }
+    if (mb < 1 || mb > kBenchMbMax || chunkKb < 1 || chunkKb * 1024u > kBenchChunkMax) {
+        sendStr("ERR usage: sdbench [mb] [chunk_kb] [keep]\n");
+        return;
+    }
+    benchChunk = chunkKb * 1024u;
+    benchTotal = mb * 1024u * 1024u;
+    benchDone = 0;
+    benchKeep = keep;
+    benchCrcWrite = 0xFFFFFFFFu;
+    benchCrcRead = 0xFFFFFFFFu;
+    benchWriteMaxUs = 0;
+    benchReadMaxUs = 0;
+    benchWriteSlow = 0;
+    benchReadSlow = 0;
+    benchWriteKbps = 0;
+    benchWriteMs = 0;
+    buildBenchName(benchName);
+    if (!resolvePath(benchName, benchPath)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    FRESULT fr = f_open(&benchFile, benchPath, FA_CREATE_ALWAYS | FA_WRITE);
+    if (fr != FR_OK) {
+        writer.reset();
+        writer.str("ERR open fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    benchSeed = 0;
+    if (HAL_RNG_GenerateRandomNumber(&hrng, &benchSeed) != HAL_OK) {
+        benchSeed = HAL_GetTick() * 2654435761u;
+    }
+    if (benchSeed == 0) {
+        benchSeed = 0x1234567u;
+    }
+    benchPhase = BENCH_WRITE;
+    benchNextReport = kBenchProgressBytes;
+    benchStartMs = HAL_GetTick();
+    benchActive = true;
+    writer.reset();
+    writer.str("SDBENCH start: ");
+    writeKb(writer, benchTotal);
+    writer.str(", chunk ");
+    writeKb(writer, benchChunk);
+    writer.str(", file ");
+    writer.str(benchPath);
+    writer.ch('\n');
+    sendWriter();
+}
+
+// One chunk per pass: fill + f_write, or f_read + CRC.
+void processBench() {
+    if (!benchActive) {
+        return;
+    }
+    if (benchDone >= benchTotal) {
+        if (benchPhase == BENCH_WRITE) {
+            startBenchRead();
+        } else {
+            finishBench();
+        }
+        return;
+    }
+    uint32_t want = benchTotal - benchDone;
+    if (want > benchChunk) {
+        want = benchChunk;
+    }
+    const SdProfStamp stamp = sdProfStart();
+    if (benchPhase == BENCH_WRITE) {
+        fillBenchBuffer(sdIoBuf, want);
+        UINT bw = 0;
+        const FRESULT fr = f_write(&benchFile, sdIoBuf, want, &bw);
+        const uint32_t us = benchElapsedUs(stamp);
+        if (fr != FR_OK || bw != want) {
+            benchFail("write", fr, true);
+            return;
+        }
+        benchCrcWrite = pfm3Crc32Update(benchCrcWrite, sdIoBuf, want);
+        benchTrackChunk(us);
+    } else {
+        UINT br = 0;
+        const FRESULT fr = f_read(&benchFile, sdIoBuf, want, &br);
+        const uint32_t us = benchElapsedUs(stamp);
+        if (fr != FR_OK || br != want) {
+            benchFail("read", fr, !benchKeep);
+            return;
+        }
+        benchCrcRead = pfm3Crc32Update(benchCrcRead, sdIoBuf, want);
+        benchTrackChunk(us);
+    }
+    benchDone += want;
+    if (benchDone >= benchNextReport) {
+        benchNextReport = benchDone + kBenchProgressBytes;
+        sendBenchProgress();
+    }
+}
+
+// --- usbbench --------------------------------------------------------------
+
+// Same xorshift32 as sdbench but on its own seed, so a usbbench run does not
+// disturb the SD benchmark's sequence.
+uint32_t usbBenchRandom() {
+    usbBenchSeed ^= usbBenchSeed << 13;
+    usbBenchSeed ^= usbBenchSeed >> 17;
+    usbBenchSeed ^= usbBenchSeed << 5;
+    return usbBenchSeed;
+}
+
+void fillUsbBenchBuffer(uint8_t* dst, uint32_t len) {
+    uint32_t i = 0;
+    for (; i + 4 <= len; i += 4) {
+        uint32_t v = usbBenchRandom();
+        dst[i] = (uint8_t)v;
+        dst[i + 1] = (uint8_t)(v >> 8);
+        dst[i + 2] = (uint8_t)(v >> 16);
+        dst[i + 3] = (uint8_t)(v >> 24);
+    }
+    for (; i < len; ++i) {
+        dst[i] = (uint8_t)usbBenchRandom();
+    }
+}
+
+// Endpoint size of the CDC bulk channel, reported so a rate can be read against
+// the link it was measured on. No theoretical percentage: the host does not
+// obey the 19-packets-per-frame figure that a naive calculation would assume.
+void writeUsbBenchEp(Writer& w) {
+    w.str("USBBENCH ep ");
+    w.u32((uint32_t)CFG_TUD_CDC_TX_EPSIZE);
+    w.str(" B bulk, full speed\n");
+}
+
+void sendUsbBenchProgress() {
+    const uint32_t ms = HAL_GetTick() - usbBenchStamp.tick;
+    const uint32_t kbps = benchKbps(usbBenchDone, ms);
+    writer.reset();
+    writer.str(usbBenchTx ? "TX " : "RX ");
+    writeKb(writer, usbBenchDone);
+    writer.ch('/');
+    writeKb(writer, usbBenchBytes);
+    writer.str(" in ");
+    writer.u32(ms);
+    writer.str(" ms (");
+    writer.u32(kbps);
+    writer.str(" KB/s)\n");
+    sendWriter();
+}
+
+// Note a gap between two byte movements, in whole milliseconds. Called once per
+// pass with the time spent waiting, so a stalled pass is charged to the stall
+// counter and the worst-gap figure.
+void usbBenchTrackGap(uint32_t nowMs) {
+    const uint32_t gap = nowMs - usbBenchLastMoveMs;
+    if (gap > usbBenchWorstGapMs) {
+        usbBenchWorstGapMs = gap;
+    }
+    if (gap >= kUsbBenchStallMs) {
+        ++usbBenchStalls;
+    }
+    usbBenchLastMoveMs = nowMs;
+}
+
+// Duration in ms: one decimal below 10 ms, so a small payload still reports a
+// meaningful time instead of 0.
+void writeMs(Writer& w, uint32_t us) {
+    if (us >= 10000u) {
+        w.u32(us / 1000u);
+        w.str(" ms");
+    } else {
+        w.u32(us / 1000u);
+        w.ch('.');
+        w.u32((us % 1000u) / 100u);
+        w.str(" ms");
+    }
+}
+
+void finishUsbBench() {
+    const uint32_t us = usbBenchStarted ? benchElapsedUs(usbBenchStamp) : 0;
+    const uint32_t kbps = benchKbpsUs(usbBenchBytes, us);
+    const bool tx = usbBenchTx;
+    const uint32_t bytes = usbBenchBytes;
+    const uint32_t crc = usbBenchCrc;
+    usbBenchActive = false;
+
+    writer.reset();
+    writer.str(tx ? "USBBENCH console->host " : "USBBENCH host->console ");
+    writeKb(writer, bytes);
+    writer.str(" in ");
+    writeMs(writer, us);
+    writer.str(" (");
+    writer.u32(kbps);
+    writer.str(" KB/s)\n");
+    writeUsbBenchEp(writer);
+    writer.str("USBBENCH crc ");
+    // pfm3Crc32Update returns the running value; the final XOR makes it match
+    // zlib.crc32 / crc32(1), which is what hosts compare against.
+    const uint32_t crcOut = crc ^ 0xFFFFFFFFu;
+    writer.hex16((uint16_t)(crcOut >> 16));
+    writer.hex16((uint16_t)crcOut);
+    writer.str(tx ? " (check what the host received)\n" : " (check what the host sent)\n");
+    writer.str("USBBENCH worst gap ");
+    writer.u32(usbBenchWorstGapMs);
+    writer.str(" ms; stalls (>=");
+    writer.u32(kUsbBenchStallMs);
+    writer.str(" ms): ");
+    writer.u32(usbBenchStalls);
+    writer.ch('\n');
+    writer.str("OK\n");
+    sendWriter();
+}
+
+// Reject a run when another long console job owns the main loop or the link.
+bool usbBenchBusy() {
+    return usbBenchActive || benchActive || filePushActive || filePullActive || lsActive || dumpActive;
+}
+
+void cmdUsbBench(const char* arg) {
+    const char* p = arg;
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    char dir[4];
+    uint16_t n = 0;
+    while (*p != 0 && *p != ' ' && *p != '\t' && n < 3) {
+        dir[n++] = *p++;
+    }
+    dir[n] = 0;
+    bool tx;
+    if (equalIgnoreCase(dir, "rx")) {
+        tx = false;
+    } else if (equalIgnoreCase(dir, "tx")) {
+        tx = true;
+    } else {
+        sendStr("ERR usage: usbbench rx|tx <kb>\n");
+        return;
+    }
+    uint32_t kb = 0;
+    if (!parseUintToken(p, &kb) || *p != 0 || kb < 1 || kb > kUsbBenchKbMax) {
+        sendStr("ERR usage: usbbench rx|tx <kb>\n");
+        return;
+    }
+    if (usbBenchBusy()) {
+        sendStr("ERR busy\n");
+        return;
+    }
+    usbBenchTx = tx;
+    usbBenchBytes = kb * 1024u;
+    usbBenchDone = 0;
+    usbBenchStarted = false;
+    usbBenchCrc = 0xFFFFFFFFu;
+    usbBenchWorstGapMs = 0;
+    usbBenchStalls = 0;
+    usbBenchLastMoveMs = HAL_GetTick();
+    usbBenchLastMs = HAL_GetTick();
+    usbBenchNextReport = kUsbBenchProgressBytes;
+    usbBenchSeed = 0;
+    if (HAL_RNG_GenerateRandomNumber(&hrng, &usbBenchSeed) != HAL_OK) {
+        usbBenchSeed = HAL_GetTick() * 2654435761u;
+    }
+    if (usbBenchSeed == 0) {
+        usbBenchSeed = 0x2545F491u;
+    }
+    usbBenchActive = true;
+    writer.reset();
+    writer.str("USBBENCH ");
+    writer.str(tx ? "tx " : "rx ");
+    writeKb(writer, usbBenchBytes);
+    writer.str(tx ? " (console->host), read the stream now\n" : " (host->console), send the bytes now\n");
+    sendWriter();
+}
+
+// Clock starts on the first byte actually moved, so the command round trip and
+// the first USB frame are not charged to the measurement.
+void usbBenchMarkStart() {
+    if (!usbBenchStarted) {
+        usbBenchStarted = true;
+        usbBenchStamp = sdProfStart();
+        usbBenchLastMoveMs = HAL_GetTick();
+    }
+}
+
+void processUsbBench() {
+    if (!usbBenchActive) {
+        return;
+    }
+    const uint32_t now = HAL_GetTick();
+
+    // All payload bytes are queued: wait for the FIFO to drain, which only
+    // completes once the host has ACKed every packet.
+    if (usbBenchTx && usbBenchDone >= usbBenchBytes) {
+        if (tud_cdc_write_available() >= CFG_TUD_CDC_TX_BUFSIZE) {
+            finishUsbBench();
+            return;
+        }
+        if (usbBenchStarted) {
+            usbBenchTrackGap(now);
+        }
+        if (now - usbBenchLastMs > kIdleMs) {
+            cancelTransfer(kErrCancelled);
+            return;
+        }
+        usbBenchLastMs = now;
+        return;
+    }
+
+    if (!usbBenchTx) {
+        // host -> console
+        const uint32_t available = tud_cdc_available();
+        if (available == 0) {
+            if (usbBenchStarted) {
+                usbBenchTrackGap(now);
+            }
+            if (now - usbBenchLastMs > kIdleMs) {
+                cancelTransfer(kErrCancelled);
+                return;
+            }
+            usbBenchLastMs = now;
+            return;
+        }
+        usbBenchMarkStart();
+        uint32_t want = available > sizeof(usbBenchBuf) ? (uint32_t)sizeof(usbBenchBuf) : available;
+        if (want > usbBenchBytes - usbBenchDone) {
+            want = usbBenchBytes - usbBenchDone;
+        }
+        const uint32_t got = tud_cdc_read(usbBenchBuf, want);
+        if (got == 0) {
+            return;
+        }
+        usbBenchCrc = pfm3Crc32Update(usbBenchCrc, usbBenchBuf, got);
+        usbBenchDone += got;
+        usbBenchLastMs = now;
+    } else {
+        // console -> host
+        const uint32_t available = tud_cdc_write_available();
+        if (available == 0) {
+            // FIFO full: the host is not draining it. Wait, and charge the time.
+            if (usbBenchStarted) {
+                usbBenchTrackGap(now);
+            }
+            if (now - usbBenchLastMs > kIdleMs) {
+                cancelTransfer(kErrCancelled);
+                return;
+            }
+            usbBenchLastMs = now;
+            return;
+        }
+        usbBenchMarkStart();
+        uint32_t want = usbBenchBytes - usbBenchDone;
+        if (want > sizeof(usbBenchBuf)) {
+            want = sizeof(usbBenchBuf);
+        }
+        if (want > available) {
+            want = available;
+        }
+        fillUsbBenchBuffer(usbBenchBuf, want);
+        const uint32_t written = tud_cdc_write(usbBenchBuf, want);
+        tud_cdc_write_flush();
+        if (written == 0) {
+            // Nothing accepted: leave the FIFO to drain before retrying.
+            if (usbBenchStarted) {
+                usbBenchTrackGap(now);
+            }
+            usbBenchLastMs = now;
+            return;
+        }
+        // CRC only what the FIFO accepted: a partial write leaves the tail of
+        // the buffer unsent, and counting it would break the host comparison.
+        usbBenchCrc = pfm3Crc32Update(usbBenchCrc, usbBenchBuf, written);
+        usbBenchDone += written;
+        usbBenchLastMs = now;
+    }
+
+    // Finish before reporting progress: both use the same static Writer, so
+    // emitting both in one pass would drop the progress line.
+    if (!usbBenchTx && usbBenchDone >= usbBenchBytes) {
+        // Any byte the host sent beyond the payload must not be parsed as a
+        // command.
+        discardInput = true;
+        discardInputSince = now;
+        finishUsbBench();
+        return;
+    }
+    // Progress lines are only safe for rx: they travel host-wards while the
+    // host sends data. During tx they would be interleaved into the payload
+    // stream and corrupt it, so that direction reports only at the end.
+    if (!usbBenchTx && usbBenchDone >= usbBenchNextReport) {
+        usbBenchNextReport = usbBenchDone + kUsbBenchProgressBytes;
+        sendUsbBenchProgress();
+    }
+}
+
+const char* benchFatName(BYTE fsType) {
+    switch (fsType) {
+    case FS_FAT12:
+        return "fat12";
+    case FS_FAT16:
+        return "fat16";
+    case FS_FAT32:
+        return "fat32";
+    case FS_EXFAT:
+        return "exfat";
+    default:
+        return "unknown";
+    }
+}
+
+// `sdsize`: card capacity, volume size, used and free. f_getfree() may scan the
+// whole FAT on FAT12/16 (no FSInfo), so the scan time is reported.
+void cmdSdSize(const char* arg) {
+    if (*arg != 0) {
+        errArg("sdsize");
+        return;
+    }
+    if (benchActive || usbBenchActive || filePushActive || filePullActive || lsActive || dumpActive) {
+        sendStr("ERR busy\n");
+        return;
+    }
+    DWORD freeClusters = 0;
+    FATFS* fs = nullptr;
+    const SdProfStamp stamp = sdProfStart();
+    const FRESULT fr = f_getfree(USERPath, &freeClusters, &fs);
+    const uint32_t scanUs = benchElapsedUs(stamp);
+    if (fr != FR_OK || fs == nullptr) {
+        writer.reset();
+        writer.str("ERR getfree fr=");
+        writer.u32((uint32_t)fr);
+        writer.ch('\n');
+        sendWriter();
+        return;
+    }
+    // FF_MAX_SS == FF_MIN_SS in this build, so the sector is fixed at 512.
+    constexpr uint32_t kSectorBytes = 512;
+    const uint64_t clusterBytes = (uint64_t)fs->csize * kSectorBytes;
+    const uint64_t totalBytes = (uint64_t)(fs->n_fatent - 2) * clusterBytes;
+    const uint64_t freeBytes = (uint64_t)freeClusters * clusterBytes;
+    const uint64_t usedBytes = totalBytes > freeBytes ? totalBytes - freeBytes : 0;
+
+    writer.reset();
+    writer.str("SDSIZE volume ");
+    writeSize(writer, totalBytes);
+    writer.str(" used ");
+    writeSize(writer, usedBytes);
+    writer.str(" free ");
+    writeSize(writer, freeBytes);
+    if (totalBytes != 0) {
+        writer.str(" (");
+        writer.u32((uint32_t)((freeBytes * 1000u) / totalBytes / 10u));
+        writer.ch('.');
+        writer.u32((uint32_t)((freeBytes * 1000u) / totalBytes % 10u));
+        writer.str("% free)");
+    }
+    writer.ch('\n');
+
+    DWORD sectors = 0;
+    if (disk_ioctl(0, GET_SECTOR_COUNT, &sectors) == RES_OK) {
+        writer.str("SDSIZE card ");
+        writeSize(writer, (uint64_t)sectors * kSectorBytes);
+        writer.str(", ");
+    } else {
+        writer.str("SDSIZE card ?, ");
+    }
+    writer.str(benchFatName(fs->fs_type));
+    writer.str(", cluster ");
+    writeKb(writer, (uint32_t)clusterBytes);
+    writer.str(", ");
+    writer.u32((uint32_t)freeClusters);
+    writer.str(" free clusters\n");
+
+    writer.str("SDSIZE scan ");
+    writer.u32(scanUs / 1000u);
+    writer.str(" ms\n");
+    writer.str("OK\n");
+    sendWriter();
 }
 
 void startPresetDump(int timbre) {
@@ -1982,6 +2896,12 @@ void executeLine() {
         } else {
             sendStr("ERR usage: sdprof [on|off|reset]\n");
         }
+    } else if (strcmp(cmd, "sdbench") == 0) {
+        cmdBench(arg);
+    } else if (strcmp(cmd, "sdsize") == 0) {
+        cmdSdSize(arg);
+    } else if (strcmp(cmd, "usbbench") == 0) {
+        cmdUsbBench(arg);
     } else if (strcmp(cmd, "param") == 0) {
         if (*arg == 0) {
             sendStr("ERR usage: param set|get ...\n");
@@ -2756,6 +3676,16 @@ extern "C" void usbConsoleTask(void) {
 
     if (lsActive) {
         buildLsBatch();
+        return;
+    }
+
+    if (benchActive) {
+        processBench();
+        return;
+    }
+
+    if (usbBenchActive) {
+        processUsbBench();
         return;
     }
 
