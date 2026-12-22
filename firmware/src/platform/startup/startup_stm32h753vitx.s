@@ -32,6 +32,8 @@
 
 .global  g_pfnVectors
 .global  Default_Handler
+/* Defined in main.c in the V3 build only, 0 otherwise */
+.weak  pfm3_board_marker
 
 /* start address for the initialization values of the .data section. 
 defined in linker script */
@@ -133,7 +135,7 @@ g_pfnVectors:
   .word  MemManage_Handler
   .word  BusFault_Handler
   .word  UsageFault_Handler
-  .word  0
+  .word  pfm3_board_marker            /* PFM3_BOARD_MARKER_OFFSET, read by the bootloader */
   .word  0
   .word  0
   .word  0

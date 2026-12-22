@@ -21,6 +21,7 @@
 #include "TftDisplay.h"
 #include "fatfs.h"
 #include "ili9341.h"
+#include "leds.h"
 #include "stm32h7xx_hal.h"
 #include "usb_glue.h"
 #include "version.h"
@@ -50,11 +51,12 @@ bool readyForTFT = false;
 uint32_t pfm3Millis = 1;
 uint32_t cptMainLoop = 1;
 uint32_t encoderMillis = 1;
-uint16_t ledMillis = 0;
 uint32_t state = STATE_INIT;
 uint32_t fileSelect = 0;
 int32_t button = -1;
 uint32_t sdError = 0;
+// From the firmware settings file
+bool backButton = false;
 
 extern uint32_t readByteCount;
 extern uint32_t writeByteCount;
@@ -75,6 +77,55 @@ static const int BAR_W = 160;
 static const int BAR_H = 10;
 
 static int barFilledPx = 0;
+// RGB LED progress color, 0 = none
+static uint32_t barLedColor = 0;
+
+// Colors: levels from 0 to 32 (0x20)
+#define LED_IDLE_COLOR  0x000020
+#define LED_READ_COLOR  0x002000
+#define LED_WRITE_COLOR 0x200000
+// LEDs of the SD card access
+#define LED_IDLE  1
+#define LED_READ  2
+#define LED_WRITE 3
+
+// LED 1 flashes every 2 s, as the blue LED of the simple boards
+static void ledsShowIdle() {
+    leds.reset();
+    leds.setColor(LED_IDLE, LED_IDLE_COLOR);
+    leds.blink(LED_IDLE, 2000);
+}
+
+// 0% all off, 100% all on, the next LED in proportion
+static void ledsShowProgress(int percent, uint32_t color) {
+    // The simple LED keeps its idle blink
+    if (!leds.isRgb()) {
+        return;
+    }
+    for (int led = 1; led <= NUMBER_OF_LEDS; led++) {
+        int level = percent * NUMBER_OF_LEDS - (led - 1) * 100;
+        if (level > 100) {
+            level = 100;
+        }
+        if (level > 0) {
+            // Each channel in proportion of the level
+            uint32_t scaled = 0;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                scaled |= (((color >> shift) & 0xff) * (uint32_t)level / 100) << shift;
+            }
+            leds.setColor((uint8_t)led, scaled);
+            leds.on((uint8_t)led);
+        } else {
+            leds.off((uint8_t)led);
+        }
+    }
+}
+
+#define LED_FORMAT_COLOR 0x002000
+#define LED_FLASH_COLOR  0x202000
+
+// Written by the firmware (PROPERTIES_NAME)
+#define SETTINGS_FILE "0:/pfm3/Settings.txt"
 
 static int textLen(const char* s) {
     int n = 0;
@@ -123,10 +174,15 @@ static void popupDfuCountdown() {
 }
 
 // White-outlined black trough, and resets the fill position.
-static void popupBarFrame() {
+// ledColor: RGB LED progress color, 0 = no LED progress.
+static void popupBarFrame(uint32_t ledColor) {
     tft.fillArea(BAR_X - 2, BAR_Y - 2, BAR_W + 4, BAR_H + 4, COLOR_WHITE);
     tft.fillArea(BAR_X, BAR_Y, BAR_W, BAR_H, COLOR_BLACK);
     barFilledPx = 0;
+    barLedColor = ledColor;
+    if (ledColor != 0) {
+        ledsShowProgress(0, ledColor);
+    }
 }
 
 // Fills only the delta so the bar grows without redrawing (no flicker).
@@ -135,6 +191,9 @@ static void popupBarSet(int percent) {
         percent = 0;
     } else if (percent > 100) {
         percent = 100;
+    }
+    if (barLedColor != 0) {
+        ledsShowProgress(percent, barLedColor);
     }
     const int target = percent * BAR_W / 100;
     if (target > barFilledPx) {
@@ -226,6 +285,7 @@ BootloaderEncoderListener bootloaderEncoderListener;
 
 void flashFirmware(const FirmwarePFM3File* pfm2File);
 void formatFlash(int firmwareSize);
+static bool isFirmwareFileForThisBoard(const char* fullName);
 void jumpToBootloader();
 void reboot();
 void SDCardAccess();
@@ -238,14 +298,73 @@ void resetButtonPressed() {
 void waitForButtonRelease() {
     while (button) {
         resetButtonPressed();
-        encoders.checkSimpleStatus();
+        encoders.checkSimpleStatus(backButton);
     }
 }
 
 uint32_t getButtonPressed() {
     resetButtonPressed();
-    encoders.checkSimpleStatus();
+    encoders.checkSimpleStatus(backButton);
     return button;
+}
+
+static bool startsWith(const char* s, const char* prefix) {
+    while (*prefix != 0) {
+        if (*s++ != *prefix++) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// LED 2 blinks green while reading, LED 3 red while writing
+static void ledsShowActivity(bool read, bool write) {
+    if (read) {
+        leds.setColor(LED_READ, LED_READ_COLOR);
+        leds.blink(LED_READ, 200);
+    } else {
+        leds.off(LED_READ);
+    }
+    if (write) {
+        leds.setColor(LED_WRITE, LED_WRITE_COLOR);
+        leds.blink(LED_WRITE, 200);
+    } else {
+        leds.off(LED_WRITE);
+    }
+}
+
+// Back button and RGB LEDs, from the firmware settings file. "No" if it cannot be read.
+static void readSettings() {
+    bool rgb = false;
+    backButton = false;
+
+    FIL file;
+    UINT byteRead = 0;
+    if (sdError == 0 && f_open(&file, SETTINGS_FILE, FA_READ) == FR_OK) {
+        char* text = (char*)d2Buffer;
+        if (f_read(&file, text, BLOCK_SIZE_UINT8 - 1, &byteRead) != FR_OK) {
+            byteRead = 0;
+        }
+        f_close(&file);
+        text[byteRead] = 0;
+
+        char* line = text;
+        while (*line != 0) {
+            if (startsWith(line, "backbutton=")) {
+                backButton = line[11] == '1';
+            } else if (startsWith(line, "rgbleds=")) {
+                rgb = line[8] == '1';
+            }
+            while (*line != 0 && *line != '\n') {
+                line++;
+            }
+            if (*line == '\n') {
+                line++;
+            }
+        }
+    }
+
+    leds.setRgb(rgb);
 }
 
 void bootloaderInit() {
@@ -264,7 +383,10 @@ void bootloaderInit() {
     tft.print(PFM3_BOOTLOADER_VERSION);
     tft.setCharBackgroundColor(COLOR_BLACK);
 
+    readSettings();
+
     // Let's start main loop
+    ledsShowIdle();
     readyForTFT = true;
 
     HAL_Delay(400);
@@ -311,6 +433,8 @@ void displayFile(int fileNumber) {
 void bootloaderLoop() {
     switch (state) {
     case STATE_INIT:
+        // Back from a progress
+        ledsShowIdle();
         tft.fillArea(0, 24, 240, 320 - 24, COLOR_BLACK);
 
         tft.setCharColor(COLOR_YELLOW);
@@ -359,7 +483,7 @@ void bootloaderLoop() {
         break;
     case STATE_MAIN_LOOP:
         if ((pfm3Millis - encoderMillis) > 2) {
-            encoders.checkSimpleStatus();
+            encoders.checkSimpleStatus(backButton);
             // Button is set in encoder by BootloaderEncoderListener::buttonPressed
 
             switch (button) {
@@ -387,6 +511,13 @@ void bootloaderLoop() {
                 if (sdError == 0 && firmwares.getNumberOfFiles() >= 1) {
                     // Button 1
                     // Flash
+                    if (!isFirmwareFileForThisBoard(firmwares.getFullName(firmwares.getFile(fileSelect)->name))) {
+                        popupFrame();
+                        popupText("Wrong board", TITLE_Y, COLOR_RED);
+                        HAL_Delay(1500);
+                        state = STATE_INIT;
+                        break;
+                    }
                     formatFlash(firmwares.getFile(fileSelect)->size);
                     flashFirmware(firmwares.getFile(fileSelect));
                 }
@@ -394,7 +525,8 @@ void bootloaderLoop() {
             case 1:
                 // Button 2
                 // Countdown, then reset so the ROM bootloader starts from a
-                // clean state.
+                // clean state. The RGB LEDs keep their color through the reset.
+                leds.reset();
                 popupDfuCountdown();
                 pfm3RequestDfu();
                 NVIC_SystemReset();
@@ -426,13 +558,7 @@ void bootloaderTftTic() {
         return;
     }
 
-    ledMillis++;
-    if (ledMillis == 30) {
-        HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_RESET);
-    } else if (ledMillis == 2000) {
-        HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);
-        ledMillis = 0;
-    }
+    leds.tic();
 
     pfm3Millis++;
     tft.ticTimer(false);
@@ -452,6 +578,36 @@ void bootJumpToApplication(uint32_t applicationAddress) {
     jumpToApplication();
 }
 
+// V3 needs the V3 marker. The other boards accept everything else, so that
+// older firmwares, which have no marker, still work.
+static bool isMarkerForThisBoard(uint32_t marker) {
+    return (marker == PFM3_BOARD_MARKER_V3) == (pfm3BoardType == PFM3_LQFP176_V3);
+}
+
+bool isFlashedFirmwareForThisBoard() {
+    return isMarkerForThisBoard(*(__IO uint32_t*)(APPLICATION_ADDRESS + PFM3_BOARD_MARKER_OFFSET));
+}
+
+// A file that cannot be read is refused too.
+static bool isFirmwareFileForThisBoard(const char* fullName) {
+    FIL file;
+    UINT byteRead = 0;
+    const UINT size = PFM3_BOARD_MARKER_OFFSET + 4;
+    if (f_open(&file, fullName, FA_READ) != FR_OK) {
+        return false;
+    }
+    FRESULT res = f_read(&file, (void*)d2Buffer, size, &byteRead);
+    f_close(&file);
+    return res == FR_OK && byteRead == size && isMarkerForThisBoard(d2Buffer[PFM3_BOARD_MARKER_OFFSET / 4]);
+}
+
+// Tells why the bootloader menu opened by itself.
+void showNoValidFirmware() {
+    popupFrame();
+    popupText("No valid firmware", TITLE_Y, COLOR_RED);
+    HAL_Delay(1500);
+}
+
 void flashFirmware(const FirmwarePFM3File* pfm2File) {
     FIL firmwareFile;
     FRESULT fatFSResult = f_open(&firmwareFile, firmwares.getFullName(pfm2File->name), FA_READ);
@@ -467,7 +623,7 @@ void flashFirmware(const FirmwarePFM3File* pfm2File) {
     if (fatFSResult == FR_OK) {
         popupFrame();
         popupText("Flashing", TITLE_Y, COLOR_WHITE);
-        popupBarFrame();
+        popupBarFrame(LED_FLASH_COLOR);
         HAL_Delay(20);
 
         while (offset < size) {
@@ -504,7 +660,7 @@ void formatFlash(int firmwareSize) {
 
     popupFrame();
     popupText("Formatting", TITLE_Y, COLOR_WHITE);
-    popupBarFrame();
+    popupBarFrame(LED_FORMAT_COLOR);
     HAL_Delay(20);
 
     // Erase every 128 KB sector touched by the firmware. The user area starts
@@ -595,7 +751,7 @@ void autoFlashFromSD() {
 
     popupFrame();
     popupText("Checking", TITLE_Y, COLOR_WHITE);
-    popupBarFrame();
+    popupBarFrame(0);
 
     uint32_t crc = 0xFFFFFFFFu;
     uint32_t offset = 0;
@@ -619,6 +775,12 @@ void autoFlashFromSD() {
     uint32_t expected = 0;
     if (!readFirmwareCrc(&expected) || expected != crc) {
         popupText("CRC ERROR", TITLE_Y, COLOR_RED);
+        HAL_Delay(1500);
+        return;
+    }
+
+    if (!isFirmwareFileForThisBoard(PFM3_FIRMWARE_UPDATE_FILE)) {
+        popupText("Wrong board", TITLE_Y, COLOR_RED);
         HAL_Delay(1500);
         return;
     }
@@ -688,6 +850,8 @@ void jumpToBootloader(void) {
 void reboot() {
     popupFrame();
     popupText("Rebooting...", TITLE_Y, COLOR_WHITE);
+    // The RGB LEDs keep their color through the reset
+    leds.reset();
     HAL_Delay(1500);
     __set_MSP(*(__IO uint32_t*)0x08000000);
     NVIC_SystemReset();
@@ -712,8 +876,9 @@ void SDCardAccess() {
     tft.printSmallChars("computer before exiting.");
 
     tft.setCharColor(COLOR_YELLOW);
-    tft.setCursorInPixel((TFT_WIDTH - textLen("Press MENU to exit") * Font_Large.stepX) / 2, 224);
-    tft.print("Press MENU to exit");
+    const char* exitText = backButton ? "Press BACK to exit" : "Press MENU to exit";
+    tft.setCursorInPixel((TFT_WIDTH - textLen(exitText) * Font_Large.stepX) / 2, 224);
+    tft.print(exitText);
 
     readByteCount = 0;
     writeByteCount = 0;
@@ -737,8 +902,10 @@ void SDCardAccess() {
 
     tft.setCharColor(COLOR_GRAY);
 
-    // Exit when MENU button is pressed
-    while (getButtonPressed() != 6) {
+    // Exit when MENU or BACK is pressed
+    uint32_t exitButton = (uint32_t)-1;
+    while (exitButton != 6 && exitButton != BACK_BUTTON_INDEX) {
+        exitButton = getButtonPressed();
 
         usbTask();
 
@@ -754,6 +921,7 @@ void SDCardAccess() {
                 readRate = (uint32_t)(((uint64_t)(readByteCount - lastReadRateBytes) * 1000u) / ((uint64_t)dt * 1024u));
                 writeRate = (uint32_t)(((uint64_t)(writeByteCount - lastWriteRateBytes) * 1000u) / ((uint64_t)dt * 1024u));
             }
+            ledsShowActivity(readByteCount != lastReadRateBytes, writeByteCount != lastWriteRateBytes);
             lastReadRateBytes = readByteCount;
             lastWriteRateBytes = writeByteCount;
             lastRateTick = nowTick;
@@ -781,6 +949,7 @@ void SDCardAccess() {
     }
 
     usbDeinit();
+    ledsShowActivity(false, false);
 
     fileSelect = 0;
     firmwares.reset();
@@ -788,6 +957,8 @@ void SDCardAccess() {
     // Reset SD Card to make sure we see the new files in the menu
     preenfm3LibDeInitSD();
     preenfm3LibInitSD();
+    // The settings file may have been changed from the computer
+    readSettings();
 
     state = STATE_INIT;
 }

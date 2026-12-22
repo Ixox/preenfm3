@@ -27,6 +27,7 @@
 #include "fatfs.h"
 #include "preenfm3.h"
 #include "preenfm3lib.h"
+#include "FirmwareUpdate.h"
 #include "stdlib.h"
 #include <stdbool.h>
 
@@ -114,10 +115,29 @@ void MPU_RegionConfig();
 
 #define USE_DMA_FOR_SD_ACCESS true
 
+#if PFM3_BOARD_V3
+// Word of the vector table that tells the bootloader this firmware is for V3
+#define ASM_STR_(x) #x
+#define ASM_STR(x)  ASM_STR_(x)
+__asm__(".global pfm3_board_marker\n.set pfm3_board_marker, " ASM_STR(PFM3_BOARD_MARKER_V3));
+#endif
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+// This firmware is for another board: blink the control board LED forever.
+// Needed because ST-Link, DFU and the bootloaders before 1.11 do not check.
+static void stopOnWrongBoard(void) {
+    // The SysTick handler must not run the synth code, nothing is initialised
+    __disable_irq();
+    while (1) {
+        HAL_GPIO_TogglePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin);
+        for (volatile int i = 0; i < 10000000; i++) {
+        }
+    }
+}
 
 void Reinit_SPI2(void) {
     MX_SPI2_Init();
@@ -179,13 +199,19 @@ int main(void) {
     /* USER CODE BEGIN 2 */
 #endif
     preenfm3LibInitGpio();
+    if ((pfm3BoardType == PFM3_LQFP176_V3) != PFM3_BOARD_V3) {
+        stopOnWrongBoard();
+    }
     MX_DMA_Init();
     MX_DMA2D_Init();
     MX_RNG_Init();
     MX_SAI1_Init();
     MX_SAI2_Init();
     MX_SPI1_Init();
-    MX_SPI2_Init();
+    if (pfm3BoardType != PFM3_LQFP176_V3) {
+        // SD card. On V3 these pins are the TFT backlight and SDMMC2.
+        MX_SPI2_Init();
+    }
     MX_FATFS_Init(USE_DMA_FOR_SD_ACCESS);
     MX_USART1_UART_Init();
     MX_TIM1_Init();

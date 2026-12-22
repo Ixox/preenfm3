@@ -101,7 +101,7 @@ const struct Pfm3MixerButtonState compButtonState = {
 
 const struct Pfm3MixerButtonState outButtonState = {
       "Jack output", MIXER_VALUE_OUT,
-        {0, 8, 9, DISPLAY_TYPE_STRINGS, outDisplay }
+        {0, NUMBER_OF_STEREO_OUTPUTS * 3 - 1, NUMBER_OF_STEREO_OUTPUTS * 3, DISPLAY_TYPE_STRINGS, outDisplay }
 };
 
 
@@ -219,7 +219,7 @@ const struct Pfm3MixerButtonStateParam globalSettings[5][6] = {
     {
         { 0, 18, 19, DISPLAY_TYPE_STRINGS, reverbPresets },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT,  nullNames},
-        { 0, 2, 3, DISPLAY_TYPE_STRINGS, reverbOutput },
+        { 0, NUMBER_OF_STEREO_OUTPUTS - 1, NUMBER_OF_STEREO_OUTPUTS, DISPLAY_TYPE_STRINGS, reverbOutput },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },
         { 0, 1, 101, DISPLAY_TYPE_FLOAT, nullNames },

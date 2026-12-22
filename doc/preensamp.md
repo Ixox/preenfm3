@@ -194,10 +194,10 @@ test of the streaming path.
   changed file is the one currently loaded, `Updated` reloads it (new audio +
   waveform plot) and `Deleted` clears it back to `-----`.
 
-**Measured (temporary `sdbench`, since removed):** reading `bench.wav` in 4 KB
-chunks gave **~1.12 MB/s** sustained (118 chunks / 419 ms; per-chunk min 1 ms,
-avg 3.6 ms, max 4 ms). A 16-bit mono stream needs ~96 KB/s, so there is ~11×
-headroom and 4 KB stalls are only a few ms.
+**Measured (temporary benchmark, since reimplemented as `sdbench`):** reading
+`bench.wav` in 4 KB chunks gave **~1.12 MB/s** sustained (118 chunks / 419 ms;
+per-chunk min 1 ms, avg 3.6 ms, max 4 ms). A 16-bit mono stream needs ~96 KB/s,
+so there is ~11× headroom and 4 KB stalls are only a few ms.
 
 **Important finding — SD driver could wedge (fixed).** A 32 KB-chunk read
 returned `FR_DISK_ERR`, and the following FatFs access then hung the **main
@@ -223,8 +223,10 @@ without underrun; a continuous tone makes gaps obvious in the recording.
 
 **Exit:** chosen half size (start `2×4k` frames = 8 KiB per half) and
 short-sample threshold (start ~1 s 16-bit mono, ~96 KiB), both confirmed by the
-measured `kbps` and `ms_max`. `sdls` is kept; `sdbench` stays removed now that
-the measurements are recorded and the SD driver busy-waits have timeouts.
+measured `kbps` and `ms_max`. `sdls` is kept. The throughput measurement is
+available again as the console command `sdbench`
+([preenfm3_usb_console.md](preenfm3_usb_console.md#sd-benchmark)); the SD driver
+busy-waits now have timeouts, so a large-chunk run no longer wedges the loop.
 
 ### Phase 1 — Skeleton and registration ✅ (done)
 

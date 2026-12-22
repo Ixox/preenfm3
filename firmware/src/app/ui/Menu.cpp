@@ -393,7 +393,7 @@ const struct MidiConfig midiConfig[]  = {
         {
                 "Usb route",
                 "usbaudioout",
-                3,
+                NUMBER_OF_STEREO_OUTPUTS,
                 usbAudioOutText
         },
         {
@@ -449,6 +449,18 @@ const struct MidiConfig midiConfig[]  = {
                 "reverbparams",
                 2,
                 reverbParam
+        },
+        {
+                "Back button",
+                "backbutton",
+                2,
+                noYes
+        },
+        {
+                "Rgb leds",
+                "rgbleds",
+                2,
+                noYes
         },
         {
                 "Firmware Version",

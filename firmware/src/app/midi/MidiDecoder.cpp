@@ -948,7 +948,7 @@ void MidiDecoder::processAsyncActions() {
         case SIMULATE_UI: {
             uint8_t lsb = asyncAction.action.param1;
             int16_t ticks = (int16_t)((uint16_t)asyncAction.action.param2 | ((uint16_t)asyncAction.action.param3 << 8));
-            if (lsb <= BUTTON_SWITCH_SEQUENCER) {
+            if (lsb <= BUTTON_SWITCH_SEQUENCER || lsb == BUTTON_BACK) {
                 synthState_->buttonPressed(lsb);
             } else if (lsb >= BUTTON_ENCODER_1 && lsb <= BUTTON_ENCODER_6) {
                 synthState_->encoderTurned(lsb - BUTTON_ENCODER_1, ticks);

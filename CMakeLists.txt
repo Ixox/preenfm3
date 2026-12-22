@@ -6,6 +6,15 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Firmware for the V3 mainboard, see the v3 target below. Both defines are
+# always 0 or 1, for all the code including the engine libraries.
+option(PFM3_BOARD_V3 "Build the firmware for the V3 mainboard" OFF)
+if(PFM3_BOARD_V3)
+    add_compile_definitions(PFM3_BOARD_V3=1 PFM3_HAS_SDRAM=1)
+else()
+    add_compile_definitions(PFM3_BOARD_V3=0 PFM3_HAS_SDRAM=0)
+endif()
+
 add_subdirectory(third_party)
 add_subdirectory(preen_lib)
 add_subdirectory(bootloader)
@@ -50,7 +59,7 @@ add_custom_target(test-asan
 
 find_program(ZIP_EXECUTABLE zip)
 
-if(NOT PRE_ENFM3_SMALL)
+if(NOT PRE_ENFM3_SMALL AND NOT PFM3_BOARD_V3)
 
 set(RELEASE_DIR "${CMAKE_BINARY_DIR}/pfm3_firmware_${FIRMWARE_VERSION_FILE}")
 set(RELEASE_ZIP "${CMAKE_BINARY_DIR}/pfm3_firmware_${FIRMWARE_VERSION_FILE}.zip")
@@ -107,7 +116,7 @@ add_custom_target(pfm3_release ALL
     COMMENT "Creating ${RELEASE_DIR}"
 )
 
-endif() # NOT PRE_ENFM3_SMALL
+endif() # NOT PRE_ENFM3_SMALL AND NOT PFM3_BOARD_V3
 
 # ---------------------------------------------------------------------------
 # Small firmware: no logos, -Os, no loop unrolling. Configures a separate build
@@ -126,5 +135,24 @@ add_custom_target(small
     COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/small"
         --target preenfm3_firmware --parallel
     COMMENT "Building small firmware (no logos, -Os)"
+    USES_TERMINAL
+)
+
+# ---------------------------------------------------------------------------
+# Firmware for the V3 mainboard, in its own build tree like the small one. The
+# bootloader is the same for all boards: it comes from the normal build.
+#   cmake --build build --target v3
+#   -> build/v3/firmware/v3_<version>.bin
+# ---------------------------------------------------------------------------
+
+add_custom_target(v3
+    COMMAND ${CMAKE_COMMAND}
+        -S "${CMAKE_SOURCE_DIR}"
+        -B "${CMAKE_BINARY_DIR}/v3"
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_SOURCE_DIR}/cmake/arm-none-eabi.cmake"
+        -DPFM3_BOARD_V3=ON
+    COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/v3"
+        --target preenfm3_firmware --parallel
+    COMMENT "Building V3 mainboard firmware"
     USES_TERMINAL
 )

@@ -87,7 +87,7 @@ The bootloader lives at `0x08000000` and must be installed before the firmware c
 
 ```bash
 dfu-util -a 0 -d 0x0483:0xdf11 \
-  -D build/bootloader/p3_boot_1_10.bin -s 0x08000000
+  -D build/bootloader/p3_boot_1_11.bin -s 0x08000000
 ```
 
 Alternatively, use ST-LINK through the 4-pin header on the back of the PCB; see [doc/stlink.md](doc/stlink.md).

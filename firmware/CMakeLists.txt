@@ -158,7 +158,10 @@ string(REPLACE "." "_" FIRMWARE_VERSION_FILE "${FIRMWARE_VERSION}")
 set(FIRMWARE_VERSION_FILE "${FIRMWARE_VERSION_FILE}" PARENT_SCOPE)
 message(STATUS "preenFM3 firmware version: ${FIRMWARE_VERSION}")
 
-if(PRE_ENFM3_SMALL)
+if(PFM3_BOARD_V3)
+    # Prefix, not suffix: the bootloader only handles 8.3 file names.
+    set(FIRMWARE_BIN_NAME "v3_${FIRMWARE_VERSION_FILE}.bin")
+elseif(PRE_ENFM3_SMALL)
     set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_small.bin")
 elseif(PRE_ENFM3_FW_VARIANT)
     set(FIRMWARE_BIN_NAME "p3_${PRE_ENFM3_FW_VARIANT}.bin")

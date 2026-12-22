@@ -76,6 +76,8 @@ public:
     // MIDI notes are written into the step grid only while the STEPS page is
     // shown; everywhere else they go to the live take.
     bool isStepRecording() const;
+    // The current instrument has its REC armed
+    bool isRecordArmed() const;
 
     void refreshAllInstruments() {
         if (visible() && seqPage_ == SEQ_PAGE_TRACK) {

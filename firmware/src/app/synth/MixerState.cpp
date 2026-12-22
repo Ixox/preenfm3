@@ -297,6 +297,17 @@ void MixerState::restoreFullState(char* buffer) {
     if (version < MIXER_BANK_VERSION9) {
         migrateVolumeToDb();
     }
+#if NUMBER_OF_STEREO_OUTPUTS < 3
+    // No outputs 5-6 on this board: use 3-4.
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (instrumentState_[t].out >= 6) {
+            instrumentState_[t].out -= 3;
+        }
+    }
+    if (reverbOutput_ >= 2) {
+        reverbOutput_ = 1;
+    }
+#endif
 }
 
 void MixerState::setDefaultValues() {

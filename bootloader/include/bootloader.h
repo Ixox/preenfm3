@@ -15,6 +15,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdbool.h>
+
 void bootloaderLoop();
 void bootloaderInit();
 void bootloaderTftTic();
@@ -23,3 +25,5 @@ uint32_t getButtonPressed();
 void mustJumpToApplication();
 void dependencyInjection();
 void autoFlashFromSD();
+bool isFlashedFirmwareForThisBoard();
+void showNoValidFirmware();

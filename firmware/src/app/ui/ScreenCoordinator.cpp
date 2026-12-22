@@ -24,6 +24,7 @@
 #include "ScreenTypes.h"
 #include "SynthState.h"
 #include "Timbre.h"
+#include "leds.h"
 #include "preenfm3.h"
 
 // Pending visual work recorded by the MIDI ISR, serviced by mainLoopTask().
@@ -319,7 +320,15 @@ void ScreenCoordinator::drawClockGlyph(bool on) {
 // Runs in the audio ISR (MidiDecoder), so it only records the event: slowTick()
 // draws it from the main loop. Drawing here raced with the main loop on the TFT
 // action ring, and a lost "off" action left the marker stuck on screen.
+// With RGB LEDs there is no marker: the LED of the instrument (instrument n = LED n + 1)
+// raises its green to 32 for 100 ms, on every page.
 void ScreenCoordinator::noteOn(int timbre, bool show) {
+    if (leds.isRgb()) {
+        if (show) {
+            leds.flash((uint8_t)(timbre + 1), 100, 0x002000);
+        }
+        return;
+    }
     noteOnCounter_[timbre] = show ? NOTE_TICKS : 0;
 }
 
@@ -475,7 +484,7 @@ void ScreenCoordinator::refreshOscilloBG() {
 
 // Overide SynthParamListener
 // Note icons were drawn at a fixed spot that overlapped the parameter label band.
-// The MIDI input indicator is the per-timbre 'o' on the Mixer page (noteOn()).
+// The MIDI input indicator is the per-timbre 'o' on the Mixer page, or a green LED flash (noteOn()).
 void ScreenCoordinator::playNote(int timbre, char note, char velocity) {
     (void)timbre;
     (void)note;

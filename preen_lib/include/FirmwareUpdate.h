@@ -18,6 +18,13 @@
 #define PFM3_FIRMWARE_UPDATE_FILE  "0:/FIRMWARE.BIN"
 #define PFM3_FIRMWARE_CRC_FILE     "0:/FIRMWARE.CRC"
 
+/*
+ * Board marker: a reserved word of the firmware vector table, at this offset in
+ * the .bin. It is 0 in every firmware for the boards before V3.
+ */
+#define PFM3_BOARD_MARKER_OFFSET 0x1C
+#define PFM3_BOARD_MARKER_V3     0x33563350 /* "P3V3" */
+
 /* The backup domain is protected by PWR_CR1.DBP and needs the RTC APB clock. */
 static inline void pfm3UpdateEnableBackupAccess(void) {
     __HAL_RCC_RTC_CLK_ENABLE();

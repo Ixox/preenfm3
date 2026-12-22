@@ -24,6 +24,7 @@
 #include "SynthEngineFactory.h"
 #include "engine/EngineDescriptor.h"
 #include "Timbre.h"
+#include "leds.h"
 #include "preenfm3.h"
 
 extern Synth synth;
@@ -60,6 +61,8 @@ SynthState::SynthState() {
     fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] = 0;
     fullState_.midiConfigValue[MIDICONFIG_ENCODER_PUSH] = 0;
     fullState_.midiConfigValue[MIDICONFIG_REVERB_PARAMS] = 0;
+    fullState_.midiConfigValue[MIDICONFIG_BACK_BUTTON] = 0;
+    fullState_.midiConfigValue[MIDICONFIG_RGB_LEDS] = 0;
     // Init randomizer values to 1
     fullState_.randomizer.Oper = 1;
     fullState_.randomizer.EnvT = 1;
@@ -442,6 +445,10 @@ void SynthState::setCurrentInstrument(int value) {
 }
 
 void SynthState::buttonLongPressed(int button) {
+    if (button == BUTTON_BACK) {
+        return;
+    }
+
     switch (fullState_.synthMode) {
     case SYNTH_MODE_SEQUENCER:
         displaySequencer_->buttonLongPressed(currentTimbre_, button);
@@ -455,13 +462,22 @@ void SynthState::buttonLongPressed(int button) {
 }
 
 void SynthState::buttonPressed(int button) {
+    if (button == BUTTON_BACK) {
+        if (fullState_.synthMode == SYNTH_MODE_EDITOR) {
+            displayEditor_->buttonPressed(button);
+        } else if (fullState_.synthMode == SYNTH_MODE_MENU) {
+            displayMenu_->buttonPressed(currentTimbre_, button);
+        }
+        return;
+    }
+
     SynthEditMode oldSynthMode = fullState_.synthMode;
 
     bool swithToMenuIfBackButtonPressed = true;
 
     if (fullState_.synthMode == SYNTH_MODE_EDITOR) {
-        if (fullState_.mainPage != -1) {
-            // Back must not go to MENU mode if not in the main page
+        if (fullState_.mainPage != -1 && !fullState_.midiConfigValue[MIDICONFIG_BACK_BUTTON]) {
+            // Without a Back button, MENU first goes back to the main page
             swithToMenuIfBackButtonPressed = false;
         }
         displayEditor_->buttonPressed(button);
@@ -539,11 +555,33 @@ void SynthState::propagateAfterNewMixerLoad() {
     }
 }
 
+// Yellow at half brightness: red 16, green 16
+#define INSTRUMENT_LED_COLOR 0x101000
+// Red 16: REC armed in the Sequencer
+#define INSTRUMENT_LED_REC_COLOR 0x100000
+
+void SynthState::updateInstrumentLeds() {
+    // The arm is exclusive and follows the current instrument
+    const bool recArmed =
+        fullState_.synthMode == SYNTH_MODE_SEQUENCER && displaySequencer_ != nullptr && displaySequencer_->isRecordArmed();
+    for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
+        const uint8_t led = (uint8_t)(timbre + 1);
+        if (timbre == currentTimbre_) {
+            leds.setColor(led, recArmed ? INSTRUMENT_LED_REC_COLOR : INSTRUMENT_LED_COLOR);
+            leds.on(led);
+        } else {
+            leds.off(led);
+        }
+    }
+}
+
 void SynthState::propagateNewTimbre(int timbre) {
     propagateNoteOff();
     for (SynthParamListener* listener = firstParamListener_; listener != 0; listener = listener->nextListener_) {
         listener->newTimbre(timbre);
     }
+    // After the listeners: the Sequencer moves its REC arm to the new instrument
+    updateInstrumentLeds();
 }
 
 void SynthState::slowTick() {

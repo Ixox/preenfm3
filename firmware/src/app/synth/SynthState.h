@@ -210,6 +210,9 @@ public:
 
     void setCurrentInstrument(int currentTimbre);
 
+    // RGB LEDs: the LED of the current instrument is lit in yellow, the others are off
+    void updateInstrumentLeds();
+
     void insertParamListener(SynthParamListener* listener) {
         if (firstParamListener_ != 0) {
             listener->nextListener_ = firstParamListener_;
@@ -229,6 +232,7 @@ public:
         for (SynthMenuListener* listener = firstMenuListener_; listener != 0; listener = listener->nextListener_) {
             listener->newSynthMode(&fullState_);
         }
+        updateInstrumentLeds();
     }
 
     void propagateNewScreenPage() {

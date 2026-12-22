@@ -21,6 +21,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "preenfm3_pins.h"
 /* USER CODE BEGIN Includes */
 
 /* USER CODE END Includes */
@@ -674,16 +675,16 @@ void HAL_TIM_PWM_MspInit(TIM_HandleTypeDef *htim_pwm) {
 void HAL_TIM_MspPostInit(TIM_HandleTypeDef *htim) {
 	GPIO_InitTypeDef GPIO_InitStruct = { 0 };
 	if (htim->Instance == TIM1) {
-		__HAL_RCC_GPIOE_CLK_ENABLE();
-		/**TIM1 GPIO Configuration
-		 PE11     ------> TIM1_CH2
+		/**TIM1 GPIO Configuration (port clock enabled in preenfm3LibInitGpio)
+		 PE11     ------> TIM1_CH2 (boards before V3)
+		 PA9      ------> TIM1_CH2 (V3)
 		 */
-		GPIO_InitStruct.Pin = GPIO_PIN_11;
+		GPIO_InitStruct.Pin = TFT_BACKLIGHT_Pin;
 		GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
 		GPIO_InitStruct.Pull = GPIO_NOPULL;
 		GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
 		GPIO_InitStruct.Alternate = GPIO_AF1_TIM1;
-		HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
+		HAL_GPIO_Init(TFT_BACKLIGHT_GPIO_Port, &GPIO_InitStruct);
 
 	}
 

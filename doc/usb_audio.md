@@ -272,6 +272,11 @@ Benign kernel messages at probe:
   is patched to `DFIFO_DEPTH_FS 320` (the H7 OTG1_FS has 1.25 KB = 320 words).
   Upstream hardcodes 1024, which places TX FIFOs outside the physical FIFO and
   yields zero-length isochronous packets.
+- **CDC console bandwidth**: the console bulk endpoints are 32 bytes
+  (`CFG_TUD_CDC_TX/RX_EPSIZE`), which is the first thing to raise if the console
+  feels slow. The DFIFO budget is already tight (316/320 words), so going to
+  64 bytes needs a trade elsewhere. Measure first with the console command
+  `usbbench`; see [preenfm3_usb_console.md](preenfm3_usb_console.md#usb-benchmark).
 - 24-bit is packed little-endian as 3 bytes/sample; `S24_3LE` on Linux.
 - The capture is tapped before the playback mix, so the host does not record
   its own playback (no loopback), whichever DAC pair `Usb route` selects.

@@ -134,7 +134,7 @@ int main(void) {
         MX_Deinit();
         bootJumpToApplication(APPLICATION3_ADDRESS);
         return 0;
-    } else if (!updateRequested && buttonPressed != 6) {
+    } else if (!updateRequested && buttonPressed != 6 && isFlashedFirmwareForThisBoard()) {
         MX_Deinit();
         bootJumpToApplication(APPLICATION_ADDRESS);
         return 0;
@@ -142,7 +142,10 @@ int main(void) {
 
     MX_DMA_Init();
     MX_SPI1_Init();
-    MX_SPI2_Init();
+    if (pfm3BoardType != PFM3_LQFP176_V3) {
+        // SD card. On V3 these pins are the TFT backlight and SDMMC2.
+        MX_SPI2_Init();
+    }
     MX_DMA2D_Init();
 
     /* .ram_d2c is NOLOAD and outside .bss, so zero it before FatFs uses it. */
@@ -156,6 +159,8 @@ int main(void) {
 
     if (updateRequested) {
         autoFlashFromSD();
+    } else if (buttonPressed != 6) {
+        showNoValidFirmware();
     }
 
     /* USER CODE END 2 */

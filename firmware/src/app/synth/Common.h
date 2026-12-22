@@ -66,6 +66,15 @@
 #define PREENFM_FREQUENCY_INVERSED     1.0f / PREENFM_FREQUENCY
 #define PREENFM_FREQUENCY_INVERSED_LFO PREENFM_FREQUENCY_INVERSED * 32.0f
 
+// Stereo DACs: the V3 mainboard has no outputs 5-6
+#ifndef NUMBER_OF_STEREO_OUTPUTS
+#if PFM3_BOARD_V3
+#define NUMBER_OF_STEREO_OUTPUTS 2
+#else
+#define NUMBER_OF_STEREO_OUTPUTS 3
+#endif
+#endif
+
 #define BUTTON_SWITCH_MIXER     9
 #define BUTTON_SWITCH_EDIT      10
 #define BUTTON_SWITCH_SEQUENCER 11
@@ -100,6 +109,9 @@
 #define BUTTON_ENCODER_4 15
 #define BUTTON_ENCODER_5 16
 #define BUTTON_ENCODER_6 17
+
+// 13th button, control board v3.5 only (Back button setting)
+#define BUTTON_BACK 18
 
 typedef enum { FILE_OK = 0, FILE_READ_ONLY, FILE_EMPTY } FileType;
 

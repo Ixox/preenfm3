@@ -2,7 +2,7 @@
 #
 # navigationn_press_button.sh - press a front-panel button on the preenfm3.
 #
-# Usage: scripts/navigationn_press_button.sh <1-12>
+# Usage: scripts/navigationn_press_button.sh <1-12|19>
 #
 # Sends NRPN MSB=120 (UI simulation), LSB = button id - 1, value 0.
 # Requires firmware with the MSB=120 UI simulation block and "receives NRPN".
@@ -13,6 +13,7 @@
 #   4  Switch 4         10  Mixer
 #   5  Switch 5         11  Edit
 #   6  Switch 6         12  Sequencer
+#                       19  Back
 #
 # Environment:
 #   PORT=hw:X,0,0   MIDI port (default: auto-detect "preenfm3 MIDI 1")
@@ -22,7 +23,7 @@ set -euo pipefail
 
 usage() {
     cat <<EOF
-Usage: $0 <1-12>
+Usage: $0 <1-12|19>
 
 Press a front-panel button on the preenfm3 via NRPN MSB=120.
 
@@ -32,6 +33,7 @@ Press a front-panel button on the preenfm3 via NRPN MSB=120.
    4  Switch 4         10  Mixer
    5  Switch 5         11  Edit
    6  Switch 6         12  Sequencer
+                       19  Back
 
 Requires the firmware with the MSB=120 UI simulation block and
 "receives NRPN" enabled. Sends on MIDI channel 1 by default.
@@ -60,8 +62,9 @@ case "$1" in
     10) LSB=9; NAME="Mixer" ;;
     11) LSB=10; NAME="Edit" ;;
     12) LSB=11; NAME="Sequencer" ;;
+    19) LSB=18; NAME="Back" ;;
     *)
-        echo "error: button must be 1..12" >&2
+        echo "error: button must be 1..12 or 19" >&2
         usage
         exit 1
         ;;

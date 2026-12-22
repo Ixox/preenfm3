@@ -24,6 +24,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "ff_gen_drv.h"
 #include "sd_diskio.h"
+#include "sd_card.h"
 
 /* Implemented in adafruit_802_sd.c: services USB while the card is busy. */
 extern void sdServiceUsb(void);
@@ -41,12 +42,11 @@ extern void sdServiceUsb(void);
 #endif
 
 #define SD_DEFAULT_BLOCK_SIZE 512
-#define SD_DATATIMEOUT           ((uint32_t)100000000)
 
 /*
  * Depending on the usecase, the SD card initialization could be done at the
  * application level, if it is the case define the flag below to disable
- * the ADAFRUIT_802_SD_Init() call in the SD_Initialize().
+ * the sdCardInit() call in the SD_Initialize().
  */
 
 #define DISABLE_SD_INIT
@@ -89,7 +89,7 @@ static DSTATUS SD_CheckStatus(BYTE lun)
 {
   Stat = STA_NOINIT;
 
-  if(ADAFRUIT_802_SD_GetCardState(0) == BSP_ERROR_NONE)
+  if(sdCardIsReady())
   {
     Stat &= ~STA_NOINIT;
   }
@@ -107,7 +107,7 @@ DSTATUS SD_initialize(BYTE lun)
   Stat = STA_NOINIT;
 #if !defined(DISABLE_SD_INIT)
 
-  if(ADAFRUIT_802_SD_Init(0) == BSP_ERROR_NONE)
+  if(sdCardInit() == 0)
   {
     Stat = SD_CheckStatus(lun);
   }
@@ -148,9 +148,9 @@ DRESULT SD_read_DMA(BYTE lun, BYTE *buff, DWORD sector, UINT count) {
     DRESULT res = RES_ERROR;
     uint32_t timeout = 100000;
 
-    if (PFM3_SD_ReadBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, true) == BSP_ERROR_NONE) {
+    if (sdCardRead(buff, sector, count, true) == 0) {
         /* wait until the Write operation is finished */
-        while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+        while (!sdCardIsReady()) {
             sdServiceUsb();
             if (timeout-- == 0) {
                 return RES_ERROR;
@@ -167,10 +167,9 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count) {
 
     __disable_irq();
 
-    if (PFM3_SD_ReadBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, false) == BSP_ERROR_NONE) {
+    if (sdCardRead(buff, sector, count, false) == 0) {
         /* wait until the Write operation is finished */
-        int32_t error ;
-        while ((error = ADAFRUIT_802_SD_GetCardState(0)) != BSP_ERROR_NONE) {
+        while (!sdCardIsReady()) {
             if (timeout-- == 0) {
                 __enable_irq();
                 return RES_ERROR;
@@ -196,9 +195,9 @@ DRESULT SD_write_DMA(BYTE lun, const BYTE *buff, DWORD sector, UINT count) {
     DRESULT res = RES_ERROR;
     uint32_t timeout = 100000;
 
-    if (PFM3_SD_WriteBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, true) == BSP_ERROR_NONE) {
+    if (sdCardWrite(buff, sector, count, true) == 0) {
         /* wait until the Write operation is finished */
-        while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+        while (!sdCardIsReady()) {
             sdServiceUsb();
             if (timeout-- == 0) {
                 return RES_ERROR;
@@ -216,9 +215,9 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count) {
 
     __disable_irq();
 
-    if (PFM3_SD_WriteBlocks((uint32_t*) buff, (uint32_t) (sector), count, SD_DATATIMEOUT, false) == BSP_ERROR_NONE) {
+    if (sdCardWrite(buff, sector, count, false) == 0) {
         /* wait until the Write operation is finished */
-        while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+        while (!sdCardIsReady()) {
             sdServiceUsb();
             if (timeout-- == 0) {
                 __enable_irq();
@@ -244,7 +243,6 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count) {
 DRESULT SD_ioctl(BYTE lun, BYTE cmd, void *buff)
 {
   DRESULT res = RES_ERROR;
-  ADAFRUIT_802_SD_CardInfo_t CardInfo;
 
   if (Stat & STA_NOINIT) return RES_NOTRDY;
 
@@ -257,22 +255,19 @@ DRESULT SD_ioctl(BYTE lun, BYTE cmd, void *buff)
 
   /* Get number of sectors on the disk (DWORD) */
   case GET_SECTOR_COUNT :
-    ADAFRUIT_802_SD_GetCardInfo(0,&CardInfo);
-    *(DWORD*)buff = CardInfo.LogBlockNbr;
-    res = RES_OK;
+    *(DWORD*)buff = sdCardGetSectorCount();
+    res = *(DWORD*)buff != 0 ? RES_OK : RES_ERROR;
     break;
 
   /* Get R/W sector size (WORD) */
   case GET_SECTOR_SIZE :
-    ADAFRUIT_802_SD_GetCardInfo(0,&CardInfo);
-    *(WORD*)buff = CardInfo.LogBlockSize;
+    *(WORD*)buff = SD_CARD_SECTOR_SIZE;
     res = RES_OK;
     break;
 
   /* Get erase block size in unit of sector (DWORD) */
   case GET_BLOCK_SIZE :
-    ADAFRUIT_802_SD_GetCardInfo(0,&CardInfo);
-    *(DWORD*)buff = CardInfo.LogBlockSize / SD_DEFAULT_BLOCK_SIZE;
+    *(DWORD*)buff = SD_CARD_SECTOR_SIZE / SD_DEFAULT_BLOCK_SIZE;
   res = RES_OK;
     break;
 

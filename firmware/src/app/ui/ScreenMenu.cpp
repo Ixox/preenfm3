@@ -20,6 +20,7 @@
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "Timbre.h"
+#include "leds.h"
 #include "preenfm3.h"
 #include "version.h"
 
@@ -567,7 +568,19 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     // Set when the failure needs a message of its own, not the per-page one.
     const char* errorMessage = nullptr;
 
-    if (button == BUTTON_SWITCH_MENU) {
+    // With a Back button, MENU jumps to the main menu page
+    if (button == BUTTON_SWITCH_MENU && fullState->midiConfigValue[MIDICONFIG_BACK_BUTTON]) {
+        if (fullState->currentMenuItem->menuState != MAIN_MENU && fullState->currentMenuItem->menuType != MENUTYPE_TEMPORARY) {
+            while (fullState->currentMenuItem->menuState != MAIN_MENU) {
+                fullState->currentMenuItem = getMenuBack(currentTimbre);
+            }
+            updatePreviousChoice(MAIN_MENU);
+            synthState_->propagateNewSynthMode();
+        }
+        return;
+    }
+
+    if (button == BUTTON_SWITCH_MENU || button == BUTTON_BACK) {
         if (fullState->currentMenuItem->menuState != MAIN_MENU) {
             const MenuItem* oldMenuItem = fullState->currentMenuItem;
             fullState->currentMenuItem = getMenuBack(currentTimbre);
@@ -1692,6 +1705,9 @@ void ScreenMenu::applyConfigSideEffects(uint8_t index) {
         TIM1->CCR2 = tft_bl < 10 ? 10 : tft_bl;
     } else if (index == MIDICONFIG_REVERB_PARAMS) {
         synthState_->configValueChanged();
+    } else if (index == MIDICONFIG_RGB_LEDS) {
+        leds.setRgb(synthState_->fullState_.midiConfigValue[MIDICONFIG_RGB_LEDS] != 0);
+        synthState_->updateInstrumentLeds();
     }
 }
 

@@ -9,3 +9,18 @@ README.txt
 
 # Generated test samples (scripts/gen_samples.py)
 samples/
+overwrite_git_date.sh
+preenfm3.code-workspace
+
+tmp/
+
+doc/old/
+doc/pvig/
+doc/909/
+doc/dx7
+scripts/__pycache__/
+scripts/fonts/
+images/
+scripts/
+
+tools/

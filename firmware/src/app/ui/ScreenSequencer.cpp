@@ -100,6 +100,10 @@ bool ScreenSequencer::isStepRecording() const {
     return visible() && seqPage_ == SEQ_PAGE_STEPS;
 }
 
+bool ScreenSequencer::isRecordArmed() const {
+    return sequencer_->isRecording((uint8_t)synthState_->getCurrentTimbre());
+}
+
 void ScreenSequencer::newTimbre(int instrument, int& refreshStatus, int& endRefreshStatus) {
     // Exclusive recording follows the selected instrument.
     sequencer_->followRecording((uint8_t)instrument);
@@ -1681,6 +1685,7 @@ void ScreenSequencer::applyTrackAction(int encoder, int ticks) {
         }
         case 4: // E5: record arm (exclusive, so redraw every row + the buttons)
             sequencer_->setRecording(cur, on);
+            synthState_->updateInstrumentLeds();
             refresh(14, 1);
             return;
         case 5: // E6: mute
@@ -2153,6 +2158,7 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
             if (seqPage_ == SEQ_PAGE_TRACK) {
                 int cur = synthState_->getCurrentTimbre();
                 sequencer_->toggleRecording((uint8_t)cur);
+                synthState_->updateInstrumentLeds();
                 // The arm is exclusive: every row can change.
                 refresh(14, 1);
             } else if (seqPage_ == SEQ_PAGE_STEPS) {

@@ -9,13 +9,13 @@
  */
 
 /* Includes ------------------------------------------------------------------*/
-#include "adafruit_802_sd.h"
 #include "fatfs.h"
 #include "preenfm3_pins.h"
+#include "sd_card.h"
 #include "stm32h7xx_hal.h"
 /** Functions ----------------------------------------------------------------*/
 
-enum pfm3STM32H7Type pfm3_stm32H7_type;
+enum Pfm3BoardType pfm3BoardType;
 
 int HC165_DATA_Pin;
 GPIO_TypeDef* HC165_DATA_GPIO_Port;
@@ -24,44 +24,109 @@ GPIO_TypeDef* HC165_LOAD_GPIO_Port;
 int HC165_CLK_Pin;
 GPIO_TypeDef* HC165_CLK_GPIO_Port;
 
-int preenfm3LibInitGpio() {
+// Initialised with the pins of the boards before V3: the SysTick runs before the
+// board is detected, so a port must never be NULL.
+int SD_CS_Pin = GPIO_PIN_12;
+GPIO_TypeDef* SD_CS_GPIO_Port = GPIOE;
+int TFT_DC_Pin = GPIO_PIN_8;
+GPIO_TypeDef* TFT_DC_GPIO_Port = GPIOD;
+int TFT_RESET_Pin = GPIO_PIN_9;
+GPIO_TypeDef* TFT_RESET_GPIO_Port = GPIOD;
+int TFT_CS_Pin = GPIO_PIN_10;
+GPIO_TypeDef* TFT_CS_GPIO_Port = GPIOD;
+int TFT_BACKLIGHT_Pin = GPIO_PIN_11;
+GPIO_TypeDef* TFT_BACKLIGHT_GPIO_Port = GPIOE;
+int LED_TEST_Pin = GPIO_PIN_1;
+GPIO_TypeDef* LED_TEST_GPIO_Port = GPIOE;
 
-    //
-    // We must first read PD0-4 to check which STM32H743 we are using
-    // LQFP100 : doesn't have FPIO F G and H
+// Inputs with pull-ups: an ID pin reads 0 when its resistor to GND is fitted, 1 when it is open
+static void initIdPins(GPIO_TypeDef* port, uint32_t pins) {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
-
-    // Read preenfm3 board ID
-    __HAL_RCC_GPIOD_CLK_ENABLE();
-    /*Configure GPIO pins : SD_CS_Pin LED_Pin */
-    GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3;
+    GPIO_InitStruct.Pin = pins;
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
     GPIO_InitStruct.Pull = GPIO_PULLUP;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
+    HAL_GPIO_Init(port, &GPIO_InitStruct);
 
-    int typeId =
-        (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_0) == GPIO_PIN_SET ? 8 : 0) + (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_1) == GPIO_PIN_SET ? 4 : 0) +
-        (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_2) == GPIO_PIN_SET ? 2 : 0) + (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_3) == GPIO_PIN_SET ? 1 : 0);
+    // Let the pull-ups settle. At least 2 CPU cycles per loop at 480 MHz: 20 us or more.
+    // Not HAL_Delay(): the SysTick would scan the buttons before their pins are set.
+    for (volatile int i = 0; i < 5000; i++) {
+    }
+}
 
-    /* GPIO Ports Clock Enable */
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-    __HAL_RCC_GPIOC_CLK_ENABLE();
-    __HAL_RCC_GPIOE_CLK_ENABLE();
-    __HAL_RCC_GPIOH_CLK_ENABLE();
+static int readIdPin(GPIO_TypeDef* port, uint16_t pin) {
+    return HAL_GPIO_ReadPin(port, pin) == GPIO_PIN_SET ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Boards before V3: the ID is on PD0-PD3
+// ---------------------------------------------------------------------------
+// From typeId = PD0·8 + PD1·4 + PD2·2 + PD3·1:
+// typeId  Macro                    PD0 PD1 PD2 PD3
+// 1       PFM3_LQFP176_ID 0b0001   0   0   0   1
+// 2       PFM3_LQFP144_ID 0b0010   0   0   1   0
+// 3       PFM3_LQFP100_ID 0b0011   0   0   1   1
+static enum Pfm3BoardType readBoardTypeBeforeV3() {
+    int typeId = readIdPin(GPIOD, GPIO_PIN_0) * 8 + readIdPin(GPIOD, GPIO_PIN_1) * 4 + readIdPin(GPIOD, GPIO_PIN_2) * 2 +
+                 readIdPin(GPIOD, GPIO_PIN_3);
 
     switch (typeId) {
+    case PFM3_LQFP176_ID:
+        return PFM3_LQFP176;
+    case PFM3_LQFP144_ID:
+        return PFM3_LQFP144;
     case PFM3_LQFP100_ID:
+        return PFM3_LQFP100;
+    default:
+        return PFM3_LQFP_UNKNOWN;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V3 and later boards: the ID is on PI9-PI11
+// ---------------------------------------------------------------------------
+// revisionId = PI9·4 + PI10·2 + PI11·1:
+// revisionId  PI9 PI10 PI11
+// 7           1   1    1     V3 (R32, R30 and R31 not fitted)
+// 0 to 6                     Future boards
+static enum Pfm3BoardType readBoardTypeFromV3() {
+    __HAL_RCC_GPIOI_CLK_ENABLE();
+    initIdPins(GPIOI, GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11);
+
+    int revisionId = readIdPin(GPIOI, GPIO_PIN_9) * 4 + readIdPin(GPIOI, GPIO_PIN_10) * 2 + readIdPin(GPIOI, GPIO_PIN_11);
+
+    switch (revisionId) {
+    case PFM3_V3_REVISION_ID:
+        return PFM3_LQFP176_V3;
+    default:
+        return PFM3_LQFP_UNKNOWN;
+    }
+}
+
+// PD2 and PD3 are both 0 only on V3 and later boards (PD0 and PD1 are SDRAM data lines there)
+static enum Pfm3BoardType readBoardType() {
+    __HAL_RCC_GPIOD_CLK_ENABLE();
+    initIdPins(GPIOD, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3);
+
+    if (readIdPin(GPIOD, GPIO_PIN_2) == 0 && readIdPin(GPIOD, GPIO_PIN_3) == 0) {
+        return readBoardTypeFromV3();
+    }
+    return readBoardTypeBeforeV3();
+}
+
+// ---------------------------------------------------------------------------
+// Boards before V3: pins
+// ---------------------------------------------------------------------------
+static void setPinsBeforeV3() {
+    if (pfm3BoardType == PFM3_LQFP100) {
         HC165_DATA_Pin = GPIO_PIN_0;
         HC165_DATA_GPIO_Port = GPIOA;
         HC165_LOAD_Pin = GPIO_PIN_1;
         HC165_LOAD_GPIO_Port = GPIOA;
         HC165_CLK_Pin = GPIO_PIN_2;
         HC165_CLK_GPIO_Port = GPIOA;
-        break;
-    case PFM3_LQFP144_ID:
-    case PFM3_LQFP176_ID:
+    } else {
+        // LQFP144 and LQFP176
         __HAL_RCC_GPIOF_CLK_ENABLE();
         __HAL_RCC_GPIOG_CLK_ENABLE();
 
@@ -71,7 +136,80 @@ int preenfm3LibInitGpio() {
         HC165_LOAD_GPIO_Port = GPIOF;
         HC165_CLK_Pin = GPIO_PIN_0;
         HC165_CLK_GPIO_Port = GPIOF;
-        break;
+    }
+
+    SD_CS_Pin = GPIO_PIN_12;
+    SD_CS_GPIO_Port = GPIOE;
+    TFT_DC_Pin = GPIO_PIN_8;
+    TFT_DC_GPIO_Port = GPIOD;
+    TFT_RESET_Pin = GPIO_PIN_9;
+    TFT_RESET_GPIO_Port = GPIOD;
+    TFT_CS_Pin = GPIO_PIN_10;
+    TFT_CS_GPIO_Port = GPIOD;
+    TFT_BACKLIGHT_Pin = GPIO_PIN_11;
+    TFT_BACKLIGHT_GPIO_Port = GPIOE;
+    LED_TEST_Pin = GPIO_PIN_1;
+    LED_TEST_GPIO_Port = GPIOE;
+}
+
+// ---------------------------------------------------------------------------
+// V3 board: pins
+// ---------------------------------------------------------------------------
+// No SD_CS: the SD card is on SDMMC2
+static void setPinsV3() {
+    __HAL_RCC_GPIOI_CLK_ENABLE();
+
+    HC165_DATA_Pin = GPIO_PIN_2;
+    HC165_DATA_GPIO_Port = GPIOI;
+    HC165_LOAD_Pin = GPIO_PIN_0;
+    HC165_LOAD_GPIO_Port = GPIOI;
+    HC165_CLK_Pin = GPIO_PIN_1;
+    HC165_CLK_GPIO_Port = GPIOI;
+
+    TFT_DC_Pin = GPIO_PIN_2;
+    TFT_DC_GPIO_Port = GPIOB;
+    TFT_RESET_Pin = GPIO_PIN_4;
+    TFT_RESET_GPIO_Port = GPIOD;
+    TFT_CS_Pin = GPIO_PIN_4;
+    TFT_CS_GPIO_Port = GPIOA;
+    TFT_BACKLIGHT_Pin = GPIO_PIN_9;
+    TFT_BACKLIGHT_GPIO_Port = GPIOA;
+    LED_TEST_Pin = GPIO_PIN_8;
+    LED_TEST_GPIO_Port = GPIOA;
+}
+
+static void initOutputPin(GPIO_TypeDef* port, uint32_t pin, uint32_t speed) {
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    GPIO_InitStruct.Pin = pin;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = speed;
+    HAL_GPIO_Init(port, &GPIO_InitStruct);
+}
+
+int preenfm3LibInitGpio() {
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+    pfm3BoardType = readBoardType();
+
+    if (pfm3BoardType == PFM3_LQFP_UNKNOWN) {
+        // Stop before driving any pin
+        __disable_irq();
+        while (1) {
+        }
+    }
+
+    /* GPIO Ports Clock Enable */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_GPIOE_CLK_ENABLE();
+    __HAL_RCC_GPIOH_CLK_ENABLE();
+
+    if (pfm3BoardType == PFM3_LQFP176_V3) {
+        setPinsV3();
+    } else {
+        setPinsBeforeV3();
     }
 
     /*Configure GPIO pin : HC165_DATA_Pin */
@@ -81,57 +219,34 @@ int preenfm3LibInitGpio() {
     HAL_GPIO_Init(HC165_DATA_GPIO_Port, &GPIO_InitStruct);
 
     /*Configure GPIO pin Output Level */
-    HAL_GPIO_WritePin(GPIOE, SD_CS_Pin, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOE, LED_TEST_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(LED_TEST_GPIO_Port, LED_TEST_Pin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(TFT_DC_GPIO_Port, TFT_DC_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(TFT_RESET_GPIO_Port, TFT_RESET_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(TFT_CS_GPIO_Port, TFT_CS_Pin, GPIO_PIN_RESET);
 
-    /*Configure GPIO pin Output Level */
-    HAL_GPIO_WritePin(GPIOD, TFT_DC_Pin | TFT_RESET_Pin | TFT_CS_Pin, GPIO_PIN_RESET);
+    /*Configure output pins */
+    if (pfm3BoardType != PFM3_LQFP176_V3) {
+        HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_SET);
+        initOutputPin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    }
+    initOutputPin(LED_TEST_GPIO_Port, LED_TEST_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    initOutputPin(TFT_DC_GPIO_Port, TFT_DC_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    initOutputPin(TFT_RESET_GPIO_Port, TFT_RESET_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    initOutputPin(TFT_CS_GPIO_Port, TFT_CS_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    initOutputPin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    initOutputPin(HC165_CLK_GPIO_Port, HC165_CLK_Pin, GPIO_SPEED_FREQ_MEDIUM);
+    initOutputPin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_SPEED_FREQ_LOW);
 
-    /*Configure GPIO pins : SD_CS_Pin LED_Pin */
-    GPIO_InitStruct.Pin = SD_CS_Pin | LED_TEST_Pin;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_MEDIUM;
-    HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
-
-    /*Configure GPIO pins : TFT_DC_Pin TFT_RESET_Pin TFT_CS_Pin  */
-    GPIO_InitStruct.Pin = TFT_DC_Pin | TFT_RESET_Pin | TFT_CS_Pin;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_MEDIUM;
-    HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
-
-    GPIO_InitStruct.Pin = HC165_LOAD_Pin | HC165_CLK_Pin;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_MEDIUM;
-    // Load and clock are on the same port on ALL PCB versions
-    HAL_GPIO_Init(HC165_LOAD_GPIO_Port, &GPIO_InitStruct);
-
-    GPIO_InitStruct.Pin = LED_CONTROL_Pin;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(LED_CONTROL_GPIO_Port, &GPIO_InitStruct);
-
-    HAL_GPIO_WritePin(GPIOE, LED_TEST_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LED_TEST_GPIO_Port, LED_TEST_Pin, GPIO_PIN_SET);
     HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);
 
-    return typeId;
+    return pfm3BoardType;
 }
 
 void preenfm3ForceTftBacklight() {
-    GPIO_InitTypeDef GPIO_InitStruct = {0};
-
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
-    GPIO_InitStruct.Pin = GPIO_PIN_11;
-    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
-
-    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_11, GPIO_PIN_SET);
+    initOutputPin(TFT_BACKLIGHT_GPIO_Port, TFT_BACKLIGHT_Pin, GPIO_SPEED_FREQ_LOW);
+    HAL_GPIO_WritePin(TFT_BACKLIGHT_GPIO_Port, TFT_BACKLIGHT_Pin, GPIO_PIN_SET);
 }
 
 uint32_t preenfm3LibInitSD() {
@@ -140,7 +255,7 @@ uint32_t preenfm3LibInitSD() {
     // The card keeps its state across a warm reset; retry so a card that is
     // still finishing the previous session can settle.
     for (int attempt = 0; attempt < 3; attempt++) {
-        sdReturn = ADAFRUIT_802_SD_Init(0);
+        sdReturn = sdCardInit();
         if (sdReturn == 0) {
             sdReturn2 = f_mount(&USERFatFS, USERPath, 1);
             if (sdReturn2 == 0) {
@@ -156,6 +271,6 @@ uint32_t preenfm3LibInitSD() {
 
 uint32_t preenfm3LibDeInitSD() {
     uint32_t sdReturn2 = f_mount(NULL, USERPath, 1);
-    uint32_t sdReturn = ADAFRUIT_802_SD_DeInit(0);
+    uint32_t sdReturn = sdCardDeInit();
     return sdReturn + sdReturn2 * 1000;
 }

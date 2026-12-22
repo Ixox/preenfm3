@@ -451,6 +451,14 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
 cmake --build build -j"$(nproc)" --target preenfm3_firmware
 ```
 
+### Firmware for the V3 mainboard
+
+```bash
+cmake --build build --target v3   # build/v3/firmware/v3_<version>.bin
+```
+
+This uses its own build tree, configured with `-DPFM3_BOARD_V3=ON`. Two defines are set for all the code, always to 0 or 1: `PFM3_BOARD_V3` and `PFM3_HAS_SDRAM`. The bootloader is the same for all boards and comes from the normal build. See [include_V3_board_or_not.md](include_V3_board_or_not.md).
+
 The default `Release` build uses:
 
 ```cmake

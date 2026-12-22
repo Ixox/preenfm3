@@ -26,7 +26,9 @@
 
 #define NUMBER_OF_ENCODERS    6
 #define NUMBER_OF_BUTTONS_MIN 12
-#define NUMBER_OF_BUTTONS_MAX 18
+#define NUMBER_OF_BUTTONS_MAX 19
+// 13th button, control board v3.5 only
+#define BACK_BUTTON_INDEX     18
 
 enum LastEncoderMove { LAST_MOVE_NONE = 0, LAST_MOVE_INC, LAST_MOVE_DEC };
 
@@ -63,9 +65,10 @@ public:
      *  ENCODER_TWO_BUTTON_PRESSED
      *  ENCODER_LONG_BUTTON_PRESSED
      */
-    void checkStatus(uint8_t encoderType, uint8_t encoderPush);
-    void checkSimpleStatus();
-    uint32_t getRegisterBits(uint8_t encoderPush);
+    void checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t backButton);
+    // Buttons only, no long press. The Back button only if backButton is true.
+    void checkSimpleStatus(bool backButton = false);
+    uint32_t getRegisterBits(bool fourthRegister);
     void processActions();
 
     void insertListener(EncodersListener* listener) {

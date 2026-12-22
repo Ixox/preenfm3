@@ -1,11 +1,10 @@
-#include "adafruit_802_sd.h"
+#include "sd_card.h"
 #include "stm32h7xx_hal.h"
 #include "tusb.h"
 
 #include <string.h>
 
 #define MSC_BLOCK_SIZE 512U
-#define SD_DATATIMEOUT ((uint32_t)100000000)
 
 uint32_t readByteCount = 0;
 uint32_t writeByteCount = 0;
@@ -25,9 +24,9 @@ __attribute__((section(".ram_d2"), aligned(4))) static uint32_t readBatch[CFG_TU
 static uint32_t mscBlockCount = 0;
 
 void usbMscInit(void) {
-    ADAFRUIT_802_SD_CardInfo_t info;
-    if (ADAFRUIT_802_SD_GetCardInfo(0, &info) == BSP_ERROR_NONE) {
-        mscBlockCount = info.LogBlockNbr;
+    uint32_t blockCount = sdCardGetSectorCount();
+    if (blockCount != 0U) {
+        mscBlockCount = blockCount;
     }
 }
 
@@ -79,7 +78,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
         if (chunk > remaining) {
             chunk = remaining;
         }
-        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+        if (sdCardRead(bounce, addr, 1, dmaForSDAccess) != 0) {
             return -1;
         }
         memcpy(dst, (uint8_t*)bounce + off, chunk);
@@ -96,17 +95,16 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
             blocks = READ_BATCH_BLOCKS;
         }
         if (blocks > 1U) {
-            if (PFM3_SD_ReadBlocksMulti(readBatch, addr, blocks, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            if (sdCardRead(readBatch, addr, blocks, dmaForSDAccess) != 0) {
                 /* Multi-block path failed: fall back to single-block reads. */
                 for (uint32_t b = 0; b < blocks; b++) {
-                    if (PFM3_SD_ReadBlocks((uint32_t*)((uint8_t*)readBatch + b * MSC_BLOCK_SIZE), addr + b, 1, SD_DATATIMEOUT,
-                                           dmaForSDAccess) != BSP_ERROR_NONE) {
+                    if (sdCardRead((uint8_t*)readBatch + b * MSC_BLOCK_SIZE, addr + b, 1, dmaForSDAccess) != 0) {
                         return -1;
                     }
                 }
             }
         } else {
-            if (PFM3_SD_ReadBlocks(readBatch, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            if (sdCardRead(readBatch, addr, 1, dmaForSDAccess) != 0) {
                 return -1;
             }
         }
@@ -118,7 +116,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
 
     /* Trailing partial block (normally none). */
     if (remaining > 0U) {
-        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+        if (sdCardRead(bounce, addr, 1, dmaForSDAccess) != 0) {
             return -1;
         }
         memcpy(dst, bounce, remaining);
@@ -141,11 +139,11 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         if (chunk > remaining) {
             chunk = remaining;
         }
-        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+        if (sdCardRead(bounce, addr, 1, dmaForSDAccess) != 0) {
             return -1;
         }
         memcpy((uint8_t*)bounce + off, src, chunk);
-        if (PFM3_SD_WriteBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+        if (sdCardWrite(bounce, addr, 1, dmaForSDAccess) != 0) {
             return -1;
         }
         src += chunk;
@@ -162,17 +160,16 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         }
         memcpy(readBatch, src, blocks * MSC_BLOCK_SIZE);
         if (blocks > 1U) {
-            if (PFM3_SD_WriteBlocksMulti(readBatch, addr, blocks, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            if (sdCardWrite(readBatch, addr, blocks, dmaForSDAccess) != 0) {
                 /* Multi-block path failed: fall back to single-block writes. */
                 for (uint32_t b = 0; b < blocks; b++) {
-                    if (PFM3_SD_WriteBlocks((uint32_t*)((uint8_t*)readBatch + b * MSC_BLOCK_SIZE), addr + b, 1, SD_DATATIMEOUT,
-                                            dmaForSDAccess) != BSP_ERROR_NONE) {
+                    if (sdCardWrite((uint8_t*)readBatch + b * MSC_BLOCK_SIZE, addr + b, 1, dmaForSDAccess) != 0) {
                         return -1;
                     }
                 }
             }
         } else {
-            if (PFM3_SD_WriteBlocks(readBatch, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+            if (sdCardWrite(readBatch, addr, 1, dmaForSDAccess) != 0) {
                 return -1;
             }
         }
@@ -183,17 +180,17 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
 
     /* Trailing partial block: read-modify-write. */
     if (remaining > 0U) {
-        if (PFM3_SD_ReadBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+        if (sdCardRead(bounce, addr, 1, dmaForSDAccess) != 0) {
             return -1;
         }
         memcpy(bounce, src, remaining);
-        if (PFM3_SD_WriteBlocks(bounce, addr, 1, SD_DATATIMEOUT, dmaForSDAccess) != BSP_ERROR_NONE) {
+        if (sdCardWrite(bounce, addr, 1, dmaForSDAccess) != 0) {
             return -1;
         }
     }
 
     uint32_t timeout = 100000U;
-    while (ADAFRUIT_802_SD_GetCardState(0) != BSP_ERROR_NONE) {
+    while (!sdCardIsReady()) {
         if (timeout-- == 0U) {
             return -1;
         }

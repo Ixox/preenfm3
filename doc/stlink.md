@@ -32,7 +32,7 @@ st-flash --connect-under-reset --reset write build/firmware/p3_1_04.bin 0x080200
 Needed on a never-flashed board, or when the bootloader itself must be replaced. It lives at `0x08000000`:
 
 ```bash
-st-flash --reset write build/bootloader/p3_boot_1_10.bin 0x08000000
+st-flash --reset write build/bootloader/p3_boot_1_11.bin 0x08000000
 ```
 
 ## HEX alternative

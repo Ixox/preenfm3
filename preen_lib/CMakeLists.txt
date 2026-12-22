@@ -17,6 +17,10 @@ target_sources(preen_lib INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/RingBuffer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/display/TftDisplay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/input/Encoders.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/leds/leds.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/leds/leds_rgb.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/sd_card.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/sd_card_sdmmc.c
 )
 
 target_link_libraries(preen_lib INTERFACE

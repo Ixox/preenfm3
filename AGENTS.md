@@ -89,6 +89,16 @@ visual debugging.
 
 ## Working style
 
+- Never start a change without a plan the user has approved. This applies to
+  every change, including small ones, docs, scripts and build files.
+  - The plan lists every file that will be created, modified or deleted, with
+    what will change in each one. No "and related files" or "update the docs".
+  - Mark the files that already have uncommitted changes from the user.
+  - Wait for an explicit approval of that plan. A question, a comment or
+    "let's start" before the plan is shown is not an approval.
+  - Change only what is in the approved plan. If another file or change turns
+    out to be needed, stop, show the addition and wait for approval again.
+  - At the end, list the files really changed, and any difference with the plan.
 - When you are unsure whether something matters (for example a code-size
   increase, a compiler warning, or a possible performance regression), stop and
   ask the user. Do not spend a lot of time investigating unless they confirm it

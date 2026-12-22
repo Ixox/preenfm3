@@ -29,6 +29,7 @@
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "ili9341.h"
+#include "leds.h"
 #include "stm32h7xx_hal.h"
 #include "usb_audio.h"
 #include "usb_audio_tx.h"
@@ -179,7 +180,10 @@ void preenfm3Init() {
         // Refresh all
         fmDisplay3.newSynthMode(&synthState.fullState_);
     }
-    HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_RESET);
+    leds.setRgb(synthState.fullState_.midiConfigValue[MIDICONFIG_RGB_LEDS] != 0);
+    leds.reset();
+    leds.rainbow(1500);
+    synthState.updateInstrumentLeds();
 }
 
 // Main loop (thread mode): runs continuously, no fixed period. Handles work
@@ -336,19 +340,23 @@ void preenfm3Tic() {
     // check encoder/buttons status : 500 times per seconds
     if ((tftCpt & 0x1) == 0) {
         encoders.checkStatus(synthState.fullState_.midiConfigValue[MIDICONFIG_ENCODER],
-                             synthState.fullState_.midiConfigValue[MIDICONFIG_ENCODER_PUSH]);
+                             synthState.fullState_.midiConfigValue[MIDICONFIG_ENCODER_PUSH],
+                             synthState.fullState_.midiConfigValue[MIDICONFIG_BACK_BUTTON]);
     }
 
     // In case of sequencer running on internal BPM
     sequencer.ticMillis();
 
+    // Control board LED
+    leds.tic();
+
     // Status LED: independent of the display.
     if ((tftCpt & 0xff) == 1) {
         ledCpt++;
         if (unlikely(ledCpt == 1)) {
-            PFM_SET_PIN(GPIOE, LED_TEST_Pin);
+            PFM_SET_PIN(LED_TEST_GPIO_Port, LED_TEST_Pin);
         } else if (unlikely(ledCpt == 2)) {
-            PFM_CLEAR_PIN(GPIOE, LED_TEST_Pin);
+            PFM_CLEAR_PIN(LED_TEST_GPIO_Port, LED_TEST_Pin);
         } else if (unlikely(ledCpt == 10)) {
             ledCpt = 0;
         }
@@ -615,6 +623,12 @@ void dependencyInjection() {
 
     // Load preferences
     sdCard.getConfigurationFile()->loadConfig(synthState.fullState_.midiConfigValue);
+#if NUMBER_OF_STEREO_OUTPUTS < 3
+    // No outputs 5-6 on this board: use 3-4.
+    if (synthState.fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT] >= 2) {
+        synthState.fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT] = 1;
+    }
+#endif
     sdCard.getMixerBank()->loadDefaultMixer();
     synthState.enforceEngineInstances();
     sdCard.getSequenceBank()->loadDefaultSequence();

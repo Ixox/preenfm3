@@ -735,6 +735,17 @@ The block layer uses 512-byte sectors and issues CMD17 (read single block) / CMD
 
 `spi2TransferComplete()` sets the `spi2TransferState` flag from the SPI2 completion/error callbacks (`adafruit_802_sd.c:249-253`, `firmware/Src/stm32h7xx_it.c:376-395`). `SD_read_DMA()` / `SD_write_DMA()` then poll `ADAFRUIT_802_SD_GetCardState()` with a timeout of 100,000 iterations. The non-DMA variants disable interrupts and use polling (`sd_diskio.c:160-225`).
 
+### Throughput
+
+Multi-sector reads use CMD18 and multi-sector writes CMD25, burst-limited to 64
+blocks (`SD_MULTI_BURST_MAX_BLOCKS`, `third_party/adafruit_sd/adafruit_802_sd.c`).
+The sustained rate is measured on the device with the console command
+`sdbench`, which writes a 3 MB file and reads it back with a CRC check; see
+[preenfm3_usb_console.md](preenfm3_usb_console.md#sd-benchmark). Reported
+figures for the current 4 KB chunk buffer are ~1.1 MB/s, with per-chunk latency
+reported by the same command. `sdsize` reports the card capacity and the
+used/free space of the mounted volume.
+
 ### Card Initialization
 
 `ADAFRUIT_802_SD_Init()` (`adafruit_802_sd.c:269-286`) performs:

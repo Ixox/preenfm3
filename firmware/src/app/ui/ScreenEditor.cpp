@@ -503,6 +503,13 @@ void ScreenEditor::buttonPressed(int button) {
         hideInfoPopup();
         return;
     }
+    if (button == BUTTON_BACK) {
+        if (synthState_->fullState_.mainPage == -1) {
+            return;
+        }
+        // The editors leave their page on MENU
+        button = BUTTON_SWITCH_MENU;
+    }
     if (synthState_->fullState_.mainPage == -1) {
         if (button == 5) {
             EditorEngine* engineEditor = editorForEngine();

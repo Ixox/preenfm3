@@ -17,6 +17,7 @@
 
 #include "ScreenSequencer.h"
 #include "Synth.h"
+#include "leds.h"
 #include <Sequencer.h>
 
 __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
@@ -444,12 +445,10 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         lastBeat_ = current16bitTimer_ & 0x300;
         displaySequencer_->displayBeat();
         metronomeBeat();
-        HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);
-        ledTimer_ = HAL_GetTick();
-    } else if (unlikely(HAL_GetTick() - ledTimer_ > 100)) {
-        // Led remains on during 1/10th of a sec
-        HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_RESET);
-        ledTimer_ = 0Xffffffff;
+        // One LED per beat, 2-3-5-6, in blue: 32 on the first beat, 16 on the others
+        static const uint8_t beatLed[4] = {2, 3, 5, 6};
+        const uint8_t beat = lastBeat_ >> 8;
+        leds.flash(beatLed[beat], 100, beat == 0 ? 0x000020 : 0x000010);
     }
 
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {

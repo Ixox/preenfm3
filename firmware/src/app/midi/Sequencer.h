@@ -372,7 +372,6 @@ private:
     uint16_t lastBeat_;
     SeqMetronome metronome_;
     SeqNoteDefaults noteDefaults_;
-    uint32_t ledTimer_;
 
     // Send midi tick and songPosition_ to synth
     // to allow LFO and arpeggiator sync

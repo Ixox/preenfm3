@@ -23,7 +23,7 @@
 Encoders::Encoders() {
     // PreenFM Control board 1.2 (pushable encoder)
     uint8_t encoderPins[] = {17, 18, 15, 16, 9, 10, 20, 19, 14, 13, 12, 11};
-    uint8_t buttonPins[] = {23, 21, 4, 24, 3, 2, 22, 5, 6, 7, 8, 1, 32, 31, 30, 28, 27, 29};
+    uint8_t buttonPins[] = {23, 21, 4, 24, 3, 2, 22, 5, 6, 7, 8, 1, 32, 31, 30, 28, 27, 29, 26};
 
     /*
      0: 0000 = 00
@@ -89,14 +89,14 @@ void Encoders::clearState() {
     actions_.clear();
 }
 
-uint32_t Encoders::getRegisterBits(uint8_t encoderPush) {
+uint32_t Encoders::getRegisterBits(bool fourthRegister) {
     // Copy the values in the HC165 registers
     HAL_GPIO_WritePin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_PIN_SET);
 
     // Analyse the new value
     int registerBits = 0;
-    int numberOfPins = encoderPush == 0 ? 24 : 32;
+    int numberOfPins = fourthRegister ? 32 : 24;
     for (int i = 0; i < numberOfPins; i++) {
         HAL_GPIO_WritePin(HC165_CLK_GPIO_Port, HC165_CLK_Pin, GPIO_PIN_RESET);
         registerBits |= (HAL_GPIO_ReadPin(HC165_DATA_GPIO_Port, HC165_DATA_Pin) << i);
@@ -109,10 +109,13 @@ uint32_t Encoders::getRegisterBits(uint8_t encoderPush) {
     return registerBits;
 }
 
-void Encoders::checkSimpleStatus() {
-    int registerBits = getRegisterBits(0);
+void Encoders::checkSimpleStatus(bool backButton) {
+    uint32_t registerBits = getRegisterBits(backButton);
 
-    for (int k = 0; k < NUMBER_OF_BUTTONS_MIN; k++) {
+    for (int k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
+        if (k >= NUMBER_OF_BUTTONS_MIN && !(backButton && k == BACK_BUTTON_INDEX)) {
+            continue;
+        }
         // button is pressed ?
         bool b1 = ((registerBits & buttonBit_[k]) == 0);
         // button is pressed
@@ -126,8 +129,8 @@ void Encoders::checkSimpleStatus() {
     }
 }
 
-void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
-    uint32_t registerBits = getRegisterBits(encoderPush);
+void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t backButton) {
+    uint32_t registerBits = getRegisterBits(encoderPush != 0 || backButton != 0);
 
     // target the right action row.
     // encoderType : First bit for type, second bit for inversed
@@ -184,9 +187,10 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
         }
     }
 
-    int numberOfButton = encoderPush == 0 ? NUMBER_OF_BUTTONS_MIN : NUMBER_OF_BUTTONS_MAX;
-    for (uint8_t k = 0; k < numberOfButton; k++) {
-        bool b1 = ((registerBits & buttonBit_[k]) == 0);
+    for (uint8_t k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
+        // A disabled button reads as released, so that it cannot stay stuck
+        bool enabled = k < NUMBER_OF_BUTTONS_MIN || (k == BACK_BUTTON_INDEX ? backButton != 0 : encoderPush != 0);
+        bool b1 = enabled && ((registerBits & buttonBit_[k]) == 0);
 
         // button is pressed
         if (unlikely(b1)) {

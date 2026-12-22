@@ -32,7 +32,11 @@ The device is a composite USB full-speed device:
 
 - VID:PID is `0483:5723`.
 - CDC bulk endpoints are 32 bytes.
-- CDC TX buffer is 1024 bytes; RX buffer is 256 bytes.
+- CDC TX buffer is 1024 bytes; RX buffer is 1024 bytes. These are the software
+  `tu_fifo` buffers, not the DWC2 hardware DFIFO (which is sized from the
+  32-byte endpoint, so the 320-word budget is unaffected). They live in
+  `.ram_d2` via `CFG_TUD_CDC_FF_BUF_SECTION`, **not** DTCMRAM, which the audio
+  engines need.
 - The small endpoints were chosen to keep the DWC2 DFIFO budget inside 320
   words: 316/320 in 2/6 USB-audio mode, 292/320 in 2/2 mode.
 - The console is present in all **USB Audio** modes (`0`, `1`, `2`). In mode 0
@@ -434,6 +438,11 @@ A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 | `rmdir <path>` | - | remove an empty directory |
 | `push <remote> <bytes>` | - | upload a file to SD, then send `bytes` raw bytes |
 | `pull <path>` | - | download a file from SD (`PULL <bytes>` then raw bytes) |
+| `sdprof [on\|off\|reset]` | - | worst FatFs call durations (latency, since reset) |
+| `sdbench [mb] [chunk_kb] [keep]` | - | SD write+read throughput test |
+| `sdsize` | - | card capacity, filesystem size, used and free space |
+| `usbbench rx\|tx <kb>` | - | USB console throughput test, one direction |
+| `usbdrops [reset]` | - | counters for the USB audio paths |
 | `firmware dump` | - | send the running firmware as a flashable `.bin` |
 | `firmware flash` | - | reboot into the bootloader and flash `0:/FIRMWARE.BIN` |
 
@@ -493,12 +502,42 @@ The file is created or overwritten. The payload is written to `PFM3.TMP` in the
 same directory as the target and only renamed onto the target once every byte
 has arrived, so a cancelled or failed upload leaves the previous version of the
 file untouched. On a write error, a 1 s idle timeout or an oversized request the
-temporary file is removed and the response is `ERR ...`. The maximum upload is
-32 MB. After a successful upload or a `del`, the engines are notified with
-`notifyFileChanged(type, path)` — where `type` is Added, Deleted or Updated and
-`path` is relative to the volume root (e.g. `samples/kick.wav`) — so e.g. the
-PreenSamp sample browser rescans its folder and reloads the file it currently has
-open, without a reboot.
+temporary file is removed and the response is `ERR ...`. An invalid 8.3 target
+name is rejected up front (`ERR invalid name, 8.3 only`) rather than after the
+whole upload. The maximum upload is 32 MB. After a successful upload or a `del`,
+the engines are notified with `notifyFileChanged(type, path)` — where `type` is
+Added, Deleted or Updated and `path` is relative to the volume root (e.g.
+`samples/kick.wav`) — so e.g. the PreenSamp sample browser rescans its folder
+and reloads the file it currently has open, without a reboot.
+
+**Throughput.** `push` stages data in a 4 KB buffer in `.ram_d2c` and only
+calls `f_write()` once the block is full, so FatFs takes its direct
+multi-sector path and the SD layer issues one CMD25 burst instead of one
+single-block CMD24 per 512-byte sector. Measured end to end with
+[scripts/push_bench.py](../scripts/push_bench.py): **~486 KB/s**, up from
+~250 KB/s before.
+
+The win comes from the sector-aligned staging buffer, not from the CDC RX FIFO
+size. Measured with the same 4 KB push, varying `CFG_TUD_CDC_RX_BUFSIZE`:
+
+| RX FIFO | push rate |
+|---|---|
+| 8192 B | 486 KB/s |
+| 4096 B | 490 KB/s |
+| 2048 B | 486 KB/s |
+| 1024 B | 488 KB/s |
+| 512 B | 475 KB/s |
+| 256 B | 470 KB/s |
+
+So the FIFO size is almost irrelevant once writes are aligned; 1024 B was kept
+as a cheap safety margin. The FIFO storage lives in `.ram_d2`, so none of it
+costs DTCMRAM.
+
+The rate is the sum of two serialised costs, not a link limit: the device
+receives at ~703 KB/s (`usbbench rx`) and writes to the card at ~1200 KB/s
+(`sdbench`), but it can only do one at a time in the main loop, so
+`1/(1/703 + 1/1200)` ≈ 443 KB/s. Going faster needs the SD write to stop
+blocking the loop, i.e. an asynchronous `disk_write`, which is a driver change.
 
 `pull <path>` downloads a file from the SD card (the mirror of `push`):
 
@@ -514,16 +553,183 @@ bytes, then expects `OK`. On a missing file it returns `ERR open`; a read error
 mid-stream returns `ERR read`. `push` and `pull` are mutually exclusive and
 return `ERR busy` while the other is active.
 
+### SD benchmark
+
+`sdbench [mb] [chunk_kb] [keep]` measures **sustained** SD throughput, as opposed
+to `sdprof`, which records the **worst latency** of individual FatFs calls.
+Defaults are 3 MB and 4 KB chunks; `mb` is 1..64, `chunk_kb` is 1..4 (the
+`.ram_d2c` chunk buffer is 4 KB), and `keep` leaves the file on the card.
+
+```text
+> sdbench
+< SDBENCH start: 3072 KB, chunk 4.0 KB, file 0:/SB3F2A1C.BIN
+< W 128 KB/3072 KB in 118 ms (1085 KB/s)
+< W 256 KB/3072 KB in 231 ms (1108 KB/s)
+...
+< W 3072 KB/3072 KB in 2760 ms (1113 KB/s)
+< R 128 KB/3072 KB in 108 ms (1185 KB/s, +72 vs write)
+< R 256 KB/3072 KB in 209 ms (1226 KB/s, +113 vs write)
+...
+< R 3072 KB/3072 KB in 2540 ms (1209 KB/s, +96 vs write)
+< SDBENCH write 3072 KB in 2760 ms (1113 KB/s)
+< SDBENCH read 3072 KB in 2540 ms (1209 KB/s, +96 vs write)
+< SDBENCH crc ok, chunk 4.0 KB
+< SDBENCH worst chunk: write 9 ms, read 7 ms; slow chunks (>=40 ms): 0 write, 0 read
+< OK
+```
+
+- The file is `SB` + 6 random hex digits + `.BIN` in the current directory,
+  created with `FA_CREATE_ALWAYS`, so a name collision just overwrites it.
+- The content is PRNG bytes (xorshift32, seeded from the hardware RNG), so the
+  card cannot compress or de-duplicate it. CRC-32/ISO-HDLC is accumulated over
+  the bytes written and over the bytes read back; the two must match.
+- The volume comes first and the rate is the derived figure: `3072 KB in
+  2760 ms (1113 KB/s)` is read as "moved 3072 KB, took 2760 ms, which is
+  1113 KB/s". Every value carries its unit, so no field has to be counted by
+  position.
+- `W`/`R` are the write and read passes; `<done>/<total>` is cumulative and
+  `<ms>` is the elapsed time since that pass started, so the rate in
+  parentheses is the average over that whole window, not an instantaneous rate.
+- `(+N vs write)` is the read rate minus the final write-pass average, so a
+  positive number means reads are faster. It appears only on `R` lines, once
+  the write pass is known.
+- The four `SDBENCH` summary lines give the total moved and duration of each
+  pass with its rate, the CRC verdict, the chunk size, and the worst
+  single-chunk latency of each pass. Each pass ends when its last chunk
+  completes, so the file close is not counted in either figure.
+- `slow chunks` counts chunks that took 40 ms or more — the same threshold
+  `sdprof` uses, i.e. long enough to starve the sample stream.
+- Only one chunk is transferred per console pass, so the UI, MIDI and the audio
+  path keep running: a 4 KB chunk costs a few ms of main-loop latency, not the
+  whole benchmark.
+- The file is deleted at the end unless `keep` is given. A cancelled benchmark
+  (`0x18`) also deletes it, so it never leaves 3 MB behind.
+- Errors: `ERR open fr=<n>`, `ERR write fr=<n>`, `ERR read fr=<n>`, or `ERR
+  write` / `ERR read` for a short transfer. `ERR busy` while a `push`, `pull`,
+  `ls` or `dump` is active.
+
+The buffer lives in non-cacheable `.ram_d2c` next to the other FatFs buffers, so
+no cache maintenance is needed. Writes go out as CMD25 multi-block bursts
+regardless of the chunk size; the chunk mainly bounds how long one pass blocks.
+
+### SD size
+
+`sdsize` reports the card capacity, the filesystem size, and how much of it is
+used and free. It takes no argument.
+
+```text
+> sdsize
+< SDSIZE volume 29.7 GB used 1.2 GB free 28.5 GB (96.0% free)
+< SDSIZE card 29.8 GB, fat32, cluster 32.0 KB, 933952 free clusters
+< SDSIZE scan 12 ms
+< OK
+```
+
+- `volume` is the FatFs data area: `(n_fatent - 2) * csize * 512` bytes. It is
+  slightly smaller than the card because it excludes the reserved sectors, the
+  FAT copies and the root directory area.
+- `card` is the physical capacity from `disk_ioctl(GET_SECTOR_COUNT)`, i.e.
+  `LogBlockNbr * 512`. It is a cached value, so it costs no SPI traffic.
+- `used` is `volume - free`, and `free` comes from `f_getfree()`. Both are
+  derived from the cluster count, so `free` moves in cluster-sized steps and
+  `used` includes the allocation slack of every file.
+- The `(nn.n% free)` figure is free over volume, rounded to one decimal.
+- `scan` is how long `f_getfree()` took. On **FAT32** the mount reads FSInfo, so
+  the count is already known and the call returns immediately. On **FAT16/12**
+  there is no FSInfo, so the first call walks the whole FAT through the shared
+  512-byte window, one sector at a time over SPI: expect a few hundred ms on a
+  2 GB card, longer on a card with small clusters and many clusters. The result
+  is then cached in `USERFatFS.free_clst` and later calls are instant.
+- Because that scan is a single blocking FatFs call, `sdsize` is not a state
+  machine like `sdbench`: the main loop is stalled for the duration of `scan`.
+  Run it when nothing else is streaming from the card. It returns `ERR busy`
+  while a `sdbench`, `push`, `pull`, `ls` or `dump` is active.
+- A filesystem error returns `ERR getfree fr=<n>`.
+
+### USB benchmark
+
+`usbbench rx|tx <kb>` measures the CDC-ACM console link, one direction per run.
+Both arguments are mandatory: `rx` is host-to-console, `tx` is console-to-host,
+and `<kb>` is the payload size in KB (1..16384). There is no default and no
+combined mode, so each direction gets an uncontaminated run.
+
+```text
+> usbbench rx 512
+< USBBENCH rx 512 KB (host->console), send the bytes now
+< RX 128 KB/512 KB in 187 ms (684 KB/s)
+< RX 256 KB/512 KB in 372 ms (688 KB/s)
+< RX 384 KB/512 KB in 557 ms (690 KB/s)
+< RX 512 KB/512 KB in 728 ms (703 KB/s)
+< USBBENCH host->console 512 KB in 728 ms (703 KB/s)
+< USBBENCH ep 32 B bulk, full speed
+< USBBENCH crc 1A2B3C4D (check what the host sent)
+< USBBENCH worst gap 4 ms; stalls (>=10 ms): 0
+< OK
+```
+
+```text
+> usbbench tx 512
+< USBBENCH tx 512 KB (console->host), read the stream now
+< USBBENCH console->host 512 KB in 601 ms (851 KB/s)
+< USBBENCH ep 32 B bulk, full speed
+< USBBENCH crc 5E6F7A8B (check what the host received)
+< USBBENCH worst gap 4 ms; stalls (>=10 ms): 0
+< OK
+```
+
+- **The clock starts on the first byte actually moved**, not on the command, so
+  the command round trip and the first USB frame are not charged to the result.
+  The `rx` direction therefore starts by itself as soon as the host sends data.
+- **`rx`** (host->console) counts bytes read from the CDC FIFO. Bulk is
+  flow-controlled, so when the 256-byte RX FIFO fills the peripheral NAKs and
+  the host retries; nothing is lost and the span includes every device-side
+  stall.
+- **`tx`** (console->host) ends when the TX FIFO is empty again. `tud_cdc_write()`
+  only queues into the 1024-byte FIFO, so a full `tud_cdc_write_available()`
+  proves the host has ACKed every packet. That is why the `tx` report has no
+  progress lines: they would be interleaved into the payload stream and corrupt
+  it. Only `rx` reports every 128 KB.
+- **`worst gap` / `stalls`** are the longest interval with no byte moved and how
+  many gaps reached 10 ms. For `rx` that is the device or bus stalling the
+  host; for `tx` it is the FIFO full because the host is not draining it.
+- **`USBBENCH ep`** reports the endpoint size the measurement ran on. There is
+  deliberately no "% of theoretical maximum": a full-speed bulk channel is
+  nominally capped at 19 packets per 1 ms frame (594 KB/s for 32-byte
+  endpoints), but real hosts schedule more, and a measured 850-900 KB/s on a
+  32-byte endpoint is normal. A percentage over 100% would be misleading.
+- Durations below 10 ms print with one decimal (`1.7 ms`), so a small payload
+  still gives a meaningful rate.
+- **The CRC is reported, not judged.** The device cannot know what the host
+  meant to send, so the host compares. `scripts/usb_bench.py` does that for you.
+- The figure depends on the USB audio mode and on MIDI traffic, because they
+  share the bus. Measure in the mode you actually use.
+- `ERR busy` while a `sdbench`, `sdsize`, `push`, `pull`, `ls` or `dump` is
+  active, and those refuse while a usbbench runs.
+- Cancelling: `tx` honours the `0x18` cancel byte. `rx` does not, because a
+  payload byte cannot be told apart from a cancel byte; an `rx` run is abandoned
+  through the 1 s idle timeout, like `push`.
+
+The host side is [scripts/usb_bench.py](../scripts/usb_bench.py) (pyserial):
+
+```sh
+./scripts/usb_bench.py rx 512
+./scripts/usb_bench.py tx 512 --repeat 5
+```
+
+It sends or receives the payload, verifies the device CRC against what it
+actually moved, prints the device report and exits non-zero on a mismatch.
+
 ### Cancelling a transfer
 
 Every long transfer can be abandoned by the host without waiting for it to
 finish. The console returns to the command parser and closes whatever file or
 directory it had open.
 
-**Device to host** (`pull`, `dump`, `ls`, `ps`, `pc`): send a single `0x18`
-(CAN) or `0x03` (Ctrl-C) byte. It is not a line and takes no `\n`. The console
-detects it with a non-destructive peek, so a command pipelined right behind the
-cancel byte stays queued and runs afterwards. The reply is:
+**Device to host** (`pull`, `dump`, `ls`, `ps`, `pc`, `sdbench`, `usbbench tx`):
+send a single `0x18` (CAN) or `0x03` (Ctrl-C) byte. It is not a line and takes
+no `\n`. The console detects it with a non-destructive peek, so a command
+pipelined right behind the cancel byte stays queued and runs afterwards. The
+reply is:
 
 ```text
 ERR cancelled\n
@@ -764,12 +970,16 @@ Example:
 
 ```text
 firmware v1.99
+console version 9
 mode mixer
 timbre 1
 preset Lead Unison
 usb_audio 2/6 16b
 OK
 ```
+
+`console version` is the console protocol version, the same number as the
+header of `help`. A host can handshake on a single `status`.
 
 ### Stats
 
@@ -841,7 +1051,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 7
+preenfm3 console 9
 - help
 - status
 - stats
@@ -860,6 +1070,11 @@ preenfm3 console 7
 - rmdir <path>  remove an empty directory
 - push <remote> <bytes>  upload a file, then raw bytes
 - pull <path>  send a file to the host
+- sdprof [on|off|reset]  worst FatFs call durations
+- sdbench [mb] [chunk_kb] [keep]  write+read throughput test
+- sdsize  card size, used and free space
+- usbbench rx|tx <kb>  USB console throughput test
+- usbdrops [reset]  frames lost in the USB audio paths
 - ps / shot  raw screenshot
 - pc  compressed screenshot
 - send 0x18 (CAN) to cancel a pull/dump/ls/shot
@@ -1127,7 +1342,7 @@ separate USB devices with different descriptors and classes.
 |---|---|
 | `usb_glue.c` / `usb_glue.h` | Board bring-up for PA11/PA12, OTG FS clock and IRQ, descriptor-mode selection, `tusb_init()`, and the main-loop `usbTask()` pump. |
 | `usb_descriptors.c` / `usb_descriptors.h` | Composite descriptors: USB-MIDI 0/1; CDC console 2/3 in mode 0 and 5/6 in audio modes; UAC2 2/3/4 in audio modes. Selects mode 0 (MIDI + CDC), 1 (2/2 24-bit + CDC), or 2 (6out/2in 16-bit + CDC). |
-| `tusb_config.h` | TinyUSB configuration for the firmware: MIDI, CDC and UAC2 enabled; CDC TX/RX buffers; 32-byte CDC endpoints; DFIFO budget. |
+| `tusb_config.h` | TinyUSB configuration for the firmware: MIDI, CDC and UAC2 enabled; CDC TX/RX buffers; 32-byte CDC endpoints; DFIFO budget. `CFG_TUD_CDC_FF_BUF_SECTION` puts the CDC FIFO storage in `.ram_d2` instead of DTCMRAM. |
 | `usb_console.cpp` | Console implementation: line parser, command dispatch, `Writer`, `ConsoleParamListener`, parameter mailbox, compact protocol, binary dump, raw and RLE screenshot. |
 | `usb_console.h` | C API used by the rest of the firmware: `usbConsoleInit()`, `usbConsoleTask()`, `usbConsoleHoldScreen()`. |
 | `usb_midi.c` / `usb_midi.h` | USB-MIDI class glue: 256-byte TX ring, `usbMidiQueue()`, TX flush, and RX packet read. RX packets are handed to `preenfm3_usbDataReceive()`. |
