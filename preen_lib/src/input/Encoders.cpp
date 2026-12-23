@@ -63,6 +63,17 @@ Encoders::Encoders() {
         buttonBit_[k] = 1 << (buttonPins[k] - 1);
     }
 
+    buttonRegMaskMin_ = buttonRegMaskPush_ = buttonRegMaskBack_ = 0;
+    for (int k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
+        if (k < NUMBER_OF_BUTTONS_MIN) {
+            buttonRegMaskMin_ |= buttonBit_[k];
+        } else if (k == BACK_BUTTON_INDEX) {
+            buttonRegMaskBack_ |= buttonBit_[k];
+        } else {
+            buttonRegMaskPush_ |= buttonBit_[k];
+        }
+    }
+
     clearState();
 }
 
@@ -75,6 +86,8 @@ void Encoders::clearState() {
     for (int k = 0; k < NUMBER_OF_ENCODERS; k++) {
         lastMove_[k] = LAST_MOVE_NONE;
         tickSpeed_[k] = 1;
+        encoderState_[k] = 0;
+        timerAction_[k] = 0;
     }
 
     for (int k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
@@ -86,31 +99,32 @@ void Encoders::clearState() {
 
     encoderTimer_ = 0;
     firstButtonDown_ = -1;
+    buttonsActive_ = false;
     actions_.clear();
 }
 
-uint32_t Encoders::getRegisterBits(bool fourthRegister) {
+uint32_t Encoders::getRegisterBits() {
+    // Direct BSRR access: same bus sequence as HAL_GPIO_WritePin without the call overhead
     // Copy the values in the HC165 registers
-    HAL_GPIO_WritePin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_PIN_SET);
+    HC165_LOAD_GPIO_Port->BSRR = (uint32_t)HC165_LOAD_Pin << 16;
+    HC165_LOAD_GPIO_Port->BSRR = HC165_LOAD_Pin;
 
     // Analyse the new value
-    int registerBits = 0;
-    int numberOfPins = fourthRegister ? 32 : 24;
-    for (int i = 0; i < numberOfPins; i++) {
-        HAL_GPIO_WritePin(HC165_CLK_GPIO_Port, HC165_CLK_Pin, GPIO_PIN_RESET);
-        registerBits |= (HAL_GPIO_ReadPin(HC165_DATA_GPIO_Port, HC165_DATA_Pin) << i);
-        HAL_GPIO_WritePin(HC165_CLK_GPIO_Port, HC165_CLK_Pin, GPIO_PIN_SET);
+    uint32_t registerBits = 0;
+    for (int i = 0; i < 32; i++) {
+        HC165_CLK_GPIO_Port->BSRR = (uint32_t)HC165_CLK_Pin << 16;
+        registerBits |= ((HC165_DATA_GPIO_Port->IDR & HC165_DATA_Pin) ? 1u : 0u) << i;
+        HC165_CLK_GPIO_Port->BSRR = HC165_CLK_Pin;
     }
-    // User selected pushed ancoder and he doesn't have pushed encoders
-    if (numberOfPins == 32 && (registerBits & 0xFF000000) == 0) {
+    // No 4th register on this board: its bits read 0, report them as released
+    if ((registerBits & 0xFF000000) == 0) {
         registerBits |= 0xFF000000;
     }
     return registerBits;
 }
 
 void Encoders::checkSimpleStatus(bool backButton) {
-    uint32_t registerBits = getRegisterBits(backButton);
+    uint32_t registerBits = getRegisterBits();
 
     for (int k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
         if (k >= NUMBER_OF_BUTTONS_MIN && !(backButton && k == BACK_BUTTON_INDEX)) {
@@ -130,7 +144,7 @@ void Encoders::checkSimpleStatus(bool backButton) {
 }
 
 void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t backButton) {
-    uint32_t registerBits = getRegisterBits(encoderPush != 0 || backButton != 0);
+    uint32_t registerBits = getRegisterBits();
 
     // target the right action row.
     // encoderType : First bit for type, second bit for inversed
@@ -152,9 +166,9 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t bac
 
         if (unlikely(actionEnc[encoderState_[k]] == 1 && lastMove_[k] != LAST_MOVE_DEC)) {
             if (firstButtonDown_ == -1) {
-                actions_.insert((EncoderAction){ENCODER_TURNED, k, tickSpeed_[k] * inversedEnc, 0, 0});
+                actions_.insert((EncoderAction){ENCODER_TURNED, k, (int8_t)(tickSpeed_[k] * inversedEnc), 0, 0});
             } else {
-                actions_.insert((EncoderAction){ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, tickSpeed_[k] * inversedEnc, firstButtonDown_, 0});
+                actions_.insert((EncoderAction){ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, (int8_t)(tickSpeed_[k] * inversedEnc), (uint8_t)firstButtonDown_, 0});
                 buttonUsedFromSomethingElse_[firstButtonDown_] = true;
             }
 
@@ -163,9 +177,9 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t bac
             timerAction_[k] = 60;
         } else if (unlikely(actionEnc[encoderState_[k]] == 2 && lastMove_[k] != LAST_MOVE_INC)) {
             if (firstButtonDown_ == -1) {
-                actions_.insert((EncoderAction){ENCODER_TURNED, k, -tickSpeed_[k] * inversedEnc, 0, 0});
+                actions_.insert((EncoderAction){ENCODER_TURNED, k, (int8_t)(-tickSpeed_[k] * inversedEnc), 0, 0});
             } else {
-                actions_.insert((EncoderAction){ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, -tickSpeed_[k] * inversedEnc, firstButtonDown_, 0});
+                actions_.insert((EncoderAction){ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, (int8_t)(-tickSpeed_[k] * inversedEnc), (uint8_t)firstButtonDown_, 0});
                 buttonUsedFromSomethingElse_[firstButtonDown_] = true;
             }
             tickSpeed_[k] += 3;
@@ -187,47 +201,54 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t bac
         }
     }
 
-    for (uint8_t k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
-        // A disabled button reads as released, so that it cannot stay stuck
-        bool enabled = k < NUMBER_OF_BUTTONS_MIN || (k == BACK_BUTTON_INDEX ? backButton != 0 : encoderPush != 0);
-        bool b1 = enabled && ((registerBits & buttonBit_[k]) == 0);
+    // Nothing pressed now and on the previous tick: nothing to do for buttons
+    uint32_t enabledMask = buttonRegMaskMin_ | (encoderPush != 0 ? buttonRegMaskPush_ : 0) | (backButton != 0 ? buttonRegMaskBack_ : 0);
+    if (unlikely(buttonsActive_ || (~registerBits & enabledMask) != 0)) {
+        bool anyPressed = false;
+        for (uint8_t k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
+            // A disabled button reads as released, so that it cannot stay stuck
+            bool enabled = k < NUMBER_OF_BUTTONS_MIN || (k == BACK_BUTTON_INDEX ? backButton != 0 : encoderPush != 0);
+            bool b1 = enabled && ((registerBits & buttonBit_[k]) == 0);
 
-        // button is pressed
-        if (unlikely(b1)) {
-            buttonTimer_[k]++;
-            // just pressed ?
-            if (!buttonPreviousState_[k]) {
-                if (firstButtonDown_ == -1) {
-                    firstButtonDown_ = k;
-                    buttonUsedFromSomethingElse_[k] = false;
+            // button is pressed
+            if (unlikely(b1)) {
+                buttonTimer_[k]++;
+                // just pressed ?
+                if (!buttonPreviousState_[k]) {
+                    if (firstButtonDown_ == -1) {
+                        firstButtonDown_ = k;
+                        buttonUsedFromSomethingElse_[k] = false;
+                    } else {
+                        actions_.insert((EncoderAction){ENCODER_TWO_BUTTON_PRESSED, 0, 0, (uint8_t)firstButtonDown_, k});
+                        buttonUsedFromSomethingElse_[firstButtonDown_] = true;
+                        buttonUsedFromSomethingElse_[k] = true;
+                    }
                 } else {
-                    actions_.insert((EncoderAction){ENCODER_TWO_BUTTON_PRESSED, 0, 0, firstButtonDown_, k});
-                    buttonUsedFromSomethingElse_[firstButtonDown_] = true;
-                    buttonUsedFromSomethingElse_[k] = true;
-                }
-            } else {
-                if (buttonTimer_[k] > 350 && !buttonUsedFromSomethingElse_[k]) {
-                    actions_.insert((EncoderAction){ENCODER_LONG_BUTTON_PRESSED, 0, 0, k, 0});
-                    buttonUsedFromSomethingElse_[k] = true;
-                }
-            }
-        } else {
-            // Just unpressed ?
-            if (unlikely(buttonPreviousState_[k])) {
-                if (firstButtonDown_ == k) {
-                    firstButtonDown_ = -1;
-                }
-                if (buttonPreviousState_[k] && !buttonUsedFromSomethingElse_[k]) {
-                    // Just released
-                    if (buttonTimer_[k] > 15) {
-                        actions_.insert((EncoderAction){ENCODER_BUTTON_CLICKED, 0, 0, k, 0});
+                    if (buttonTimer_[k] > 350 && !buttonUsedFromSomethingElse_[k]) {
+                        actions_.insert((EncoderAction){ENCODER_LONG_BUTTON_PRESSED, 0, 0, k, 0});
+                        buttonUsedFromSomethingElse_[k] = true;
                     }
                 }
-                buttonTimer_[k] = 0;
+            } else {
+                // Just unpressed ?
+                if (unlikely(buttonPreviousState_[k])) {
+                    if (firstButtonDown_ == k) {
+                        firstButtonDown_ = -1;
+                    }
+                    if (buttonPreviousState_[k] && !buttonUsedFromSomethingElse_[k]) {
+                        // Just released
+                        if (buttonTimer_[k] > 15) {
+                            actions_.insert((EncoderAction){ENCODER_BUTTON_CLICKED, 0, 0, k, 0});
+                        }
+                    }
+                    buttonTimer_[k] = 0;
+                }
             }
-        }
 
-        buttonPreviousState_[k] = b1;
+            buttonPreviousState_[k] = b1;
+            anyPressed |= b1;
+        }
+        buttonsActive_ = anyPressed;
     }
     encoderTimer_++;
 }

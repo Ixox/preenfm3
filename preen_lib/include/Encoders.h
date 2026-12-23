@@ -68,7 +68,7 @@ public:
     void checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t backButton);
     // Buttons only, no long press. The Back button only if backButton is true.
     void checkSimpleStatus(bool backButton = false);
-    uint32_t getRegisterBits(bool fourthRegister);
+    uint32_t getRegisterBits();
     void processActions();
 
     void insertListener(EncodersListener* listener) {
@@ -124,6 +124,10 @@ private:
     uint32_t buttonTimer_[NUMBER_OF_BUTTONS_MAX];
     bool buttonUsedFromSomethingElse_[NUMBER_OF_BUTTONS_MAX];
     bool buttonPreviousState_[NUMBER_OF_BUTTONS_MAX];
+    uint32_t buttonRegMaskMin_;
+    uint32_t buttonRegMaskPush_;
+    uint32_t buttonRegMaskBack_;
+    bool buttonsActive_;
     int8_t firstButtonDown_;
 
     uint32_t encoderTimer_;

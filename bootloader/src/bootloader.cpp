@@ -81,7 +81,7 @@ static int barFilledPx = 0;
 static uint32_t barLedColor = 0;
 
 // Colors: levels from 0 to 32 (0x20)
-#define LED_IDLE_COLOR  0x000020
+#define LED_IDLE_COLOR  0x040202
 #define LED_READ_COLOR  0x002000
 #define LED_WRITE_COLOR 0x200000
 // LEDs of the SD card access
@@ -89,11 +89,34 @@ static uint32_t barLedColor = 0;
 #define LED_READ  2
 #define LED_WRITE 3
 
-// LED 1 flashes every 2 s, as the blue LED of the simple boards
+// Idle: the LEDs flash one after another, 250 ms every 500 ms (the simple LED blinks the same way)
+#define IDLE_CHASE_PERIOD_MS 500
+#define IDLE_CHASE_FLASH_MS  250
+static const uint8_t IDLE_CHASE_ORDER[NUMBER_OF_LEDS] = {1, 2, 3, 6, 5, 4};
+static volatile bool idleChase = false;
+static volatile uint16_t idleChaseMs = 0;
+static volatile uint8_t idleChaseStep = 0;
+
 static void ledsShowIdle() {
     leds.reset();
     leds.setColor(LED_IDLE, LED_IDLE_COLOR);
-    leds.blink(LED_IDLE, 2000);
+    idleChaseMs = 0;
+    idleChaseStep = 0;
+    idleChase = true;
+}
+
+// Called every 1 ms
+static void ledsIdleChaseTic() {
+    if (!idleChase) {
+        return;
+    }
+    if (idleChaseMs == 0) {
+        leds.flash(IDLE_CHASE_ORDER[idleChaseStep], IDLE_CHASE_FLASH_MS, LED_IDLE_COLOR);
+        idleChaseStep = (idleChaseStep + 1) % NUMBER_OF_LEDS;
+    }
+    if (++idleChaseMs >= IDLE_CHASE_PERIOD_MS) {
+        idleChaseMs = 0;
+    }
 }
 
 // 0% all off, 100% all on, the next LED in proportion
@@ -101,6 +124,13 @@ static void ledsShowProgress(int percent, uint32_t color) {
     // The simple LED keeps its idle blink
     if (!leds.isRgb()) {
         return;
+    }
+    if (idleChase) {
+        // Stop the chase, and the flash in progress
+        idleChase = false;
+        for (int led = 1; led <= NUMBER_OF_LEDS; led++) {
+            leds.flash((uint8_t)led, 0, 0);
+        }
     }
     for (int led = 1; led <= NUMBER_OF_LEDS; led++) {
         int level = percent * NUMBER_OF_LEDS - (led - 1) * 100;
@@ -558,6 +588,7 @@ void bootloaderTftTic() {
         return;
     }
 
+    ledsIdleChaseTic();
     leds.tic();
 
     pfm3Millis++;

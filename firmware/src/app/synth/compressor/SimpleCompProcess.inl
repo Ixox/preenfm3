@@ -38,7 +38,7 @@
 #define __SIMPLE_COMP_PROCESS_INL__
 
 #define INV32 0.03125f
-#define unlikely(x)     __builtin_expect((x),0)
+#define unlikely(x) __builtin_expect((x), 0)
 
 namespace chunkware_simple
 {
