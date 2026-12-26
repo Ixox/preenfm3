@@ -4923,43 +4923,43 @@ void Preenfm3Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom,
     }
 
     for (int e = 0; e < 6; e++) {
-        struct EnvelopeParamsA* enva = &((struct EnvelopeParamsA*)&preset->env1Time)[e * 2];
-        struct EnvelopeParamsB* envb = &((struct EnvelopeParamsB*)&preset->env1Level)[e * 2];
+        struct EnvelopeTimeMemory* time = &((struct EnvelopeTimeMemory*)&preset->env1Time)[e];
+        struct EnvelopeLevelMemory* level = &((struct EnvelopeLevelMemory*)&preset->env1Level)[e];
 
         switch (envelopeTypeRandom) {
         case 1:
-            enva->attackLevel = 1.0;
-            enva->attackTime = getRandomFloat(0, 0.3f);
-            enva->decayLevel = getRandomFloat(0.5f, 1.0f);
-            enva->decayTime = getRandomFloat(0.05, 0.5f);
+            level->attackLevel = 1.0;
+            time->attackTime = getRandomFloat(0, 0.3f);
+            level->decayLevel = getRandomFloat(0.5f, 1.0f);
+            time->decayTime = getRandomFloat(0.05, 0.5f);
 
-            envb->sustainLevel = getRandomFloat(0.0f, 1.0f);
-            envb->sustainTime = getRandomFloat(0.02, 1.0f);
-            envb->releaseLevel = 0.0f;
-            envb->releaseTime = getRandomFloat(0.2, 5.0f);
+            level->sustainLevel = getRandomFloat(0.0f, 1.0f);
+            time->sustainTime = getRandomFloat(0.02, 1.0f);
+            level->releaseLevel = 0.0f;
+            time->releaseTime = getRandomFloat(0.2, 5.0f);
 
             break;
         case 2:
-            enva->attackLevel = getRandomFloat(0.25f, 1.0f);
-            enva->attackTime = getRandomFloat(0.5f, 3.0f);
-            enva->decayLevel = getRandomFloat(0.5f, 1.0f);
-            enva->decayTime = getRandomFloat(1.0f, 5.0f);
+            level->attackLevel = getRandomFloat(0.25f, 1.0f);
+            time->attackTime = getRandomFloat(0.5f, 3.0f);
+            level->decayLevel = getRandomFloat(0.5f, 1.0f);
+            time->decayTime = getRandomFloat(1.0f, 5.0f);
 
-            envb->sustainLevel = getRandomFloat(0.0f, 1.0f);
-            envb->sustainTime = getRandomFloat(2.0f, 5.0f);
-            envb->releaseLevel = 0.0f;
-            envb->releaseTime = getRandomFloat(1.0f, 8.0f);
+            level->sustainLevel = getRandomFloat(0.0f, 1.0f);
+            time->sustainTime = getRandomFloat(2.0f, 5.0f);
+            level->releaseLevel = 0.0f;
+            time->releaseTime = getRandomFloat(1.0f, 8.0f);
             break;
         case 3:
-            enva->attackLevel = getRandomFloat(0, 1.0f);
-            enva->attackTime = getRandomFloat(0, 1.0f);
-            enva->decayLevel = getRandomFloat(0, 1.0f);
-            enva->decayTime = getRandomFloat(0, 1.0f);
+            level->attackLevel = getRandomFloat(0, 1.0f);
+            time->attackTime = getRandomFloat(0, 1.0f);
+            level->decayLevel = getRandomFloat(0, 1.0f);
+            time->decayTime = getRandomFloat(0, 1.0f);
 
-            envb->sustainLevel = getRandomFloat(0, 1.0f);
-            envb->sustainTime = getRandomFloat(0, 1.0f);
-            envb->releaseLevel = getRandomFloat(0, 1.0f);
-            envb->releaseTime = getRandomFloat(0, 4.0f);
+            level->sustainLevel = getRandomFloat(0, 1.0f);
+            time->sustainTime = getRandomFloat(0, 1.0f);
+            level->releaseLevel = getRandomFloat(0, 1.0f);
+            time->releaseTime = getRandomFloat(0, 4.0f);
             break;
         }
     }

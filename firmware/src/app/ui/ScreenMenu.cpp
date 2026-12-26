@@ -39,6 +39,14 @@ static TimbreBackup backupTimbre_ __attribute__((section(".ram_d3"), aligned(4))
 const char* enveloppeRandomizer[] = {" -- ", "perc", "pad ", "rand"};
 const char* otherRandomizer[] = {" -- ", "soft", "medi", "high"};
 
+// Random page: a 2 x 2 grid of boxes, in encoder order.
+#define RANDOM_BOX_X 4
+#define RANDOM_BOX_Y 102
+#define RANDOM_BOX_W 114
+#define RANDOM_BOX_H 44
+#define RANDOM_BOX_DX 118
+#define RANDOM_BOX_DY 48
+
 // Config page: one group of settings at a time, one line per setting.
 #define CONFIG_AREA_Y       52
 #define CONFIG_AREA_H       216
@@ -715,7 +723,8 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
                                  menuTheme.buttonTextInactive);
                 return;
             case 1:
-                tft_->drawSimpleButton("Rand", 270, 29, button, menuTheme.secondaryButtonText, menuTheme.buttonBackground);
+                tft_->drawButton("Shuffle", 270, 29, button, 0, 1, menuTheme.buttonBackground, menuTheme.buttonText,
+                                 menuTheme.buttonTextInactive);
                 return;
             }
             break;
@@ -1037,6 +1046,16 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
             synthState_->randomizePreset();
             synthState_->propagateAfterNewParamsLoad(currentTimbre);
             synthState_->restoreTestNote();
+
+            // Confirmation, erased by the display queue after a short wait.
+            tft_->fillArea(60, 212, 120, 36, COLOR_GREEN);
+            tft_->fillArea(62, 214, 116, 32, menuTheme.screenBackground);
+            tft_->setCharBackgroundColor(menuTheme.screenBackground);
+            tft_->setCharColor(COLOR_GREEN);
+            tft_->setCursorInPixel(120 - 9 * Font_Large.stepX / 2, 222);
+            tft_->print("New sound");
+            tft_->waitCycle(500);
+            tft_->fillArea(60, 212, 120, 36, menuTheme.screenBackground);
             return;
         }
     }
@@ -1672,14 +1691,19 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
         drawConfirmBox(tft_, "Start from scratch?", synthState_->getTimbre(synthState_->getCurrentTimbre())->getPresetName(),
                        "This preset is replaced", "by a new one.");
         break;
-    case MENU_PRESET_RANDOMIZER:
-        tft_->setCharBackgroundColor(menuTheme.screenBackground);
-        tft_->setCharColor(menuTheme.selectorItemTitle);
-        tft_->setCursor(1, 7);
-        tft_->print("Operator  Envelope");
-        tft_->setCursor(1, 9);
-        tft_->print("Indices   Modulation");
+    case MENU_PRESET_RANDOMIZER: {
+        static const char* names[] = {"Operator", "Envelope", "Indices", "Modulation"};
+        for (int k = 0; k < 4; k++) {
+            const int x = RANDOM_BOX_X + (k % 2) * RANDOM_BOX_DX;
+            const int y = RANDOM_BOX_Y + (k / 2) * RANDOM_BOX_DY;
+            tft_->fillArea(x, y, RANDOM_BOX_W, RANDOM_BOX_H, menuTheme.selectorBox);
+            tft_->setCharBackgroundColor(menuTheme.selectorBox);
+            tft_->setCharColor(COLOR_YELLOW);
+            tft_->setCursorInPixel(x + (RANDOM_BOX_W - (int)strlen(names[k]) * Font_Large.stepX) / 2, y + 4);
+            tft_->print(names[k]);
+        }
         break;
+    }
     default:
         break;
     }
@@ -1798,18 +1822,19 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
         nameEditor_.drawName(tft_);
         break;
-    case MENU_PRESET_RANDOMIZER:
-        tft_->setCharBackgroundColor(menuTheme.screenBackground);
-        tft_->setCharColor(menuTheme.selectorItemPreset);
-        tft_->setCursor(3, 8);
-        tft_->print(otherRandomizer[(int)fullState->randomizer.Oper]);
-        tft_->setCursor(13, 8);
-        tft_->print(enveloppeRandomizer[(int)fullState->randomizer.EnvT]);
-        tft_->setCursor(3, 10);
-        tft_->print(otherRandomizer[(int)fullState->randomizer.IM]);
-        tft_->setCursor(13, 10);
-        tft_->print(otherRandomizer[(int)fullState->randomizer.Modl]);
+    case MENU_PRESET_RANDOMIZER: {
+        const char* values[] = {otherRandomizer[(int)fullState->randomizer.Oper], enveloppeRandomizer[(int)fullState->randomizer.EnvT],
+                                otherRandomizer[(int)fullState->randomizer.IM], otherRandomizer[(int)fullState->randomizer.Modl]};
+        tft_->setCharBackgroundColor(menuTheme.selectorBox);
+        tft_->setCharColor(COLOR_WHITE);
+        for (int k = 0; k < 4; k++) {
+            // All values are 4 characters long: each one covers the previous.
+            tft_->setCursorInPixel(RANDOM_BOX_X + (k % 2) * RANDOM_BOX_DX + (RANDOM_BOX_W - 4 * Font_Large.stepX) / 2,
+                                   RANDOM_BOX_Y + (k / 2) * RANDOM_BOX_DY + 23);
+            tft_->print(values[k]);
+        }
         break;
+    }
     case MENU_CONFIG_SETTINGS: {
         uint16_t sel = fullState->menuSelect;
         if (sel > MIDICONFIG_SIZE) {
