@@ -14,6 +14,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "InstrumentColors.h"
 #include "ScreenMixer.h"
 #include "PersistenceMagic.h"
 #include "ScreenMeter.h"
@@ -122,10 +123,15 @@ const struct Pfm3MixerButtonState engineButtonState = {
         {0, 0, 1, DISPLAY_TYPE_STRINGS, nullptr}
 };
 
+const struct Pfm3MixerButtonState colorButtonState = {
+      "Color", MIXER_VALUE_INSTRUMENT_COLOR,
+        {0, NUMBER_OF_INSTRUMENT_COLORS - 1, NUMBER_OF_INSTRUMENT_COLORS, DISPLAY_TYPE_STRINGS, nullptr}
+};
+
 const struct Pfm3MixerButton engineButton = {
   "Inst",
-  2,
-  { &engineButtonState, &voiceButtonState }
+  3,
+  { &engineButtonState, &voiceButtonState, &colorButtonState }
 };
 
 
@@ -303,7 +309,7 @@ struct Pfm3MixerButton globalButton = {
 
 
 const struct PfmMixerMenu mixerMenu = {
-      { &mixButton, &engineButton, &allButton, &midiButton, &scalaButton, &globalButton }
+      { &allButton, &engineButton, &mixButton, &midiButton, &scalaButton, &globalButton }
 };
 // clang-format on
 
@@ -381,6 +387,9 @@ void* ScreenMixer::getValuePointer(int valueType, int encoder) {
         break;
     case MIXER_VALUE_SCALA_SCALE:
         valueP = (void*)&synthState_->mixerState_.instrumentState_[encoder].scaleScaleNumber;
+        break;
+    case MIXER_VALUE_INSTRUMENT_COLOR:
+        valueP = (void*)&synthState_->mixerState_.instrumentState_[encoder].color;
         break;
     case MIXER_VALUE_GLOBAL_SETTINGS_1:
         switch (encoder) {
@@ -514,10 +523,6 @@ static const int MIX_NUMBER_DY = 5;
 // Name and engine, with the meter under them. The value column follows.
 static const int MIX_NAME_X = 20;
 static const int MIX_ENGINE_X = 124;
-static const int MIX_METER_X = 20;
-static const int MIX_METER_W = 136;
-static const int MIX_METER_H = 7;
-static const int MIX_METER_DY = 17;
 static const int MIX_VALUE_X = 158;
 static const int MIX_VALUE_RIGHT = 236;
 static const int MIX_VALUE_DY = 5;
@@ -621,8 +626,9 @@ static int floatChars(float value) {
     return n;
 }
 
+// The Strip page.
 bool ScreenMixer::isMixPage() {
-    return synthState_->fullState_.mixerCurrentEdit == 0;
+    return synthState_->fullState_.mixerCurrentEdit == BUTTONID_MIXER_MIX - BUTTONID_MIXER_FIRST_BUTTON;
 }
 
 bool ScreenMixer::isGlobalPage() {
@@ -748,6 +754,9 @@ void ScreenMixer::formatValue(int timbre, int valueType, char* text, bool& warni
     }
     case MIXER_VALUE_NUMBER_OF_VOICES:
         appendNumber(text, state.numberOfVoices);
+        break;
+    case MIXER_VALUE_INSTRUMENT_COLOR:
+        copyTrimmed(text, instrumentColorNames[state.color]);
         break;
     case MIXER_VALUE_SCALA_ENABLE:
         copyTrimmed(text, enableNames[state.scalaEnable]);
@@ -930,7 +939,8 @@ void ScreenMixer::drawMixRow(int timbre, int currentTimbre) {
     const MixerInstrumentState& state = synthState_->mixerState_.instrumentState_[timbre];
     const bool silent = state.numberOfVoices == 0;
     const int y = getMixRowY(timbre);
-    const int textY = y + MIX_TEXT_DY;
+    // Name and engine, centered in the row.
+    const int textY = y + (MIX_ROW_H - 1 - Font_Small.height) / 2;
 
     tft_->fillArea(NUMBER_W, y, MIX_VALUE_X - NUMBER_W, MIX_ROW_H - 1, mixerTheme.screenBackground);
     tft_->fillArea(MIX_VALUE_X, y, 240 - MIX_VALUE_X, MIX_VALUE_DY, mixerTheme.screenBackground);
@@ -948,10 +958,6 @@ void ScreenMixer::drawMixRow(int timbre, int currentTimbre) {
     tft_->setCursorInPixel(MIX_ENGINE_X, textY);
     tft_->printSmallChars(SynthEngineFactory::getEngineDisplayName((SynthEngineType)state.engine), 4);
 
-    Rect meterRect;
-    if (getMeterGeometry(timbre, meterRect)) {
-        drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false);
-    }
     drawMixRowValue(timbre);
 }
 
@@ -1358,6 +1364,12 @@ void ScreenMixer::refreshAllRows() {
 }
 
 void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldValue, float newValue, int& refreshStatus) {
+    if (mixerValue == MIXER_VALUE_INSTRUMENT_COLOR && oldValue != newValue) {
+        const uint8_t color = synthState_->mixerState_.instrumentState_[timbre].color;
+        tft_->setPaletteColor(COLOR_INSTRUMENT_1 + timbre, instrumentColors[color].screen);
+        synthState_->updateInstrumentLeds();
+        drawInstrumentNumber(timbre, false);
+    }
     if (mixerValue == MIXER_VALUE_ENGINE && oldValue != newValue) {
         synthState_->fullState_.mainPage = -1;
         // Redraw this row so the engine magic follows the new engine.
@@ -1425,11 +1437,14 @@ bool ScreenMixer::getMeterGeometry(int timbre, Rect& rect) {
         return false;
     }
     if (isMixPage()) {
-        const bool opened = timbre == synthState_->getCurrentTimbre();
-        rect.x = opened ? MIX_OPEN_METER_X : MIX_METER_X;
-        rect.y = getMixRowY(timbre) + (opened ? MIX_OPEN_METER_DY : MIX_METER_DY);
-        rect.w = opened ? MIX_OPEN_METER_W : MIX_METER_W;
-        rect.h = opened ? MIX_OPEN_METER_H : MIX_METER_H;
+        // Only the opened row has a meter.
+        if (timbre != synthState_->getCurrentTimbre()) {
+            return false;
+        }
+        rect.x = MIX_OPEN_METER_X;
+        rect.y = getMixRowY(timbre) + MIX_OPEN_METER_DY;
+        rect.w = MIX_OPEN_METER_W;
+        rect.h = MIX_OPEN_METER_H;
         return true;
     }
     rect.x = EDIT_NAME_X;

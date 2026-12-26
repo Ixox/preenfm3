@@ -169,10 +169,10 @@ boot.
 
 ### 2.4 Mixer
 
-Six buttons: `Strip`, `Inst`, `Mix` / `Midi`, `Scala`, `Global`. The Mixer opens
-on `Strip`.
+Six buttons: `Mix`, `Inst`, `Strip` / `Midi`, `Scala`, `Global`. The Mixer opens
+on `Mix`.
 
-`Strip` lists the six instruments (number, name, engine, meter, value). The row of
+`Strip` lists the six instruments (number, name, engine, value). The row of
 the selected instrument is opened in place: it has no value, but the settings it
 edits, one per encoder, and a wide meter. Pressing `Strip` again switches between
 its two states:
@@ -196,7 +196,7 @@ the button again cycles:
 
 | Button | States |
 |---|---|
-| `Inst` | Engine, Max voices |
+| `Inst` | Engine, Max voices, Color |
 | `Mix` | Volume, Pan, Compressor, Threshold, Jack output |
 | `Midi` | Channel, First note, Last note, Note shift |
 | `Scala` | Enable, Mapping, Scale |

@@ -207,6 +207,8 @@ public:
     void pauseRefresh();
     void waitCycle(uint16_t waitCycle);
     void restartRefreshTft();
+    // Changes a palette entry (0xRRGGBB). What is already drawn keeps the old one.
+    void setPaletteColor(uint8_t color, uint32_t rgb);
 
     void print(const char* str);
     bool print(const char* str, int length);

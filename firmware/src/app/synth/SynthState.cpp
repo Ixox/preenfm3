@@ -15,6 +15,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "InstrumentColors.h"
 #include "SynthState.h"
 #include "ScreenEditor.h"
 #include "ScreenMenu.h"
@@ -558,24 +559,22 @@ void SynthState::propagateAfterNewMixerLoad() {
     for (SynthParamListener* listener = firstParamListener_; listener != 0; listener = listener->nextListener_) {
         listener->afterNewMixerLoad();
     }
+    updateInstrumentLeds();
 }
 
-// Yellow at half brightness: red 16, green 16
-#define INSTRUMENT_LED_COLOR 0x101000
-// Red 16: REC armed in the Sequencer
-#define INSTRUMENT_LED_REC_COLOR 0x100000
-// Quarter intensity: current instrument muted in the Sequencer
-#define INSTRUMENT_LED_MUTE_COLOR 0x040400
-#define INSTRUMENT_LED_MUTE_REC_COLOR 0x040000
+// REC armed in the Sequencer: full red, brighter than the red instrument
+#define INSTRUMENT_LED_REC_COLOR 0x200000
+#define INSTRUMENT_LED_MUTE_REC_COLOR 0x080000
 
 void SynthState::updateInstrumentLeds() {
     // The arm is exclusive and follows the current instrument
     const bool inSequencer = fullState_.synthMode == SYNTH_MODE_SEQUENCER && displaySequencer_ != nullptr;
     const bool recArmed = inSequencer && displaySequencer_->isRecordArmed();
     const bool muted = inSequencer && displaySequencer_->isCurrentMuted();
-    uint32_t color = recArmed ? INSTRUMENT_LED_REC_COLOR : INSTRUMENT_LED_COLOR;
-    if (muted) {
-        color = recArmed ? INSTRUMENT_LED_MUTE_REC_COLOR : INSTRUMENT_LED_MUTE_COLOR;
+    const InstrumentColor& instrumentColor = instrumentColors[mixerState_.instrumentState_[currentTimbre_].color];
+    uint32_t color = muted ? instrumentColor.ledMute : instrumentColor.led;
+    if (recArmed) {
+        color = muted ? INSTRUMENT_LED_MUTE_REC_COLOR : INSTRUMENT_LED_REC_COLOR;
     }
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         const uint8_t led = (uint8_t)(timbre + 1);

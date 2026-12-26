@@ -19,10 +19,14 @@
 #include "FxBus.h"
 #include "SynthEngineFactory.h"
 #include "engine/EngineDescriptor.h"
+#include "InstrumentColors.h"
 
 #include <math.h>
 
 MixerState::MixerState() {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        instrumentState_[t].color = defaultInstrumentColor[t];
+    }
 }
 
 MixerState::~MixerState() {
@@ -103,6 +107,10 @@ void MixerState::getFullState(char* buffer, uint32_t* size) {
     buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_LOOPHP]);
     buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_NOTCHBASE]);
     buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_NOTCHSPREAD]);
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = instrumentState_[t].color;
+    }
 
     *size = index;
 }
@@ -290,6 +298,7 @@ void MixerState::restoreFullState(char* buffer) {
         restoreFullStateVersion8(buffer);
         break;
     case MIXER_BANK_VERSION9:
+    case MIXER_BANK_VERSION10:
         restoreFullStateVersion9(buffer);
         break;
     }
@@ -318,6 +327,7 @@ void MixerState::setDefaultValues() {
         instrumentState_[t].thresholdDb = DEFAULT_COMPRESSOR_THRESHOLD;
         instrumentState_[t].volume = 0.0f;
         instrumentState_[t].engine = SynthEngineFactory::defaultType();
+        instrumentState_[t].color = defaultInstrumentColor[t];
     }
     // Let's set instrument 1 to Medium comp by default
     instrumentState_[0].compressorType = 2;
@@ -890,6 +900,15 @@ void MixerState::restoreFullStateVersion9(char* buffer) {
     fxBus_.masterfxConfig_[GLOBALFX_LOOPHP] = .01f * buffer[index++];
     fxBus_.masterfxConfig_[GLOBALFX_NOTCHBASE] = .01f * buffer[index++];
     fxBus_.masterfxConfig_[GLOBALFX_NOTCHSPREAD] = .01f * buffer[index++];
+
+    if ((uint8_t)buffer[0] >= MIXER_BANK_VERSION10) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            const uint8_t color = buffer[index++];
+            if (color < NUMBER_OF_INSTRUMENT_COLORS) {
+                instrumentState_[t].color = color;
+            }
+        }
+    }
 
     fxBus_.paramChanged();
 }

@@ -1467,6 +1467,11 @@ void TftDisplay::pauseRefresh() {
     tftActions_.insert(newAction);
 }
 
+void TftDisplay::setPaletteColor(uint8_t color, uint32_t rgb) {
+    tftPalette[color] = reducedColor(rgb);
+    tftPalette565[color] = convertTo565(tftPalette[color]);
+}
+
 void TftDisplay::waitCycle(uint16_t waitCycle) {
     TFTAction newAction;
     newAction.actionType = TFT_WAITCYCLE;

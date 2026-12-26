@@ -25,6 +25,7 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "leds.h"
+#include "InstrumentColors.h"
 #include "preenfm3.h"
 
 // Pending visual work recorded by the MIDI ISR, serviced by mainLoopTask().
@@ -77,6 +78,10 @@ void ScreenCoordinator::setDisplays(ScreenMixer* mixer, ScreenEditor* editor, Sc
 }
 
 void ScreenCoordinator::afterNewMixerLoad() {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const uint8_t color = synthState_->mixerState_.instrumentState_[t].color;
+        tft_->setPaletteColor(COLOR_INSTRUMENT_1 + t, instrumentColors[color].screen);
+    }
     editor_->resetAllPresetModified();
     this->refreshOscilloBG();
 }

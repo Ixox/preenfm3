@@ -210,7 +210,7 @@ public:
 
     void setCurrentInstrument(int currentTimbre);
 
-    // RGB LEDs: the LED of the current instrument is lit in yellow, the others are off
+    // RGB LEDs: the LED of the current instrument is lit in the instrument color, the others are off
     void updateInstrumentLeds();
 
     void insertParamListener(SynthParamListener* listener) {

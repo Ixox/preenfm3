@@ -38,10 +38,12 @@ enum MIXER_BANK_VERSION {
     // Per timbre compressor threshold
     MIXER_BANK_VERSION8,
     // Per timbre volume in dB
-    MIXER_BANK_VERSION9
+    MIXER_BANK_VERSION9,
+    // Version 10 adds the instrument colors
+    MIXER_BANK_VERSION10
 };
 
-#define MIXER_BANK_CURRENT_VERSION MIXER_BANK_VERSION9
+#define MIXER_BANK_CURRENT_VERSION MIXER_BANK_VERSION10
 
 // Compressor threshold default, the value the old fixed profiles used.
 #define DEFAULT_COMPRESSOR_THRESHOLD (-12)
@@ -71,6 +73,8 @@ struct MixerInstrumentState {
     int8_t pan;
     float send;
     uint8_t engine;
+    // Index in instrumentColors[]
+    uint8_t color;
 };
 
 class MixerState {
