@@ -473,7 +473,8 @@ void ScreenCoordinator::checkPresetModified(int timbre) {
 void ScreenCoordinator::drawModifiedMark() {
     int length = getLength(synthState_->getTimbre(currentTimbre_)->getPresetName());
     tft_->setCursor(2 + length, 0);
-    tft_->setCharBackgroundColor((TFT_COLOR)(COLOR_INSTRUMENT_1 + currentTimbre_));
-    tft_->setCharColor(COLOR_BLACK);
+    const EditorTheme& theme = editor_->editorForEngine()->getTheme();
+    tft_->setCharBackgroundColor(theme.headerBackground);
+    tft_->setCharColor(theme.headerInstrumentColor);
     tft_->print('*');
 }

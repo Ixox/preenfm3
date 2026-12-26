@@ -292,6 +292,10 @@ static const struct EditorMenu drum909KitMenu = {
 // clang-format on
 
 EditorDrum909::EditorDrum909() {
+    theme_.headerBackground = COLOR_ORANGE;
+    theme_.headerInstrumentColor = COLOR_BLACK;
+    theme_.headerPresetName = COLOR_BLACK;
+
     theme_.titleBackgroundColor = COLOR_ORANGE;
     theme_.titleTextColor = COLOR_BLACK;
 

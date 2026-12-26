@@ -252,6 +252,9 @@ EditorDx7::EditorDx7() {
     feedbackSource_ = 0;
     feedbackDest_ = 0;
 
+    theme_.headerBackground = COLOR_GRAY_DARK;
+    theme_.headerInstrumentColor = COLOR_WHITE;
+    theme_.headerPresetName = COLOR_WHITE;
 
     theme_.titleBackgroundColor = COLOR_GRAY_DARK;
     theme_.titleTextColor = COLOR_WHITE;

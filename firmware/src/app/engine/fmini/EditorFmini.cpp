@@ -91,6 +91,9 @@ static const struct EditorMenu fminiMenu = {
 EditorFmini::EditorFmini() {
     theme_.backgroundColor = COLOR_BLACK;
 
+    theme_.headerBackground = COLOR_BROWN_DARK;
+    theme_.headerInstrumentColor = COLOR_WHITE;
+    theme_.headerPresetName = COLOR_WHITE;
 
     theme_.titleBackgroundColor = COLOR_BROWN_DARK;
     theme_.titleTextColor = COLOR_WHITE;

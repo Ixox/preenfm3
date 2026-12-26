@@ -406,19 +406,28 @@ struct Pfm3Preset* ScreenEditor::pfm3Preset() const {
 
 void ScreenEditor::displayPreset() {
     const EditorTheme& theme = editorForEngine()->getTheme();
-    // The header has the colour of the instrument, whatever its engine.
-    const TFT_COLOR background = (TFT_COLOR)(COLOR_INSTRUMENT_1 + currentTimbre_);
+    const TFT_COLOR background = theme.headerBackground;
 
     tft_->fillArea(0, 0, 240, 21, background);
 
-    tft_->setCharBackgroundColor(background);
+    // Only the number has the colour of the instrument.
+    const TFT_COLOR instrumentBackground = (TFT_COLOR)(COLOR_INSTRUMENT_1 + currentTimbre_);
+    tft_->fillArea(0, 0, 16, 21, instrumentBackground);
+    tft_->setCharBackgroundColor(instrumentBackground);
     tft_->setCharColor(COLOR_BLACK);
-    tft_->setCursorInPixel(2, 2);
+    tft_->setCursorInPixel(3, 2);
     tft_->print((char)('0' + currentTimbre_ + 1));
-    tft_->print(' ');
+
+    tft_->setCharBackgroundColor(background);
+    tft_->setCharColor(theme.headerPresetName);
+    tft_->setCursorInPixel(22, 2);
     tft_->print(synthState_->getTimbre(currentTimbre_)->getPresetName());
+    tft_->setCharColor(theme.headerInstrumentColor);
     if (presetModifed_[currentTimbre_]) {
         tft_->print('*');
+    }
+    if (theme.headerBorderBottom != COLOR_NONE) {
+        tft_->fillArea(0, 21, 240, 1, theme.headerBorderBottom);
     }
     tft_->setCharBackgroundColor(theme.backgroundColor);
 }

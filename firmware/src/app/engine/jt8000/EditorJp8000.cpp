@@ -285,6 +285,9 @@ EditorJp8000::EditorJp8000() {
     // is told apart by its label colour and its state bar, not by its fill.
     theme_.backgroundColor = COLOR_BLACK;
 
+    theme_.headerBackground = COLOR_STEEL_BLUE_DARK;
+    theme_.headerInstrumentColor = COLOR_CREAM;
+    theme_.headerPresetName = COLOR_CREAM;
 
     theme_.titleBackgroundColor = COLOR_STEEL_BLUE;
     theme_.titleTextColor = COLOR_CREAM;

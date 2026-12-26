@@ -99,6 +99,9 @@ static float getByosParamValue(const ByosParams* params, int paramId) {
 EditorByos::EditorByos() {
     theme_.backgroundColor = COLOR_PURPLE_DARK;
 
+    theme_.headerBackground = COLOR_PURPLE_DARK;
+    theme_.headerInstrumentColor = COLOR_WHITE;
+    theme_.headerPresetName = COLOR_WHITE;
 
     theme_.titleBackgroundColor = COLOR_PURPLE_DARK;;
     theme_.titleTextColor = COLOR_YELLOW;

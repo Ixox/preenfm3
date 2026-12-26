@@ -52,6 +52,10 @@ struct EditorTheme {
     TFT_COLOR paramNameColor = COLOR_WHITE;
     TFT_COLOR paramValueColor = COLOR_GRAY_MEDIUM;
     TFT_COLOR paramValueChangedColor = COLOR_YELLOW;
+    TFT_COLOR headerBackground = COLOR_BLUE_DARK;
+    TFT_COLOR headerInstrumentColor = COLOR_YELLOW;
+    TFT_COLOR headerPresetName = COLOR_WHITE;
+    TFT_COLOR headerBorderBottom = COLOR_NONE;
     TFT_COLOR backgroundColor = COLOR_BLACK;
     uint8_t oscilloX = 0;
     uint8_t oscilloY = 160;
