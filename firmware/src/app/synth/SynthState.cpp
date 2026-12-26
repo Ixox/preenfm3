@@ -58,7 +58,6 @@ SynthState::SynthState() {
     fullState_.midiConfigValue[MIDICONFIG_ARPEGGIATOR_IN_PRESET] = 1;
     fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE] = 0;
     fullState_.midiConfigValue[MIDICONFIG_TFT_BACKLIGHT] = 100;
-    fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] = 0;
     fullState_.midiConfigValue[MIDICONFIG_ENCODER_PUSH] = 0;
     fullState_.midiConfigValue[MIDICONFIG_REVERB_PARAMS] = 0;
     fullState_.midiConfigValue[MIDICONFIG_BACK_BUTTON] = 0;
@@ -104,7 +103,9 @@ void SynthState::init(ScreenMixer* displayMixer, ScreenEditor* displayEditor, Sc
 }
 
 void SynthState::twoButtonsPressed(int button1, int button2) {
-    if (fullState_.synthMode == SYNTH_MODE_SEQUENCER && (button1 == BUTTON_SWITCH_SEQUENCER || button2 == BUTTON_SWITCH_SEQUENCER)) {
+    // SEQ combos, and MENU or BACK + button 5 (undo).
+    const bool menuUndo = (button1 == BUTTON_SWITCH_MENU || button1 == BUTTON_BACK) && button2 == BUTTON_SWITCH_5;
+    if (fullState_.synthMode == SYNTH_MODE_SEQUENCER && (button1 == BUTTON_SWITCH_2 || menuUndo)) {
         displaySequencer_->twoButtonsPressed(button1, button2);
         return;
     }
@@ -130,14 +131,6 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
         case BUTTON_SWITCH_6:
             propagateNoteOn(-10);
             break;
-        case BUTTON_PREVIOUS_INSTRUMENT: {
-            SynthEditMode previousMode = fullState_.synthMode;
-            fullState_.synthMode = SYNTH_MODE_REINIT_TFT;
-            propagateNewScreenPage();
-            fullState_.synthMode = previousMode;
-            propagateNewScreenPage();
-            break;
-        }
         case BUTTON_SWITCH_MIXER:
             break;
         }
@@ -161,14 +154,6 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
         }
         break;
     }
-
-#if PPMIMAGE_ENABLE
-    // Screenshot !!
-    if (button1 == BUTTON_SWITCH_MENU && button2 == BUTTON_NEXT_INSTRUMENT) {
-        storage_->getPPMImage()->saveImage();
-        propagateNewScreenPage();
-    }
-#endif
 
 #ifdef DEBUG__KO
     if (button1 == BUTTON_LFO) {
@@ -262,11 +247,11 @@ void SynthState::configValueChanged() {
     displayMixer_->setReverbParamVisible(fullState_.midiConfigValue[MIDICONFIG_REVERB_PARAMS] > 0);
 }
 
-void SynthState::loadNewPreset(int timbre) {
+void SynthState::initNewPreset(int timbre) {
     storeTestNote();
     propagateNoteOff();
     propagateBeforeNewParamsLoad(timbre);
-    timbres_[timbre].loadNewPreset();
+    timbres_[timbre].initNewPreset();
     propagateAfterNewParamsLoad(timbre);
     restoreTestNote();
 }
@@ -509,8 +494,28 @@ void SynthState::buttonPressed(int button) {
             // Make sure to propagate synth mode
             oldSynthMode = SYNTH_MODE_EDITOR;
             fullState_.synthMode = SYNTH_MODE_MENU;
-            fullState_.previousChoice = fullState_.previousMenuChoice.main;
-            fullState_.currentMenuItem = MenuItemUtil::getMenuItem(MAIN_MENU);
+            // Reopen on the list page the menu was left from.
+            fullState_.currentMenuItem = MenuItemUtil::getMenuItem((MenuState)fullState_.lastMenuList);
+            switch (fullState_.lastMenuList) {
+            case MENU_MIXER:
+                fullState_.previousChoice = fullState_.previousMenuChoice.mixer;
+                break;
+            case MENU_PRESET:
+                fullState_.previousChoice = fullState_.previousMenuChoice.preset;
+                break;
+            case MENU_SEQUENCER:
+                fullState_.previousChoice = fullState_.previousMenuChoice.sequencer;
+                break;
+            case MENU_DEFAULT_MIXER:
+                fullState_.previousChoice = fullState_.previousMenuChoice.defltMix;
+                break;
+            case MENU_DEFAULT_SEQUENCER:
+                fullState_.previousChoice = fullState_.previousMenuChoice.defltSeq;
+                break;
+            default:
+                fullState_.previousChoice = fullState_.previousMenuChoice.main;
+                break;
+            }
             propagateNewSynthMode();
             return;
         }
@@ -559,15 +564,23 @@ void SynthState::propagateAfterNewMixerLoad() {
 #define INSTRUMENT_LED_COLOR 0x101000
 // Red 16: REC armed in the Sequencer
 #define INSTRUMENT_LED_REC_COLOR 0x100000
+// Quarter intensity: current instrument muted in the Sequencer
+#define INSTRUMENT_LED_MUTE_COLOR 0x040400
+#define INSTRUMENT_LED_MUTE_REC_COLOR 0x040000
 
 void SynthState::updateInstrumentLeds() {
     // The arm is exclusive and follows the current instrument
-    const bool recArmed =
-        fullState_.synthMode == SYNTH_MODE_SEQUENCER && displaySequencer_ != nullptr && displaySequencer_->isRecordArmed();
+    const bool inSequencer = fullState_.synthMode == SYNTH_MODE_SEQUENCER && displaySequencer_ != nullptr;
+    const bool recArmed = inSequencer && displaySequencer_->isRecordArmed();
+    const bool muted = inSequencer && displaySequencer_->isCurrentMuted();
+    uint32_t color = recArmed ? INSTRUMENT_LED_REC_COLOR : INSTRUMENT_LED_COLOR;
+    if (muted) {
+        color = recArmed ? INSTRUMENT_LED_MUTE_REC_COLOR : INSTRUMENT_LED_MUTE_COLOR;
+    }
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         const uint8_t led = (uint8_t)(timbre + 1);
         if (timbre == currentTimbre_) {
-            leds.setColor(led, recArmed ? INSTRUMENT_LED_REC_COLOR : INSTRUMENT_LED_COLOR);
+            leds.setColor(led, color);
             leds.on(led);
         } else {
             leds.off(led);

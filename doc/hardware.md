@@ -713,7 +713,6 @@ The card contains:
 - Sequences (`SequenceBank`)
 - Configuration (`ConfigurationFile`)
 - User waveforms and envelopes
-- Optional PPM screenshots (`PPMImage.cpp`)
 
 ### SPI2 and DMA
 
@@ -764,7 +763,6 @@ FatFs is used through the standard `f_open`, `f_read`, `f_write`, `f_close`, `f_
 - `PatchBank`, `MixerBank`, `SequenceBank`
 - `ConfigurationFile`
 - `UserWaveform`, `UserEnvCurve` (PFM3 engine folder)
-- `PPMImage`
 
 The filesystem is mounted on `USERPath` after `ADAFRUIT_802_SD_Init()` succeeds. There is no hot-plug handling; SD access assumes the card was present at boot.
 
@@ -932,7 +930,7 @@ MIDI clock handling is also in `newByte()`: `MIDI_CLOCK` increments the clock co
 | ITCMRAM | `0x00000000` | 64 KB (linker uses 63 KB from `0x4`) | `.instruction_ram` | Code placed in ITCM |
 | DTCMRAM | `0x20000000` | 128 KB | — | Stack, heap; TCM is not cached by the M7 D-cache |
 | RAM_D1 | `0x24000000` | 512 KB | `.ram_d1` | TFT framebuffer/foreground/background, LFO table, engine state, FX delay lines (FX2 + global FX) |
-| RAM_D2 | `0x30000000` | 128 KB | `.ram_d2` | DAC `waveform1/2/3`, PPM image, FX buffers |
+| RAM_D2 | `0x30000000` | 128 KB | `.ram_d2` | DAC `waveform1/2/3`, FX buffers |
 | RAM_D2B | `0x30020000` | 128 KB | `.ram_d2b` | CPU-only audio: global FX/reverb buffers; write-through cacheable |
 | RAM_D2C | `0x30040000` | 32 KB | `.ram_d2c` | FatFS/SD/file/sequence buffers; MPU region 5, non-cacheable |
 | RAM_D3 | `0x38000000` | 64 KB | `.ram_d3` | Sequencer actions and step notes |
@@ -970,7 +968,7 @@ RAM_D2_SECTION int32_t waveform3[64 * 2];
 | MPU region | Base | Size | TEX | C | B | S | Cache policy | Covered section / use |
 |------------|------|------|-----|---|---|---|--------------|-----------------------|
 | Region 1 | `0x24000000` | 512 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d1` — display buffers, LFO table, FX delays |
-| Region 2 | `0x30000000` | 128 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d2` — DAC waveforms, PPM/FX buffers |
+| Region 2 | `0x30000000` | 128 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d2` — DAC waveforms, FX buffers |
 | Region 3 | `0x30020000` | 128 KB | 0 | 1 | 0 | 0 | Normal, write-through | `.ram_d2b` — CPU-only audio (global FX/reverb buffers) |
 | Region 4 | `0x38000000` | 64 KB | 0 | 1 | 1 | 0 | Normal, write-back, write-allocate | `.ram_d3` — sequencer data |
 | Region 5 | `0x30040000` | 32 KB | 1 | 0 | 0 | 1 | Normal, non-cacheable | `.ram_d2c` — SD/SPI2/FatFS buffers |

@@ -376,10 +376,6 @@ public:
     void setCurrentTimbre(int timbre) {
         currentTimbre_ = timbre;
     }
-
-    bool getIsPlayingNote() {
-        return isPlayingNote_;
-    }
     // False when the slot's engine is not in this build or is already used by
     // the maximum number of timbres: the timbre is left untouched.
     bool loadPreset(int timbre, PFM3File const* bank, int patchNumber);
@@ -390,7 +386,7 @@ public:
     // Demote the timbres beyond an engine's limit, after a mixer load.
     void enforceEngineInstances();
     void savePreset(int timbre, PFM3File const* bank, int patchNumber);
-    void loadNewPreset(int timbre);
+    void initNewPreset(int timbre);
     void loadDx7Patch(int timbre, PFM3File const* bank, int patchNumber);
     void loadMixer(PFM3File const* bank, int patchNumber);
     void loadPresetFromMidi(int timbre, int bank, int bankLSB, int patchNumber);

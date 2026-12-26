@@ -1,0 +1,731 @@
+# Navigation page tree
+
+Scope: **firmware UI** (editor mode). This is a navigation reference, not a
+parameter reference: it lists pages, buttons, states and what each button does.
+It covers **DX7** (first detailed pass), **PreenFM3** (PFM3) and **909**.
+
+Source of truth: `EditorDx7.cpp`, `EditorPfm3.cpp`, `EditorDrum909.cpp`,
+`EditorCommon.cpp`, `ScreenEditor.cpp`, `EditorEngine.cpp`,
+`EditorParamPage.cpp`, `scripts/navigationn_press_button.sh`.
+
+---
+
+## 1. Conventions
+
+The front panel has 12 buttons that can be simulated with NRPN `MSB = 120`
+(`scripts/navigationn_press_button.sh` uses 1..12, and 19 for Back). The script number is the
+physical button; the NRPN `LSB` is `number - 1`.
+
+| Script # | Button | Internal ID | NRPN LSB |
+|---------:|--------|------------:|---------:|
+| 1 | Switch 1 | 0 | 0 |
+| 2 | Switch 2 | 1 | 1 |
+| 3 | Switch 3 | 2 | 2 |
+| 4 | Switch 4 | 3 | 3 |
+| 5 | Switch 5 | 4 | 4 |
+| 6 | Switch 6 | 5 | 5 |
+| 7 | Menu | 6 | 6 |
+| 8 | Previous instrument | 7 | 7 |
+| 9 | Next instrument | 8 | 8 |
+| 10 | Mixer | 9 | 9 |
+| 11 | Edit | 10 | 10 |
+| 12 | Sequencer | 11 | 11 |
+| 19 | Back (control board v2.1) | 18 | 18 |
+
+Encoder push buttons (`internal IDs 12..17`) are **not** exposed by the NRPN UI
+block. The six encoders are turn-only for this interface.
+
+### Button kinds
+
+| Kind | Meaning |
+|------|---------|
+| `menu` | Main page: opens a menu of page buttons. |
+| `page` | Editor page: first press selects that page; pressing it again cycles its states. |
+| `state` | The page button state is e.g. `1/2` or `2/3`. |
+| `selector` | Selects/toggles an operator or matrix row. |
+| `back` | Returns to the engine main page (`mainPage = -1`). |
+| `mode` | Switches the global synth mode (Mixer / Sequencer / system Menu). |
+| `action` | Immediate global action (previous/next timbre). |
+| `inactive` | No effect on this page. |
+
+Only `menu` and `page` load a page (a new set of bottom buttons and encoder
+slots). `selector`, `action`, `mode` and `inactive` do not change the page;
+they select a target or trigger an action.
+
+### Page button behaviour
+
+On an editor page, pressing a page button:
+
+1. If a **different** page is currently selected: selects that page. The state
+   is not changed.
+2. If the **same** page is already selected: cycles it to the next state
+   (`state = (state + 1) % stateCount`).
+
+`editPageSelected[mainPage]` remembers the selected page per main page for the
+session, and each page's state is also remembered. So after navigating around,
+"press once" may already cycle instead of just selecting. To reach a specific
+state deterministically, press the page button until the state label is the one
+you want, or return to the main page and check the current label.
+
+### Global buttons (on every engine page)
+
+| # | Button | Behaviour |
+|--:|--------|-----------|
+| 7 | Menu | opens the system MENU (not the engine menu); the engine `mainPage` is reset to -1 by the editor. |
+| 8 | Previous instrument | previous timbre (long press is engine-specific). |
+| 9 | Next instrument | next timbre (long press is engine-specific). |
+| 10 | Mixer | switches to Mixer mode. |
+| 11 | Edit | back to the engine main page (`mainPage = -1`) and stays in Editor mode. |
+| 12 | Sequencer | switches to Sequencer mode. |
+
+---
+
+## 2. Shared pages
+
+### 2.1 Arp/Fx
+
+Reached from **DX7** main page button 3, **PreenFM3** main page button 5 and
+**909** main page button 4.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 3 | selects `Arp`; next presses cycle Arp1 -> Arp2 -> Arp Feel |
+| 2 | Switch 2 | `page` | 1 | selects `Fx1` (Voice FX) |
+| 3 | Switch 3 | `page` | 1 | selects `Fx2` (Paraphonic FX) |
+| 4..6 | Switch 4..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | — | system MENU |
+| 11 | Edit | `back` | — | back to main page |
+
+Page/state labels and slot layout:
+
+- `Arp` state 1/3 `"Arpeggiator"` (Arp1):
+  `Arp1 f0, f1, f2, f3, Arp2 f1, Arp2 f2`.
+- `Arp` state 2/3 `"Arpeggiator"` (Arp2):
+  `Arp2 f0 (Ptrn), Arp2 f3 (Latc), Custom ArpPattern 0..3`.
+- `Arp` state 3/3 `"Arp Feel"`:
+  `Custom ArpAdvanced 0..2, empty, empty, empty`.
+- `Fx1` state 1/1 `"Voice FX"`:
+  `Effect1 f0..f3, empty, empty`.
+- `Fx2` state 1/1 `"Paraphonic FX"`:
+  `Effect2 f0..f3, empty, empty`.
+
+The common editor has its own `editPageSelected`/state memory.
+
+### 2.2 System menu
+
+**Menu** (button 7) reopens the last list page that was on screen, from any mode:
+the top level, `Mixer`, `Preset`, `Seq`, `Files` or one of their sub-lists. It
+opens at the top after power-on and after `Config`. Back (`Menu`) goes up one
+level.
+
+Every list page shows its path under the `M E N U` header and one line per
+button, numbered 1..5. Button 6 repeats the last choice.
+
+| Page | 1 | 2 | 3 | 4 | 5 |
+|------|---|---|---|---|---|
+| Top | Mixer | Preset | Seq | Files | Config |
+| Mixer | Load | Save | Boot | | |
+| Preset | Load | Save | DX7 | Random | New |
+| Seq | Load | Save | Boot | | |
+| Mixer > Boot, Seq > Boot | Reload | Save | Clear | | |
+| Files | Create | Rename | | | |
+| Files > Create, Files > Rename | Mixer | Preset | Seq | | |
+
+Load and save pages: encoder 1 picks the file, encoder 4 the slot, button 1
+confirms. On save pages the slot name is orange: it will be replaced.
+
+### 2.3 Config
+
+Reached from the top level with button 5.
+
+| # | Button | Kind | Result |
+|--:|--------|------|--------|
+| 1 | Switch 1 | `selector` | MIDI settings |
+| 2 | Switch 2 | `selector` | Audio settings |
+| 3 | Switch 3 | `selector` | Control settings |
+| 4 | Switch 4 | `selector` | Other settings |
+| 5 | Switch 5 | `action` | Exit: back to the top level |
+| 6 | Switch 6 | `action` | Save the settings to SD and leave the menu |
+| 7 | Menu | `mode` | back |
+
+Encoder 1 moves through all the settings; the group on screen follows. Encoder 2
+or 4 changes the selected value, shown in blue.
+
+| Group | Settings |
+|-------|----------|
+| MIDI | Usb Midi, Midi in, Midi out, Program Change |
+| Audio | Usb Audio, Usb route, Reverb params |
+| Control | Encoder Driver, Encoder Push, Back button, Rgb leds |
+| Other | TFT backlight, Cpu Usage, Test Note, Test Velocity, Arp in Preset, Firmware (read only) |
+
+`Back button` (No by default) enables the Back button of control board v2.1. Back
+then goes back one level in a menu and to the main page in an editor, and Menu
+always jumps to the top level. `Rgb leds` (No by default) drives the 6 RGB LEDs of
+that board instead of a simple LED.
+USB Midi and USB Audio values are not applied live; they take effect on the next
+boot.
+
+---
+
+### 2.4 Mixer
+
+Six buttons: `Strip`, `Inst`, `Mix` / `Midi`, `Scala`, `Global`. The Mixer opens
+on `Strip`.
+
+`Strip` lists the six instruments (number, name, engine, meter, value). The row of
+the selected instrument is opened in place: it has no value, but the settings it
+edits, one per encoder, and a wide meter. Pressing `Strip` again switches between
+its two states:
+
+| State | Encoder 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Mix settings | Volume dB | Pan | - | Comp | Threshold | Output |
+| MIDI | Midi ch | - | - | First | Last | Shift |
+
+The value column shows the last setting changed in the current state
+(`Volume dB` and `Midi ch` after power-on): its name is yellow in the cells and
+written in the header.
+
+Select the instrument with the encoder buttons or instrument +/-. `Menu` +
+encoder 1 changes the volume of every instrument on the same output.
+
+`Inst`, `Mix`, `Midi` and `Scala` show the setting's name under the header and
+one row per instrument: name, meter and value. Encoder *n* edits instrument *n*
+(the `Global` rows work the same way). Pressing
+the button again cycles:
+
+| Button | States |
+|---|---|
+| `Inst` | Engine, Max voices |
+| `Mix` | Volume, Pan, Compressor, Threshold, Jack output |
+| `Midi` | Channel, First note, Last note, Note shift |
+| `Scala` | Enable, Mapping, Scale |
+| `Global` | Options, User CC, Reverb pages |
+
+## 3. DX7
+
+### 3.1 Main page (`mainPage = -1`)
+
+| # | Button | Kind | Result | Page opened |
+|--:|--------|------|--------|-------------|
+| 1 | Switch 1 | `menu` | opens Global | `mainPage = 0` |
+| 2 | Switch 2 | `menu` | opens Oper | `mainPage = 1` |
+| 3 | Switch 3 | `menu` | opens shared Arp/Fx | `mainPage = 2` |
+| 4 | Switch 4 | `inactive` | — | — |
+| 5 | Switch 5 | `inactive` | — | — |
+| 6 | Switch 6 | `inactive` | — | — |
+| 7 | Menu | `mode` | system MENU | — |
+| 8 | Prev instrument | `action` | previous timbre | — |
+| 9 | Next instrument | `action` | next timbre | — |
+| 10 | Mixer | `mode` | Mixer mode | — |
+| 11 | Edit | `inactive` | no visible change | — |
+| 12 | Sequencer | `mode` | Sequencer mode | — |
+
+`mainPage` starts at `-1` after boot. Main page buttons 4..6 have no menu.
+
+### 3.2 Global menu (`mainPage = 0`)
+
+Menu name: `Global`, 3 page buttons.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 1 | selects `Engine` |
+| 2 | Switch 2 | `page` | 2 | selects `LFO`; next press cycles Modulation <-> LFO |
+| 3 | Switch 3 | `page` | 2 | selects `Pitch`; next press cycles Pitch Rate <-> Pitch Level |
+| 4..6 | Switch 4..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | — | system MENU |
+| 11 | Edit | `back` | — | back to Main page |
+
+Page states and encoder slots:
+
+| Page button | State | Encoder slots |
+|-------------|-------|---------------|
+| Engine | 1/1 `Engine` | `Algo`, `Fdbk`, `OSync`, empty, empty, empty |
+| LFO | 1/2 `Modulation` | `Amp`, `Pitch`, empty, empty, empty, empty |
+| LFO | 2/2 `LFO` | `Speed`, `Delay`, `Wave`, `K Sync`, `PitchM`, empty |
+| Pitch | 1/2 `Pitch Rate` | `Rate 1`..`Rate 4`, empty, empty |
+| Pitch | 2/2 `Pitch Level` | `Lvl 1`..`Lvl 4`, empty, empty |
+
+### 3.3 Oper menu (`mainPage = 1`)
+
+Menu name: `Oper`, 3 page buttons + 3 operator selectors.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 2 | selects `Level`; next press cycles Amp <-> Scaling |
+| 2 | Switch 2 | `page` | 1 | selects `Osc` (Frequency) |
+| 3 | Switch 3 | `page` | 2 | selects `Env`; next press cycles Rate <-> Level |
+| 4 | Switch 4 | `selector` | — | operator pair 1/2: select/toggle Op 1 or Op 2 |
+| 5 | Switch 5 | `selector` | — | operator pair 3/4: select/toggle Op 3 or Op 4 |
+| 6 | Switch 6 | `selector` | — | operator pair 5/6: select/toggle Op 5 or Op 6 |
+| 7 | Menu | `mode` | — | system MENU |
+| 8 | Prev instrument | `action` | — | previous timbre; **long press** = Copy Op |
+| 9 | Next instrument | `action` | — | next timbre; **long press** = Paste Op |
+| 11 | Edit | `back` | — | back to Main page |
+
+All encoder slots edit the **currently selected operator** (`Op 1..6`, shown in
+the page header). Operator selection is shared by Level/Osc/Env.
+
+| Page button | State | Encoder slots |
+|-------------|-------|---------------|
+| Level | 1/2 `Amp` | `Op On`, `Out Lvl`, `K Velo`, `A Mod`, empty, empty |
+| Level | 2/2 `Scaling` | `Break`, `Lvl Dp`, `Rt Dep`, `Lv Curv`, `Rt Curv`, `Rt Sc` |
+| Osc | 1/1 `Frequency` | `Mode`, `Coarse`, `Fine`, `Detune`, empty, empty |
+| Env | 1/2 `Rate` | `Rate 1`..`Rate 4`, empty, empty |
+| Env | 2/2 `Level` | `Lvl 1`..`Lvl 4`, empty, empty |
+
+Operator selector:
+
+| Button | Pair | Behaviour |
+|-------:|------|-----------|
+| 4 | Op 1 / Op 2 | if current op is 1 or 2, toggles 1 <-> 2; otherwise selects Op 1 |
+| 5 | Op 3 / Op 4 | if current op is 3 or 4, toggles 3 <-> 4; otherwise selects Op 3 |
+| 6 | Op 5 / Op 6 | if current op is 5 or 6, toggles 5 <-> 6; otherwise selects Op 5 |
+
+### 3.4 Arp/Fx (`mainPage = 2`)
+
+See §2.1 Shared pages → Arp/Fx.
+
+---
+
+## 4. PreenFM3
+
+### 4.1 Main page (`mainPage = -1`)
+
+| # | Button | Kind | Result | Page opened |
+|--:|--------|------|--------|-------------|
+| 1 | Switch 1 | `menu` | opens FM | `mainPage = 0` |
+| 2 | Switch 2 | `menu` | opens Oper | `mainPage = 1` |
+| 3 | Switch 3 | `menu` | opens Matrix | `mainPage = 2` |
+| 4 | Switch 4 | `menu` | opens Modul | `mainPage = 3` |
+| 5 | Switch 5 | `menu` | opens shared Arp/Fx | `mainPage = 4` |
+| 6 | Switch 6 | `menu` | opens Perf | `mainPage = 5` |
+| 7 | Menu | `mode` | system MENU | — |
+| 8 | Prev instrument | `action` | previous timbre | — |
+| 9 | Next instrument | `action` | next timbre | — |
+| 10 | Mixer | `mode` | Mixer mode | — |
+| 11 | Edit | `inactive` | no visible change | — |
+| 12 | Sequencer | `mode` | Sequencer mode | — |
+
+All six main page buttons are used by PFM3.
+
+### 4.2 FM (`mainPage = 0`)
+
+Menu name: `FM`, 3 page buttons.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 2 | selects `Engine`; next press cycles Engine <-> Mono |
+| 2 | Switch 2 | `page` | 2 | selects `MI`; next press cycles Modulation Index <-> Velocity |
+| 3 | Switch 3 | `page` | 2 | selects `Mix`; next press cycles Op Mixer 1..3 <-> 4..6 |
+| 4..6 | Switch 4..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | — | system MENU |
+| 11 | Edit | `back` | — | back to Main page |
+
+| Page button | State | Encoder slots |
+|-------------|-------|---------------|
+| Engine | 1/2 `Engine` | `Algo`, empty, empty, `Velo`, `Mode`, empty |
+| Engine | 2/2 `Mono` | `Glide`, `Speed`, empty, `Spread`, `Detune`, empty |
+| MI | 1/2 `Modulation Index` | Mod index for operators 1..6 |
+| MI | 2/2 `Velocity` | Mod velocity for operators 1..6 |
+| Mix | 1/2 `Op Mixer` | OscMix 1..3 field 0, then 1..3 field 1 |
+| Mix | 2/2 `Op Mixer` | OscMix 4..6 field 0, then 4..6 field 1 |
+
+### 4.3 Oper (`mainPage = 1`)
+
+Menu name: `Oper`, 6 buttons: 3 page buttons + 3 operator selectors.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 1 | selects `Osc` (Oscillator) |
+| 2 | Switch 2 | `page` | 2 | selects `Env`; next press cycles Env Time <-> Env Curve |
+| 3 | Switch 3 | `page` | 1 | selects `Level` (Env Level) |
+| 4 | Switch 4 | `selector` | 2 | operator pair 1/2: select/toggle Op 1 or Op 2 |
+| 5 | Switch 5 | `selector` | 2 | operator pair 3/4: select/toggle Op 3 or Op 4 |
+| 6 | Switch 6 | `selector` | 2 | operator pair 5/6: select/toggle Op 5 or Op 6 |
+| 7 | Menu | `mode` | — | system MENU |
+| 8 | Prev instrument | `action` | — | previous timbre; **long press** = Copy Osc/Env |
+| 9 | Next instrument | `action` | — | next timbre; **long press** = Paste Osc/Env |
+| 11 | Edit | `back` | — | back to Main page |
+
+The header shows `Op N`. The encoder pages are patched to the selected operator.
+The operator pair buttons are only selectable up to the number of operators in
+the current algorithm (`selectOperator(button, algoInfo[algo].osc - 1)`).
+
+| Page button | State | Encoder slots |
+|-------------|-------|---------------|
+| Osc | 1/1 `Oscillator` | Osc f0..f3, empty, empty |
+| Env | 1/2 `Env Time` | EnvTime f0, f1, f2, empty, empty, f3 |
+| Env | 2/2 `Env Curve` | EnvCurve f0, f1, f2, empty, empty, f3 |
+| Level | 1/1 `Env Level` | EnvLevel f0, f1, f2, empty, empty, f3 |
+
+Operator selector: same pair/toggle logic as DX7, but the maximum operator
+depends on the algorithm.
+
+### 4.4 Matrix (`mainPage = 2`)
+
+Menu name: `Matrix`, 6 selector buttons. Each button selects a row pair; its
+state selects the row inside the pair.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `selector` | 2 | rows 1-2: select/toggle row 1 or 2 |
+| 2 | Switch 2 | `selector` | 2 | rows 3-4 |
+| 3 | Switch 3 | `selector` | 2 | rows 5-6 |
+| 4 | Switch 4 | `selector` | 2 | rows 7-8 |
+| 5 | Switch 5 | `selector` | 2 | rows 9-10 |
+| 6 | Switch 6 | `selector` | 2 | rows 11-12 |
+| 7 | Menu | `mode` | — | system MENU |
+| 8 | Prev instrument | `action` | — | previous timbre; **long press** = Copy Mtx |
+| 9 | Next instrument | `action` | — | next timbre; **long press** = Paste Mtx |
+| 11 | Edit | `back` | — | back to Main page |
+
+Header: `Matrix N`. Encoder slots: `Matrix f0, f1, f2, empty, empty, f3` for the
+selected row.
+
+Behaviour details:
+- Pressing a button for another pair selects that pair (state unchanged).
+- Pressing the already-selected pair cycles the row inside the pair.
+- The row selection is shared by the matrix page and is shown in the header.
+
+### 4.5 Modul (`mainPage = 3`)
+
+Menu name: `Modul`, 4 page buttons.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 3 | selects `Lfos`; next presses cycle LFO 1 -> 2 -> 3 |
+| 2 | Switch 2 | `page` | 2 | selects `Envs`; next press cycles Free Env 1 <-> 2 |
+| 3 | Switch 3 | `page` | 2 | selects `Steps`; next press cycles Step Seq 1 <-> 2 |
+| 4 | Switch 4 | `page` | 2 | selects `Midi`; next press cycles Midi Curve 1 <-> 2 |
+| 5..6 | Switch 5..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | — | system MENU |
+| 8 | Prev instrument | `action` | — | previous timbre; **long press** = Copy LFO |
+| 9 | Next instrument | `action` | — | next timbre; **long press** = Paste LFO |
+| 11 | Edit | `back` | — | back to Main page |
+
+Header labels: `LFO N`, `Free Env N`, `Step Sequencer N`, `Midi note N`.
+
+| Page button | State | Encoder slots |
+|-------------|-------|---------------|
+| Lfos | 1/3, 2/3, 3/3 | `LfoOsc f0`, `Sync` (action), `LfoOsc f1`, `f3`, `f2`, `LfoPhase f0` |
+| Envs | 1/2, 2/2 | `LfoEnv1 f0..f3`, empty, empty |
+| Steps | 1/2, 2/2 | `Sync` (action), `LfoSeq f0`, `f1`, `Custom 0`, `Custom 1`, empty |
+| Midi | 1/2, 2/2 | `MidiCurve f0`, `f1`, `f2`, empty, empty, empty |
+
+### 4.6 Arp/Fx (`mainPage = 4`)
+
+See §2.1 Shared pages → Arp/Fx.
+
+### 4.7 Perf (`mainPage = 5`)
+
+Menu name: `Perf`, 1 page button.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 1 | selects `Perf` (Performance) |
+| 2..6 | Switch 2..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | — | system MENU |
+| 11 | Edit | `back` | — | back to Main page |
+
+Header/state: `Performance`. Encoder slots:
+`Performance f0..f3, Effect1 f1, Effect1 f2` (the last two are common-context 1).
+
+---
+
+## 5. 909
+
+### 5.1 Main page (`mainPage = -1`)
+
+| # | Button | Kind | Result | Page opened |
+|--:|--------|------|--------|-------------|
+| 1 | Switch 1 | `menu` | opens Parts | `mainPage = 0` |
+| 2 | Switch 2 | `menu` | opens Mix | `mainPage = 1` |
+| 3 | Switch 3 | `menu` | opens Kit | `mainPage = 2` |
+| 4 | Switch 4 | `menu` | opens shared Arp/Fx | `mainPage = 3` |
+| 5..6 | Switch 5..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | system MENU | — |
+| 8 | Prev instrument | `action` | previous timbre | — |
+| 9 | Next instrument | `action` | next timbre | — |
+| 10 | Mixer | `mode` | Mixer mode | — |
+| 11 | Edit | `inactive` | no visible change | — |
+| 12 | Sequencer | `mode` | Sequencer mode | — |
+
+`getCommonPage()` maps page 3 (button 4) to `COMMON_PAGE_ARP_FX`.
+
+### 5.2 Parts (`mainPage = 0`)
+
+Menu name: `Parts`, 6 page buttons.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 2 | `BD`: Bass Drum 1/2 <-> 2/2 |
+| 2 | Switch 2 | `page` | 1 | `Snare`: Snare Drum |
+| 3 | Switch 3 | `page` | 3 | `Tom`: Low Tom, Mid Tom, High Tom |
+| 4 | Switch 4 | `page` | 2 | `Perc`: Rimshot, Clap |
+| 5 | Switch 5 | `page` | 2 | `Hat`: Closed Hat, Open Hat |
+| 6 | Switch 6 | `page` | 2 | `Ride`: Crash, Ride |
+| 7 | Menu | `mode` | — | system MENU |
+| 11 | Edit | `back` | — | back to Main page |
+
+Page state labels and encoder slots (parameter index inside the drum voice):
+
+| Button | State | Encoder slots |
+|--------|-------|---------------|
+| BD | `Bass Drum 1/2` | BD params 0, 1, 2, 4, 5, 6 |
+| BD | `Bass Drum 2/2` | BD param 7, empty ×5 |
+| Snare | `Snare Drum` | SD params 0, 1, 2, 3, 5, 6 |
+| Tom | `Low Tom` | LT params 0, 1, 3, 4, 5, empty |
+| Tom | `Mid Tom` | MT params 0, 1, 3, 4, 5, empty |
+| Tom | `High Tom` | HT params 0, 1, 3, 4, 5, empty |
+| Perc | `Rimshot` | RS params 1..3, empty ×3 |
+| Perc | `Clap` | CP params 1..4, empty ×2 |
+| Hat | `Closed Hat` | CH params 0, 2, 3, 4, empty ×2 |
+| Hat | `Open Hat` | OH params 0, 2, 3, 4, empty ×2 |
+| Ride | `Crash` | CR params 0, 2, 3, 4, empty ×2 |
+| Ride | `Ride` | RD params 0, 2, 3, 4, empty ×2 |
+
+Level and pan are on the Mix pages.
+
+### 5.3 Arp/Fx (`mainPage = 3`)
+
+See §2.1 Shared pages → Arp/Fx. The page is the same as for DX7 and PreenFM3;
+the arpeggiator and FX apply to the 909 timbre.
+
+### 5.4 Kit (`mainPage = 2`)
+
+Menu name: `Kit`, 1 page button.
+
+| # | Button | Kind | States | Result |
+|--:|--------|------|-------:|--------|
+| 1 | Switch 1 | `page` | 1 | `Kit` (Kit properties) |
+| 2..6 | Switch 2..6 | `inactive` | — | — |
+| 7 | Menu | `mode` | — | system MENU |
+| 11 | Edit | `back` | — | back to Main page |
+
+State `Kit properties`: encoder slots `DR_KIT 0`, `DR_KIT 1`, empty ×4.
+
+### 5.5 Mix (`mainPage = 1`)
+
+Menu name: `Mix`, 6 page buttons with one state each. Encoders 1..3 are levels,
+4..6 the matching pans.
+
+| # | Button | State | Encoders 1..3 | Encoders 4..6 |
+|--:|--------|-------|---------------|---------------|
+| 1 | Switch 1 | `Bass Drum Mix` | Level | Pan |
+| 2 | Switch 2 | `Snare Mix` | Level | Pan |
+| 3 | Switch 3 | `Tom Mix` | LoLvl, MidLvl, HiLvl | LoPan, MidPan, HiPan |
+| 4 | Switch 4 | `Perc Mix` | RsLvl, CpLvl | RsPan, CpPan |
+| 5 | Switch 5 | `Hat Mix` | ChLvl, OhLvl | ChPan, OhPan |
+| 6 | Switch 6 | `Ride Mix` | CrLvl, RdLvl | CrPan, RdPan |
+
+---
+
+## 6. PreenSamp (sampler)
+
+Source: [EditorPreenSamp.cpp](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp).
+The PreenSamp engine has two main-menu pages: `Play` (sample playback) and `Sample`
+(USB recording and naming).
+
+### 6.1 Main page (`mainPage = -1`)
+
+| # | Button | Kind | Result |
+|--:|--------|------|--------|
+| 1 | Switch 1 | `menu` | `Play` |
+| 2 | Switch 2 | `menu` | `Sample` |
+| 3 | Switch 3 | `menu` | Arp/Fx |
+| 4..6 | Switch 4..6 | `inactive` | — |
+| 7 | Menu | `mode` | system MENU |
+| 11 | Edit | `back` | back to Main page |
+
+### 6.2 Play (`mainPage = 0`)
+
+Menu name `Play`, 3 page buttons: `Load`, `Env`, `Loop`. See
+[preensamp.md](preensamp.md) for the encoder slots.
+
+### 6.3 Sample (`mainPage = 1`)
+
+Menu name `Record`, 2 page buttons. It always opens on **Record**, never on `Name`.
+
+| # | Button | Kind | Result |
+|--:|--------|------|--------|
+| 1 | Switch 1 | `page` | `Record`: the recorder (entry page) |
+| 2 | Switch 2 | `page` | `Name`: rename the take (only meaningful after one) |
+| 3..6 | Switch 3..6 | `inactive` | — |
+| 7 | Menu | `back` | stop recording, exit sampler mode |
+| 11 | Edit | `back` | stop recording, exit sampler mode |
+
+**Record page.** Playback is muted while the page is open; nothing is captured
+until the record action is pressed.
+
+| # | Button | Action |
+|--:|--------|--------|
+| 1 | Switch 1 | red disc: start a take; press again to stop it. A kept take opens `Name` |
+| 2 | Switch 2 | `Cancel`, only visible while a take runs: stop **and delete** the file |
+| 3..6 | Switch 3..6 | inactive |
+
+One status line under the waveform: `WAIT USB` / `REC m:ss` / `SD ERR` in green
+(blank when idle), then `DROP n` in red at a fixed column when the USB ring lost
+frames during the current take. The waveform area blinks red while capturing, and
+shows the next take name when idle. Only switches 1 and 2 do anything here; the
+`Name` sub-page is reachable **only** through a kept take, never from this row.
+
+**Name page.** Encoder 0 selects the character, encoder 3 changes it. All six
+buttons are action buttons (black fill, green border, white text) and none is a
+page selector:
+
+| # | Button | Action |
+|--:|--------|--------|
+| 1 | Switch 1 | **Save**: rename the take and return to the Record page |
+| 2 | Switch 2 | **Cancel**: delete the take and return to the Record page |
+| 3 | Switch 3 | space |
+| 4 | Switch 4 | `0` |
+| 5 | Switch 5 | `A` |
+| 6 | Switch 6 | next character |
+
+The page opens with the first free `RECnnnnn` already filled in.
+
+**Capture.** The take is written to `0:/samples/RECnnnnn.WAV` (32 kHz, 16-bit,
+mono) with the first free number. Stopping with the disc keeps it, loads it into
+the timbre and opens `Name` with that number pre-filled. `Cancel` on the Record
+page deletes it and stays there. Leaving the page during a take finishes and
+keeps it.
+
+**Next take name.** While the Record page is idle, the (empty) waveform area
+shows the name the next take will use, e.g. `REC00002`, from
+`sampRecorderNextName()`. It is recomputed whenever that area is repainted, so
+renaming or deleting a take updates it.
+
+---
+
+## 7. Quick navigation recipes
+
+Assumes a fresh boot (`mainPage = -1`, all page states `0`, operator = Op 1).
+If you have already visited a page, add presses on that page button until the
+desired state label appears.
+
+### DX7
+
+| Target | Buttons (script numbers) |
+|--------|--------------------------|
+| Global / Engine | `1`, `1` |
+| Global / LFO (Modulation) | `1`, `2` |
+| Global / LFO (LFO) | `1`, `2`, `2` |
+| Global / Pitch (Pitch Rate) | `1`, `3` |
+| Global / Pitch (Pitch Level) | `1`, `3`, `3` |
+| Oper / Level (Amp) | `2`, `1` |
+| Oper / Level (Scaling) | `2`, `1`, `1` |
+| Oper / Osc (Frequency) | `2`, `2` |
+| Oper / Env (Rate) | `2`, `3` |
+| Oper / Env (Level) | `2`, `3`, `3` |
+| Operator pair 1/2, 3/4, 5/6 | on Oper: `4`, `5`, `6` |
+| Arp/Fx / Arp1 | `3`, `1` |
+| Arp/Fx / Arp2 | `3`, `1`, `1` |
+| Arp/Fx / Arp Feel | `3`, `1`, `1`, `1` |
+| Arp/Fx / Fx1 | `3`, `2` |
+| Arp/Fx / Fx2 | `3`, `3` |
+
+### PreenFM3
+
+| Target | Buttons (script numbers) |
+|--------|--------------------------|
+| FM / Engine (Engine) | `1`, `1` |
+| FM / Engine (Mono) | `1`, `1`, `1` |
+| FM / MI (Modulation Index) | `1`, `2` |
+| FM / MI (Velocity) | `1`, `2`, `2` |
+| FM / Mix (1..3) | `1`, `3` |
+| FM / Mix (4..6) | `1`, `3`, `3` |
+| Oper / Osc | `2`, `1` |
+| Oper / Env (Env Time) | `2`, `2` |
+| Oper / Env (Env Curve) | `2`, `2`, `2` |
+| Oper / Level (Env Level) | `2`, `3` |
+| Operator pair 1/2, 3/4, 5/6 | on Oper: `4`, `5`, `6` |
+| Matrix / rows 1-2 | `3`, `1` |
+| Matrix / rows 3-4 | `3`, `2` |
+| Matrix / rows 5-6 | `3`, `3` |
+| Matrix / rows 7-8 | `3`, `4` |
+| Matrix / rows 9-10 | `3`, `5` |
+| Matrix / rows 11-12 | `3`, `6` |
+| Matrix / toggle row in a pair | press that pair button again |
+| Modul / LFO 1, 2, 3 | `4`, `1`; `4`, `1`, `1`; `4`, `1`, `1`, `1` |
+| Modul / Free Env 1, 2 | `4`, `2`; `4`, `2`, `2` |
+| Modul / Step Seq 1, 2 | `4`, `3`; `4`, `3`, `3` |
+| Modul / Midi Curve 1, 2 | `4`, `4`; `4`, `4`, `4` |
+| Arp/Fx / Arp1, Arp2, Arp Feel | `5`, `1`; `5`, `1`, `1`; `5`, `1`, `1`, `1` |
+| Arp/Fx / Fx1, Fx2 | `5`, `2`; `5`, `3` |
+| Perf | `6`, `1` |
+
+### 909
+
+| Target | Buttons (script numbers) |
+|--------|--------------------------|
+| Parts / BD 1/2, 2/2 | `1`, `1`; `1`, `1`, `1` |
+| Parts / Snare | `1`, `2` |
+| Parts / Low, Mid, High Tom | `1`, `3`; press `3` again to cycle |
+| Parts / Rimshot, Clap | `1`, `4`; press `4` again |
+| Parts / Closed Hat, Open Hat | `1`, `5`; press `5` again |
+| Parts / Crash, Ride | `1`, `6`; press `6` again |
+| Mix / BD, Snare, Tom | `2`, `1`; `2`, `2`; `2`, `3` |
+| Mix / Perc, Hat, Ride | `2`, `4`; `2`, `5`; `2`, `6` |
+| Kit / Kit properties | `3`, `1` |
+| Arp/Fx / Arp1, Arp2, Arp Feel | `4`, `1`; `4`, `1`, `1`; `4`, `1`, `1`, `1` |
+| Arp/Fx / Fx1, Fx2 | `4`, `2`; `4`, `3` |
+
+### Any engine
+
+| Action | Buttons |
+|--------|---------|
+| Back to engine main page | `11` (Edit) |
+| System menu | `7` (Menu) |
+| Mixer mode | `10` |
+| Sequencer mode | `12` |
+| Previous / next timbre | `8` / `9` |
+
+Example (NRPN via `scripts/navigationn_press_button.sh`):
+
+```sh
+scripts/navigationn_press_button.sh 1   # main page: engine menu 1
+scripts/navigationn_press_button.sh 2   # page button 2
+scripts/navigationn_press_button.sh 2   # cycle its state
+scripts/navigationn_press_button.sh 11  # back to main page
+```
+
+---
+
+## 8. Caveats
+
+- **Long press** actions (copy/paste operator, envelope, matrix row, LFO) are
+  not reachable with the current NRPN UI block; it only calls
+  `SynthState::buttonPressed()`. Long press comes from `buttonLongPressed()` in
+  the physical encoder path.
+- **Encoder turns** are simulated with NRPN LSB 12..17 (signed tick count); the
+  button script only presses buttons. The slot tables above describe what each
+  encoder edits once you are on the page.
+- `Menu` (7) from an engine page opens the system MENU and also resets
+  `mainPage` to `-1`; `Edit` (11) is the plain "back to engine main page".
+- `editPageSelected[]` and page states are RAM-only; a power cycle resets them.
+  A warm reset (MCU only) also reinitialises the firmware RAM.
+- DX7 `BUTTONID_ENGINE_PAGE_5` and `BUTTONID_ENGINE_PAGE_8` are unused.
+- PFM3 operator/matrix selectors are limited by the current algorithm (operator
+  count) and by the 12 matrix rows.
+
+## 9. Source references
+
+| What | Where |
+|------|-------|
+| DX7 page states/buttons/menus | `firmware/src/app/engine/msfa/EditorDx7.cpp:68-240` |
+| DX7 button behaviour | `firmware/src/app/engine/msfa/EditorDx7.cpp:496-563` |
+| DX7 parameter names | `firmware/src/app/engine/msfa/Dx7Params.cpp:22-105` |
+| PFM3 page states/buttons/menus | `firmware/src/app/engine/pfm3/EditorPfm3.cpp:57-500` |
+| PFM3 button behaviour | `firmware/src/app/engine/pfm3/EditorPfm3.cpp:595-607,840-862,1040-1051` |
+| PFM3 element patching | `firmware/src/app/engine/pfm3/EditorPfm3.cpp:502-571` |
+| 909 page states/buttons/menus | `firmware/src/app/engine/drum909/EditorDrum909.cpp:107-292` |
+| 909 button behaviour | `firmware/src/app/engine/drum909/EditorDrum909.cpp:482-518` |
+| 909 shared Arp/Fx entry | `firmware/src/app/engine/drum909/EditorDrum909.cpp:356-374` |
+| Main page selection | `firmware/src/app/ui/ScreenEditor.cpp:368-398` |
+| Generic page button behaviour | `firmware/src/app/ui/EditorParamPage.cpp:850-885` |
+| Operator selector | `firmware/src/app/ui/EditorEngine.cpp:85-118` |
+| Shared Arp/Fx menu | `firmware/src/app/ui/EditorCommon.cpp:20-120` |
+| NRPN UI simulation | `firmware/src/app/midi/MidiDecoder.cpp:624-645,895-905` |
+| NRPN UI block spec | `doc/nrpn_spec_v2.md` §10.3 |
+| Button script | `scripts/navigationn_press_button.sh` |

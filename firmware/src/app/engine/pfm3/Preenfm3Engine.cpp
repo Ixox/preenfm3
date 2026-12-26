@@ -4785,7 +4785,7 @@ void Preenfm3Engine::loadHexterPatch(const uint8_t* packedPatch) {
     pfm3DeserializeEngineParams(*getPfm3Preset(), pfm3Params());
 }
 
-void Preenfm3Engine::loadNewPreset() {
+void Preenfm3Engine::initNewPreset() {
     applyPfm3Preset(newPresetParams);
 }
 

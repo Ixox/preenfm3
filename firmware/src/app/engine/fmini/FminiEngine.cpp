@@ -40,8 +40,12 @@ void FminiEngine::init(Timbre* timbre, SynthState* synthState) {
     timbreNumber_ = timbre->getTimbreNumber();
     track_ = fminiTrack(timbreNumber_);
 
+    initNewPreset();
+}
+
+void FminiEngine::initNewPreset() {
     fminiDefaultParams(params_);
-    applyParams();
+    afterNewParamsLoad();
 }
 
 void FminiEngine::applyParams() {

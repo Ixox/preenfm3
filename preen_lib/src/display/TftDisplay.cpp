@@ -96,6 +96,7 @@ uint16_t convertTo565(uint32_t x) {
 
 TftDisplay::TftDisplay() {
     pushToTftInProgress_ = false;
+    pushEndMillis_ = 0;
     pushingY0_ = 0;
     pushingY1_ = 0;
     nextDirtyRow_ = 0;
@@ -172,6 +173,13 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_BROWN] = reducedColor(0x8b5a2b);
     tftPalette[COLOR_BROWN_LIGHT] = reducedColor(0xc89b6a);
 
+    tftPalette[COLOR_INSTRUMENT_1] = reducedColor(0xc4453f);
+    tftPalette[COLOR_INSTRUMENT_2] = reducedColor(0xc9761f);
+    tftPalette[COLOR_INSTRUMENT_3] = reducedColor(0x3f8f3a);
+    tftPalette[COLOR_INSTRUMENT_4] = reducedColor(0x30c8c8);
+    tftPalette[COLOR_INSTRUMENT_5] = reducedColor(0x4858e8);
+    tftPalette[COLOR_INSTRUMENT_6] = reducedColor(0x8748b0);
+
     for (int c = 0; c < NUMBER_OF_TFT_COLORS; c++) {
         tftPalette565[c] = convertTo565(tftPalette[c]);
     }
@@ -181,9 +189,7 @@ TftDisplay::TftDisplay() {
     tftRefreshing_ = true;
     fgAlgoDirty_ = true;
     flatOscilloAlreadyDisplayed_ = true;
-    tftGetStatusMillis_ = 0;
     olscilloYScale_ = 1.0f;
-    tftMustBeReset_ = false;
 }
 
 TftDisplay::~TftDisplay() {
@@ -296,12 +302,6 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     currentAction_.actionType = 0;
 }
 
-void TftDisplay::reset() {
-    clearActions();
-    ILI9341_Init();
-    tftMustBeReset_ = false;
-}
-
 void TftDisplay::markRows(uint16_t y0, uint16_t y1) {
     if (y0 >= TFT_HEIGHT || y1 <= y0) {
         return;
@@ -408,31 +408,6 @@ void TftDisplay::setDirtyArea(uint16_t y, uint16_t height) {
         end = TFT_HEIGHT;
     }
     markRows(y, (uint16_t)end);
-}
-
-void TftDisplay::ticTimer(bool checkDisplayPower) {
-
-    uint32_t currentMillis = HAL_GetTick();
-
-    if (checkDisplayPower && (currentMillis - tftGetStatusMillis_) > 500) {
-        status_[1] = 1;
-        if (ILI9341_ReadPowerMode(status_) != HAL_OK) {
-            status_[1] = 1;
-        }
-        // Try to detect when TFT is BLANK
-        if (status_[1] != 222 && status_[1] != 156) {
-            if (status_[3] == status_[1]) {
-                tftMustBeReset_ = true;
-            }
-        }
-        // status_2 allows to make sure we got 2 wrong number in a row
-        status_[3] = status_[1];
-        tftGetStatusMillis_ = currentMillis;
-        return;
-    }
-    // The TFT_WAITCYCLE countdown used to live here, but this runs in the
-    // SysTick ISR while processActions() owns currentAction_ in the main loop.
-    // It now runs in processActions().
 }
 
 void TftDisplay::processActions(uint8_t maxSteps) {
@@ -851,6 +826,11 @@ bool TftDisplay::pushToTft() {
         return false;
     }
 
+    // One tick more than the gap: the first one can be almost over already.
+    if ((HAL_GetTick() - pushEndMillis_) <= TFT_PUSH_GAP_MS) {
+        return false;
+    }
+
     uint16_t y0, y1;
     if (!findNextDirtyRun(nextDirtyRow_, y0, y1)) {
         return false;
@@ -889,6 +869,7 @@ bool TftDisplay::pushToTft() {
 
 void TftDisplay::pushToTftFinished() {
     ILI9341_Unselect();
+    pushEndMillis_ = HAL_GetTick();
     pushToTftInProgress_ = false;
 }
 
@@ -896,6 +877,7 @@ void TftDisplay::pushToTftError() {
     // Restore the in-flight range so it is retried on the next push.
     ILI9341_Unselect();
     markRows(pushingY0_, pushingY1_);
+    pushEndMillis_ = HAL_GetTick();
     pushToTftInProgress_ = false;
 }
 
@@ -922,12 +904,6 @@ void TftDisplay::clearMixerValues() {
     newAction.param3 = 69;
     newAction.param4 = 190;
     newAction.param5 = COLOR_BLACK;
-    tftActions_.insert(newAction);
-    // Clear info line
-    newAction.param1 = 0;
-    newAction.param2 = 50;
-    newAction.param3 = 240;
-    newAction.param4 = 20;
     tftActions_.insert(newAction);
 }
 
@@ -1719,9 +1695,12 @@ void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_
                                  bool isComp, float gr, float thresholdDb, bool vertical) {
     const uint8_t x0 = (uint8_t)x;
 
-    // One fill for the whole rectangle: the 1 px border stays visible, the
-    // interior is fully repainted by the bar and the black remainder below.
-    fillArea(x0, y, (uint8_t)width, height, COLOR_GRAY_DARK);
+    // Only the 1 px border: the bar and the black remainder below repaint the
+    // whole interior. Erasing it first would flicker.
+    fillArea(x0, y, (uint8_t)width, 1, COLOR_GRAY_DARK);
+    fillArea(x0, y + height - 1, (uint8_t)width, 1, COLOR_GRAY_DARK);
+    fillArea(x0, y + 1, 1, height - 2, COLOR_GRAY_DARK);
+    fillArea((uint8_t)(x0 + width - 1), y + 1, 1, height - 2, COLOR_GRAY_DARK);
 
     const int innerX = x0 + 1;
     const int innerY = y + 1;

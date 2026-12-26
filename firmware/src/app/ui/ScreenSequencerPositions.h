@@ -33,88 +33,105 @@
 #define SEQ_HEADER_Y       0   // header bar origin y
 #define SEQ_HEADER_TITLE_X 2   // "SEQ " text x
 #define SEQ_HEADER_TITLE_Y 2   // "SEQ " text y
-#define SEQ_CLOCK_RIGHT    236 // clock text right edge
-#define SEQ_CLOCK_Y        25  // clock + bar:beat text y
-#define SEQ_FRAME_LEFT     2   // body frame left border x
-#define SEQ_FRAME_RIGHT    238 // body frame right border x
-#define SEQ_FRAME_TOP      52  // body top
-#define SEQ_FRAME_BOTTOM   262 // body bottom
-#define SEQ_FRAME_THICK    1   // border thickness
+// Header cells under the title bar: name over value.
+#define SEQ_HEAD_Y         24  // box top
+#define SEQ_HEAD_H         32
+#define SEQ_HEAD_LABEL_Y   26
+#define SEQ_HEAD_VALUE_Y   39  // large font
+#define SEQ_HEAD_BPM_X     2
+#define SEQ_HEAD_SWING_X   62
+#define SEQ_HEAD_SMALL_W   56
+#define SEQ_HEAD_PATTERN_X 122
+#define SEQ_HEAD_PATTERN_W 116
 #define SEQ_BODY_X         2   // body clear rect origin x
-#define SEQ_BODY_Y         74  // body clear rect origin y
+#define SEQ_BODY_Y         71  // body clear rect origin y
 #define SEQ_BODY_W         236 // body clear rect width
-#define SEQ_BODY_H         188 // body clear rect height
+#define SEQ_BODY_H         195 // body clear rect height
 
 // --- Beat / transport bar ---
 #define SEQ_BEATBAR_X      0   // bar origin x
-#define SEQ_BEATBAR_Y      42  // bar top y
+#define SEQ_BEATBAR_Y      61  // bar top y
 #define SEQ_BEATBAR_W      240 // bar width
 #define SEQ_BEATBAR_H      5   // bar height
 #define SEQ_BEATBAR_TICK_W 2   // bar-start tick width
 #define SEQ_BEATBAR_BAR_W  60  // px per bar (4 bars)
 #define SEQ_BEATBAR_BEAT_W 15  // px per beat cell
-#define SEQ_BEAT_TEXT_X    4   // "4:1" text x
-#define SEQ_BEAT_TEXT_Y    25  // "4:1" text y
 
 // --- Track page ---
-#define SEQ_TRACK_TOP          88  // first row y (below the pattern line)
-#define SEQ_TRACK_PATT_X       8   // "patt" label x (left aligned)
-#define SEQ_TRACK_PATT_Y       60  // "patt" label x (left aligned)
-#define SEQ_TRACK_ROW_PITCH    28  // row spacing
-// The clear band is one full row: it starts at the meter top (which sticks out
-// above the row) and stops 1 px before the next row's meter.
-#define SEQ_TRACK_ROW_H        SEQ_TRACK_ROW_PITCH
-#define SEQ_TRACK_ROW_CLEAR_DY SEQ_TRACK_METER_Y_OFF
-#define SEQ_TRACK_NUM_X        4   // row number x
-#define SEQ_TRACK_NAME_X       22  // timbre name x
-#define SEQ_TRACK_NAME_DY      2   // text y offset in row
-#define SEQ_TRACK_SEQNUM_X     132 // track sequence number x
-#define SEQ_TRACK_FLAGS_X      180 // record glyph x
-#define SEQ_TRACK_LLEN_X       200 // mute flag x
-#define SEQ_TRACK_METER_X      220 // meter rect x
-#define SEQ_TRACK_METER_Y_OFF  -10 // meter y offset
-#define SEQ_TRACK_METER_W      8  // meter width
-#define SEQ_TRACK_METER_H      24  // meter height
+#define SEQ_TRACK_BODY_Y       68  // body clear rect, below the frame top
+#define SEQ_TRACK_BODY_H       195
+#define SEQ_TRACK_TOP          71  // first row y
+#define SEQ_TRACK_ROW_PITCH    26  // row spacing
+#define SEQ_TRACK_NUM_X        5   // row number x
+#define SEQ_TRACK_NUM_DY       5   // number y offset in row
+#define SEQ_TRACK_SEQNUM_X     24  // "S01" x
+#define SEQ_TRACK_SEQNUM_DY    7
+// Sequence strip: 4 bars of 8 columns.
+#define SEQ_TRACK_STRIP_X      58
+#define SEQ_TRACK_STRIP_DY     3   // strip top in the row, inside a 1 px frame
+#define SEQ_TRACK_STRIP_H      18
+#define SEQ_TRACK_STRIP_COLS   32
+#define SEQ_TRACK_STRIP_COL_W  5
+#define SEQ_TRACK_METER_X      224 // meter rect x
+#define SEQ_TRACK_METER_DY     2   // meter y offset in row
+#define SEQ_TRACK_METER_W      10   // meter width
+#define SEQ_TRACK_METER_H      22  // meter height
 
 // --- Steps page ---
-#define SEQ_STEPS_INST_X     8                                // instrument number x
-#define SEQ_STEPS_NAME_X     28                               // timbre name x
-#define SEQ_STEPS_HEADER_Y   80                               // header text y
-#define SEQ_STEPS_SEQ_X      166                              // "Seq-03" (large) x
-#define SEQ_STEPS_SEQ_Y      76                               // "Seq-03" (large) y
-#define SEQ_GRID_X           22                               // grid left
-#define SEQ_GRID_W           194                              // grid width
-#define SEQ_GRID_TOP         108                              // grid top
-#define SEQ_GRID_BOTTOM      228                              // grid bottom
+// One-line boxes above and below the grid: encoders 1 to 3, then 4 to 6.
+#define SEQ_STEP_TOP_Y       71
+#define SEQ_STEP_BOTTOM_Y    248
+#define SEQ_STEP_BOX_X       2
+#define SEQ_STEP_BOX_DX      80
+#define SEQ_STEP_BOX_W       76
+#define SEQ_STEP_BOX_H       18
+#define SEQ_STEP_TEXT_DY     3
+// Instrument colour bar, at the left edge.
+#define SEQ_STEP_BAR_W       8
+#define SEQ_GRID_X           14                               // grid left
+#define SEQ_GRID_W           224                              // grid width
+#define SEQ_GRID_TOP         95                              // grid top
+#define SEQ_GRID_BOTTOM      247                              // grid bottom
 #define SEQ_GRID_H           (SEQ_GRID_BOTTOM - SEQ_GRID_TOP) // grid height
 #define SEQ_GRID_GAP         10                               // row gap (cursor band)
 #define SEQ_CURSOR_H         4                                // cursor height
 #define SEQ_CURSOR_Y_OFF     1                                // cursor / playhead y offset below baseline
 #define SEQ_TICK_Y_OFF       1                                // (unused; ticks drawn above baseline)
-#define SEQ_TICK_H           3                                // beat tick height (above baseline)
-#define SEQ_READOUT_LABEL_Y  230                              // parameter name row y
-#define SEQ_READOUT_VALUE_Y  242                              // value row y
-#define SEQ_READOUT_F1_X     22                               // field1 column x (name and value)
-#define SEQ_READOUT_F2_X     82                               // field2 column x
-#define SEQ_READOUT_F3_X     158                              // field3 column x
+#define SEQ_READOUT_LABEL_Y  234                              // parameter name row y
+#define SEQ_READOUT_VALUE_Y  248                              // value row y
 
 // --- Edit pages (Groove / Seq / Patt) ---
 // No page title: the top block header is the first line. A block is a header
 // plus two rows of cells; a cell is a label and its value.
-#define SEQ_EDIT_TOP_HEADER_Y        74  // top block header y
-#define SEQ_EDIT_BOT_HEADER_Y        168 // bottom block header y
-#define SEQ_EDIT_ROW_HEADER_ROW1_DY 25  // header -> row1, row1 -> row2
-#define SEQ_EDIT_ROW_ROW1_ROW2_DY    32  // header -> row1, row1 -> row2
-#define SEQ_EDIT_ROW_PARAM_VALUE_DY  14  // param label -> its value
-#define SEQ_EDIT_ROW_X               20  // left x of the cells
-#define SEQ_EDIT_COLUMN_DX           78  // x pitch between two cells
+#define SEQ_EDIT_TOP_HEADER_Y       74  // top block header y
+#define SEQ_EDIT_BOT_HEADER_Y       170 // bottom block header y
+#define SEQ_EDIT_ROW_HEADER_ROW1_DY 24  // header -> row1 label
+#define SEQ_EDIT_ROW_ROW1_ROW2_DY   34  // row1 -> row2
+#define SEQ_EDIT_ROW_PARAM_VALUE_DY 14  // param label -> its value
+#define SEQ_EDIT_ROW_X              3   // left x of the cell texts
+#define SEQ_EDIT_COLUMN_DX          81  // x pitch between two cells
+#define SEQ_EDIT_VALUE_W            72  // cell text width, 9 characters
+#define SEQ_EDIT_CELL_CHARS         9
+// Box around a cell, relative to the text position
+#define SEQ_EDIT_BOX_DX             -1
+#define SEQ_EDIT_BOX_DY             -3
+#define SEQ_EDIT_BOX_W              74
+#define SEQ_EDIT_BOX_H              32
+// Title bar of a block, DY relative to the header
+#define SEQ_EDIT_TITLE_X            2
+#define SEQ_EDIT_TITLE_W            236
+#define SEQ_EDIT_TITLE_DY           -3
+#define SEQ_EDIT_TITLE_H            22
 
-// --- Help page ---
-#define SEQ_HELP_TITLE_X   90  // title x
-#define SEQ_HELP_TITLE_Y   80  // title y
-#define SEQ_HELP_LINE_X    25  // line left x
-#define SEQ_HELP_LINE_Y    110 // first line y
-#define SEQ_HELP_LINE_STEP 18  // line spacing
+// --- Help popup ---
+#define SEQ_HELP_H              262 // popup height, from the top of the screen
+#define SEQ_HELP_BORDER         2   // popup frame thickness
+#define SEQ_HELP_TITLE_Y        26  // title y, below the CPU box (title is centred)
+#define SEQ_HELP_LINE_X         8   // line left x
+#define SEQ_HELP_TEXT_TOP       42  // text block is centred between these two
+#define SEQ_HELP_TEXT_BOTTOM    260
+#define SEQ_HELP_LINE_STEP      15  // line spacing, 14 lines max
+#define SEQ_HELP_LINES_PER_STEP 2   // lines drawn per refresh step
 
 // --- Bottom bar ---
 #define SEQ_TABS_Y     270 // first button row y

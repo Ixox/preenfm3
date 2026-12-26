@@ -33,7 +33,6 @@ const char* usbMidiText[] = {"Off", "In", "In/Out"};
 const char* usbAudioText[] = {"Off", "2/2 24b", "2/6 16b"};
 const char* usbAudioOutText[] = {"out 1-2", "out 3-4", "out 5-6"};
 const char* version[] = {PFM3_FIRMWARE_VERSION};
-const char* tftAutoReinit[] = {"Off", "Auto"};
 const char* reverbParam[] = {"Hide", "Show"};
 
 /*
@@ -79,7 +78,7 @@ const struct MenuItem allMenus[]  = {
         },
         {
                 MENU_MIXER_SAVE_ENTER_NAME,
-                "Mixer",
+                "Name",
                 MENUTYPE_ENTERNAME,
                 12,
                 {MENU_DONE}
@@ -108,7 +107,7 @@ const struct MenuItem allMenus[]  = {
         },
         {
                 MENU_PRESET_SAVE_ENTER_NAME,
-                "Preset",
+                "Name",
                 MENUTYPE_ENTERNAME,
                 12,
                 {MENU_DONE}
@@ -130,7 +129,7 @@ const struct MenuItem allMenus[]  = {
 
         {
                 MENU_PRESET_RANDOMIZER,
-                "Rand",
+                "Random",
                 MENUTYPE_RANDOMIZER,
                 4,
                 {MENU_DONE}
@@ -159,7 +158,7 @@ const struct MenuItem allMenus[]  = {
         },
         {
                 MENU_SEQUENCER_SAVE_ENTER_NAME,
-                "Seq",
+                "Name",
                 MENUTYPE_ENTERNAME,
                 12,
                 {MENU_DONE}
@@ -174,7 +173,7 @@ const struct MenuItem allMenus[]  = {
         // == DEFAULT MIXER
         {
                 MENU_DEFAULT_MIXER,
-                "Defl",
+                "Boot",
 				MENUTYPE_WITHSUBMENU,
                 3,
                 {MENU_DEFAULT_MIXER_LOAD, MENU_DEFAULT_MIXER_SAVE, MENU_DEFAULT_MIXER_DELETE}
@@ -188,7 +187,7 @@ const struct MenuItem allMenus[]  = {
         },
         {
                 MENU_DEFAULT_MIXER_LOAD,
-                "Load",
+                "Reload",
                 MENUTYPE_CONFIRM,
                 1,
                 {MENU_DONE}
@@ -203,7 +202,7 @@ const struct MenuItem allMenus[]  = {
         // == DEFAULT SEQUENCER
         {
                 MENU_DEFAULT_SEQUENCER,
-                "Defl",
+                "Boot",
 				MENUTYPE_WITHSUBMENU,
                 3,
                 {MENU_DEFAULT_SEQUENCER_LOAD, MENU_DEFAULT_SEQUENCER_SAVE, MENU_DEFAULT_SEQUENCER_DELETE}
@@ -217,7 +216,7 @@ const struct MenuItem allMenus[]  = {
         },
         {
                 MENU_DEFAULT_SEQUENCER_LOAD,
-                "Load",
+                "Reload",
                 MENUTYPE_CONFIRM,
                 1,
                 {MENU_DONE}
@@ -232,7 +231,7 @@ const struct MenuItem allMenus[]  = {
         // ==  SD
         {
                 MENU_SD,
-                "SD",
+                "Files",
 				MENUTYPE_WITHSUBMENU,
                 2,
                 {MENU_SD_CREATE, MENU_SD_RENAME}
@@ -320,7 +319,7 @@ const struct MenuItem allMenus[]  = {
 
         {
                 MENU_CONFIG_SETTINGS,
-                "Set",
+                "Config",
 				MENUTYPE_SETTINGS,
                 MIDICONFIG_SIZE + 1,
                 {MENU_DONE}
@@ -367,12 +366,6 @@ const struct MidiConfig midiConfig[]  = {
 				usbMidiText
         },
         {
-                "Usb Audio",
-                "usbaudio",
-                3,
-                usbAudioText
-        },
-        {
                 "Midi in",
                 "midireceives",
                 4,
@@ -391,10 +384,22 @@ const struct MidiConfig midiConfig[]  = {
                 noYes
         },
         {
+                "Usb Audio",
+                "usbaudio",
+                3,
+                usbAudioText
+        },
+        {
                 "Usb route",
                 "usbaudioout",
                 NUMBER_OF_STEREO_OUTPUTS,
                 usbAudioOutText
+        },
+        {
+                "Reverb params",
+                "reverbparams",
+                2,
+                reverbParam
         },
         {
                 "Encoder Driver",
@@ -403,52 +408,10 @@ const struct MidiConfig midiConfig[]  = {
                 encoderType
         },
         {
-                "Test Note",
-                "testnote",
-                127,
-                0
-        },
-        {
-                "Test Note Velocity",
-                "testvelocity",
-                127,
-                0
-        },
-        {
-                "Arp in Preset",
-                "arpinpreset2",
-                2,
-                noYes
-        },
-        {
-                "Cpu Usage",
-                "cpuusage",
-                2,
-                noYes
-        },
-        {
-                "TFT Reinit",
-                "tftautoreinit",
-                2,
-                tftAutoReinit
-        },
-        {
                 "Encoder Push",
                 "encoderpush",
                 2,
                 noYes
-        },
-        {
-                "TFT backlight",
-                "tftbacklight",
-                101,
-                0
-        },
-        {
-                "Reverb params",
-                "reverbparams",
-                2,
-                reverbParam
         },
         {
                 "Back button",
@@ -463,7 +426,37 @@ const struct MidiConfig midiConfig[]  = {
                 noYes
         },
         {
-                "Firmware Version",
+                "TFT backlight",
+                "tftbacklight",
+                101,
+                0
+        },
+        {
+                "Cpu Usage",
+                "cpuusage",
+                2,
+                noYes
+        },
+        {
+                "Test Note",
+                "testnote",
+                127,
+                0
+        },
+        {
+                "Test Velocity",
+                "testvelocity",
+                127,
+                0
+        },
+        {
+                "Arp in Preset",
+                "arpinpreset2",
+                2,
+                noYes
+        },
+        {
+                "Firmware",
                 "",
                 1,
                 version

@@ -13,7 +13,13 @@ file(GLOB_RECURSE FIRMWARE_SOURCES CONFIGURE_DEPENDS
 # EngineList.def are added to the build.
 list(FILTER FIRMWARE_SOURCES EXCLUDE REGEX "/src/app/engine/")
 
-set(ENGINE_DEF ${FIRMWARE_DIR}/src/app/engine/EngineList.def)
+option(PRE_ENFM3_FLASH_1MB "Build for 1 MB flash boards (896 KB app, own engine list, no logos)" OFF)
+
+if(PRE_ENFM3_FLASH_1MB)
+    set(ENGINE_DEF ${FIRMWARE_DIR}/src/app/engine/EngineList_1MB.def)
+else()
+    set(ENGINE_DEF ${FIRMWARE_DIR}/src/app/engine/EngineList.def)
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ENGINE_DEF})
 
 file(STRINGS ${ENGINE_DEF} ENGINE_LINES REGEX "^X\\(")
@@ -77,6 +83,15 @@ endif()
 
 target_compile_options(preenfm3_firmware PRIVATE ${PRE_ENFM3_OPT_FLAGS})
 
+if(PRE_ENFM3_FLASH_1MB)
+    # Engine subdirectories build as libraries: set the defines directory-wide.
+    add_compile_definitions(
+        PFM3_ENGINE_LIST_FILE="engine/EngineList_1MB.def"
+        PFM3_NO_IMAGES
+        DRUM909_NO_RIDE_NO_CRASH)
+    set(DRUM909_NO_RIDE_NO_CRASH ON)
+endif()
+
 foreach(folder IN LISTS ENGINE_FOLDERS)
     add_subdirectory("${FIRMWARE_DIR}/src/app/engine/${folder}")
 endforeach()
@@ -134,8 +149,17 @@ target_link_libraries(preenfm3_firmware PRIVATE
     m
 )
 
+set(FIRMWARE_LD ${FIRMWARE_DIR}/preenfm3_2MB.ld)
+if(PRE_ENFM3_FLASH_1MB)
+    # Same script, app region cut to 896 KB (1 MB flash minus the 128 KB bootloader).
+    file(READ ${FIRMWARE_LD} LD_TEXT)
+    string(REPLACE "LENGTH = 1920K" "LENGTH = 896K" LD_TEXT "${LD_TEXT}")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/preenfm3_1MB.ld "${LD_TEXT}")
+    set(FIRMWARE_LD ${CMAKE_CURRENT_BINARY_DIR}/preenfm3_1MB.ld)
+endif()
+
 target_link_options(preenfm3_firmware PRIVATE
-    -T${FIRMWARE_DIR}/preenfm3_2MB.ld
+    -T${FIRMWARE_LD}
     -Wl,--gc-sections
     -Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/preenfm3_firmware.map
     -Wl,--print-memory-usage
@@ -161,6 +185,8 @@ message(STATUS "preenFM3 firmware version: ${FIRMWARE_VERSION}")
 if(PFM3_BOARD_V3)
     # Prefix, not suffix: the bootloader only handles 8.3 file names.
     set(FIRMWARE_BIN_NAME "v3_${FIRMWARE_VERSION_FILE}.bin")
+elseif(PRE_ENFM3_FLASH_1MB)
+    set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_1mb.bin")
 elseif(PRE_ENFM3_SMALL)
     set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_small.bin")
 elseif(PRE_ENFM3_FW_VARIANT)

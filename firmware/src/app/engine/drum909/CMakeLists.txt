@@ -6,10 +6,15 @@ set(DRUM909_GEN_DIR     ${CMAKE_CURRENT_BINARY_DIR}/generated/drum909)
 set(DRUM909_GEN_SAMPLES ${DRUM909_GEN_DIR}/x0x_drum_samples.h)
 set(DRUM909_GEN_TABLES  ${DRUM909_GEN_DIR}/x0x_drum_tables.h)
 
+set(DRUM909_GEN_OPTS "")
+if(DRUM909_NO_RIDE_NO_CRASH)
+    set(DRUM909_GEN_OPTS --no-ride-crash)
+endif()
+
 add_custom_command(
     OUTPUT ${DRUM909_GEN_SAMPLES} ${DRUM909_GEN_TABLES}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${DRUM909_GEN_DIR}
-    COMMAND ${Python3_EXECUTABLE} ${DRUM909_DIR}/tools/gen_drum_samples.py ${DRUM909_GEN_SAMPLES}
+    COMMAND ${Python3_EXECUTABLE} ${DRUM909_DIR}/tools/gen_drum_samples.py ${DRUM909_GEN_SAMPLES} ${DRUM909_GEN_OPTS}
     DEPENDS
         ${DRUM909_DIR}/tools/gen_drum_samples.py
         ${DRUM909_DIR}/assets/909/hh.wav

@@ -167,10 +167,6 @@ static const char* sampParamName(const EditorSlot& slot) {
 }
 
 EditorPreenSamp::EditorPreenSamp() {
-    theme_.headerBackground = COLOR_STEEL_BLUE_DARK;
-    theme_.headerInstrumentColor = COLOR_WHITE;
-    theme_.headerPresetName = COLOR_WHITE;
-
     theme_.titleTextColor = COLOR_WHITE;
     theme_.titleBackgroundColor = COLOR_BLACK;
 

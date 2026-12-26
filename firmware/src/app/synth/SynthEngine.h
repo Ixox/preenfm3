@@ -405,7 +405,7 @@ public:
     }
 
     // Initialize a fresh engine preset.
-    virtual void loadNewPreset() {
+    virtual void initNewPreset() {
     }
 
     // PFM3-style randomizer (default no-op).

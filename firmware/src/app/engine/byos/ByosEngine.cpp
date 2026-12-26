@@ -40,9 +40,7 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
 
-    params_.pwm = 0.5f;
-    params_.attack = 0.01f;
-    params_.release = 0.3f;
+    initNewPreset();
     pitchBend_ = 0.0f;
     bendFactor_ = 1.0f;
 
@@ -50,6 +48,13 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
     for (int slot = 0; slot < MAX_NUMBER_OF_VOICES; slot++) {
         voiceStates_[slot].envStage = BYOS_ENV_IDLE;
     }
+}
+
+void ByosEngine::initNewPreset() {
+    params_.pwm = 0.5f;
+    params_.attack = 0.01f;
+    params_.release = 0.3f;
+    afterNewParamsLoad();
 }
 
 void ByosEngine::afterNewParamsLoad() {

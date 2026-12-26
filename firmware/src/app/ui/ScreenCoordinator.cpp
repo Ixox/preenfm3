@@ -32,11 +32,6 @@
 #define VISUAL_EDITOR_PARAMS  (1u << 1) // editor parameter values changed
 #define VISUAL_MODIFIED_MARK  (1u << 2) // header '*' must appear
 
-// MIDI clock glyph: large note, right-aligned, just under the header.
-#define CLOCK_GLYPH_X (240 - Font_Large.stepX)
-#define CLOCK_GLYPH_Y 26
-// Slow ticks the glyph stays lit after a clock event (2 x 250 ms).
-#define CLOCK_TICKS 2
 // Slow ticks the mixer note marker stays lit (2 x 250 ms).
 #define NOTE_TICKS 2
 
@@ -66,7 +61,6 @@ void ScreenCoordinator::init(FirmwareTftDisplay* tft) {
     nextMeterTimbre_ = 0;
     clippingTicks_ = 0;
     clippingTimbre_ = -1;
-    clockTicks_ = 0;
     pendingVisual_ = 0;
 
     tft->clear();
@@ -124,42 +118,45 @@ void ScreenCoordinator::refreshMeter() {
         return;
     }
 
-    int timbre = nextMeterTimbre_;
-    nextMeterTimbre_ = (nextMeterTimbre_ + 1) % NUMBER_OF_TIMBRES;
+    // Draw the next meter that changed and is on screen. One per call keeps the
+    // TFT transfers small.
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        int timbre = nextMeterTimbre_;
+        nextMeterTimbre_ = (nextMeterTimbre_ + 1) % NUMBER_OF_TIMBRES;
 
-    if (!compNeedsUiRedraw(timbre)) {
-        return;
-    }
-
-    Rect rect;
-    MeterColors colors;
-    bool vertical = false;
-    bool visible = false;
-    switch (this->synthState_->fullState_.synthMode) {
-    case SYNTH_MODE_MIXER:
-        visible = mixer_->getMeterGeometry(timbre, rect);
-        break;
-    case SYNTH_MODE_EDITOR:
-        visible = editor_->getMeterGeometry(timbre, rect);
-        if (visible) {
-            editor_->getMeterColors(timbre, colors);
-            vertical = editor_->getMeterVertical(timbre);
+        if (!compNeedsUiRedraw(timbre)) {
+            continue;
         }
-        break;
-    case SYNTH_MODE_SEQUENCER:
-        visible = sequencer_->getMeterGeometry(timbre, rect);
-        vertical = true;
-        break;
-    default:
-        break;
-    }
 
-    clearCompUiRedraw(timbre);
-    if (!visible) {
-        return;
-    }
+        Rect rect;
+        MeterColors colors;
+        bool vertical = false;
+        bool visible = false;
+        switch (this->synthState_->fullState_.synthMode) {
+        case SYNTH_MODE_MIXER:
+            visible = mixer_->getMeterGeometry(timbre, rect);
+            break;
+        case SYNTH_MODE_EDITOR:
+            visible = editor_->getMeterGeometry(timbre, rect);
+            if (visible) {
+                editor_->getMeterColors(timbre, colors);
+                vertical = editor_->getMeterVertical(timbre);
+            }
+            break;
+        case SYNTH_MODE_SEQUENCER:
+            visible = sequencer_->getMeterGeometry(timbre, rect);
+            vertical = true;
+            break;
+        default:
+            break;
+        }
 
-    drawTimbreMeter(tft_, synthState_, timbre, rect, colors, vertical);
+        clearCompUiRedraw(timbre);
+        if (visible) {
+            drawTimbreMeter(tft_, synthState_, timbre, rect, colors, vertical);
+            return;
+        }
+    }
 }
 
 void ScreenCoordinator::newPresetName(int timbre) {
@@ -182,7 +179,9 @@ void ScreenCoordinator::newTimbre(int timbre) {
         // buttons, params); just point it at the full-page step.
         setRefreshStatus((this->synthState_->fullState_.mainPage == -1) ? 20 : 21);
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
-        setRefreshStatus(19, 14);
+        // No push while rows are half drawn; it restarts after the last step.
+        tft_->pauseRefresh();
+        setRefreshStatus(19, mixer_->getTimbreRefreshEnd());
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_SEQUENCER) {
         sequencer_->newTimbre(timbre, refreshStatus_, endRefreshStatus_);
     }
@@ -192,15 +191,13 @@ void ScreenCoordinator::newMixerEdit(int oldButton, int newButton) {
     forceAllMetterRedraw();
     tft_->pauseRefresh();
 
-    if (((oldButton == BUTTONID_MIXER_GLOBAL || newButton == BUTTONID_MIXER_GLOBAL) && (oldButton != newButton)) ||
-        ((oldButton == BUTTONID_MIXER_SCALA || newButton == BUTTONID_MIXER_SCALA))) {
-        tft_->clearMixerLabels();
-        setRefreshStatus(19);
-    } else {
-        setRefreshStatus(12);
+    if (oldButton != newButton) {
+        // Mix, the row pages and Global have their own layouts.
+        setRefreshStatus(20);
+        return;
     }
-
-    tft_->clearMixerValues();
+    // Same button: the next setting of the same page. The rows repaint themselves.
+    setRefreshStatus(19);
 }
 
 void ScreenCoordinator::newEngineParamValue(int timbre, int paramId, int context, float oldValue, float newValue) {
@@ -295,28 +292,8 @@ void ScreenCoordinator::menuBack(const MenuItem* oldMenuItem, FullState* fullSta
 
 // VisualInfo
 
-// External MIDI clock beat. Runs in the MIDI ISR, so it only records the event:
-// slowTick() draws from the main loop, in the same context as processActions().
-// Drawing here raced with the main loop on the TFT action ring, and a lost erase
-// left the glyph stuck on screen.
-void ScreenCoordinator::midiClock(bool show) {
-    clockTicks_ = show ? CLOCK_TICKS : 0;
-}
-
-// Main loop only. Mixer page only, like the note marker: every other screen
-// shows nothing.
-void ScreenCoordinator::drawClockGlyph(bool on) {
-    if (this->synthState_->fullState_.synthMode != SYNTH_MODE_MIXER) {
-        return;
-    }
-    tft_->setCursorInPixel(CLOCK_GLYPH_X, CLOCK_GLYPH_Y);
-    tft_->setCharBackgroundColor(COLOR_BLACK);
-    tft_->setCharColor(COLOR_WHITE);
-    tft_->print(on ? (char)128 : ' ');
-}
-
 // Per-timbre MIDI input indicator. Only the Mixer shows it: a small dark red 'o'
-// right under the big instrument number. Every other screen draws nothing.
+// right of the big instrument number. Every other screen draws nothing.
 // Runs in the audio ISR (MidiDecoder), so it only records the event: slowTick()
 // draws it from the main loop. Drawing here raced with the main loop on the TFT
 // action ring, and a lost "off" action left the marker stuck on screen.
@@ -332,16 +309,13 @@ void ScreenCoordinator::noteOn(int timbre, bool show) {
     noteOnCounter_[timbre] = show ? NOTE_TICKS : 0;
 }
 
-// Main loop only. Draws the marker under the instrument number on the Mixer
-// page; every other screen shows nothing.
+// Main loop only. Shows a playing instrument on the Mixer page; every other
+// screen shows nothing.
 void ScreenCoordinator::drawNoteMarker(int timbre, bool lit) {
     if (this->synthState_->fullState_.synthMode != SYNTH_MODE_MIXER) {
         return;
     }
-    tft_->setCursorInPixel(3, Y_MIXER + timbre * HEIGHT_MIXER_LINE + Font_Large.height);
-    tft_->setCharBackgroundColor(COLOR_BLACK);
-    tft_->setCharColor(COLOR_CYAN);
-    tft_->printSmallChar(lit ? (char)126 : ' ');
+    mixer_->drawInstrumentNumber(timbre, lit);
 }
 
 // Clipping warning, in the style of the copy/paste popup: a centred box naming
@@ -408,18 +382,6 @@ void ScreenCoordinator::slowTick() {
         setRefreshStatus(20);
     }
 
-    // MIDI clock beat: drawn here, never from the ISR, and always paired.
-    const int clock = clockTicks_;
-    if (clock > 0) {
-        if (clock == CLOCK_TICKS) {
-            drawClockGlyph(true); // first tick after a clock event
-        }
-        clockTicks_ = clock - 1;
-        if (clock == 1) {
-            drawClockGlyph(false); // last tick: always paired with the ON
-        }
-    }
-
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
         mixer_->slowTick();
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
@@ -451,6 +413,9 @@ void ScreenCoordinator::mainLoopTask() {
     if (this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
         editor_->mainLoopTask();
     }
+
+    // Drawing requested by the sequencer clock and MIDI interrupts.
+    sequencer_->mainLoopTask();
 }
 
 void ScreenCoordinator::afterNewParamsLoad(int timbre) {
@@ -459,23 +424,21 @@ void ScreenCoordinator::afterNewParamsLoad(int timbre) {
     if (currentTimbre_ == timbre && this->synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) {
         setRefreshStatus(20);
     } else if (this->synthState_->fullState_.synthMode == SYNTH_MODE_MIXER) {
-        tft_->clearMixerLabels();
-        setRefreshStatus(19, 14);
+        setRefreshStatus(19, mixer_->getTimbreRefreshEnd());
     }
 }
 
 void ScreenCoordinator::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, float newValue) {
-    mixer_->newMixerValue(valueType, timbre, oldValue, newValue, refreshStatus_);
+    // The sequencer Track page changes mixer values too: only draw on the Mixer.
+    if (synthState_->getSynthMode() == SYNTH_MODE_MIXER) {
+        mixer_->newMixerValue(valueType, timbre, oldValue, newValue, refreshStatus_);
+    }
 }
 
 void ScreenCoordinator::newScreenPage(FullState* fullState) {
     forceAllMetterRedraw();
-    if (unlikely(fullState->synthMode == SYNTH_MODE_REINIT_TFT)) {
-        tft_->reset();
-    } else {
-        setRefreshStatus(20);
-        this->refreshOscilloBG();
-    }
+    setRefreshStatus(20);
+    this->refreshOscilloBG();
 }
 
 void ScreenCoordinator::refreshOscilloBG() {
@@ -509,7 +472,8 @@ void ScreenCoordinator::checkPresetModified(int timbre) {
 // Main loop only: the header '*' that marks a modified preset.
 void ScreenCoordinator::drawModifiedMark() {
     int length = getLength(synthState_->getTimbre(currentTimbre_)->getPresetName());
-    tft_->setCursor(3 + length, 0);
-    tft_->setCharBackgroundColor(editor_->editorForEngine()->getTheme().headerBackground);
+    tft_->setCursor(2 + length, 0);
+    tft_->setCharBackgroundColor((TFT_COLOR)(COLOR_INSTRUMENT_1 + currentTimbre_));
+    tft_->setCharColor(COLOR_BLACK);
     tft_->print('*');
 }

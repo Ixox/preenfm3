@@ -4,9 +4,9 @@ Redesign of the preenFM3 sequencer: replace the **Seq / Step** modes with a
 page-tab screen, fix the grid resolution, move the sequence length to the
 **sequence** (not the instrument), and add per-step **gate** and **probability**.
 
-This document is the implementation plan: target behaviour, data model, the
-playback algorithm, the UI layout and the file-level changes. Nothing is
-implemented yet.
+The sequencer is implemented. This document is its design record: target
+behaviour, data model, the playback algorithm, the UI layout and the file-level
+changes.
 
 ## Why
 
@@ -294,8 +294,9 @@ editor), the encoders edit the current page.
 ┌────────────────────────────────────────┐ y=0
 │ SEQ Seq 03                     42%     │  header, 21px
 ├────────────────────────────────────────┤ y=22
-│ 4:1                            Int 120 │  above beat bar (y=50)
-│ ▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐ │  beat bar (y=62)
+│ Tempo: 124                   Swing: 16 │  header line 1 (y=26)
+│ P04 Verse3 (1/2)                 > P05 │  header line 2 (y=41)
+│ ▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐ │  beat bar (y=61)
 │                                        │
 │            PAGE CONTENT                │  y=72..262
 │                                        │
@@ -305,9 +306,17 @@ editor), the encoders edit the current page.
 └────────────────────────────────────────┘ y=320
 ```
 
+- Sections written before the rename call the Pattern page "Track" and the Steps
+  page "SEQ".
 - Header: `SEQ`, sequence name, memory %.
-- **Bar:beat** (`4:1`) sits just above the beat bar on the left, and the clock
-  (`Int 120` / `Ext`) just above it on the right (y=50).
+- Two lines above the beat bar, the same on every sequencer page:
+  - tempo (`Tempo: 124` / `Tempo: Ext`), swing (`Swing: 16`, aligned to the right);
+  - the current pattern. `(1/2)` is the play count and loop count, shown when the
+    pattern chains to another. `> P05` is that pattern, or in red the one
+    waiting to start.
+- There is no bar:beat text: the beat bar shows the position, including the
+  count-in. On the Pattern page it sits above the strips, with the same width and
+  bar marks, and its cursor moves one column (1/8) at a time.
 - The active tab is drawn highlighted (yellow background); the others dark.
 - A **short press of the `SEQUENCER` key** toggles play/stop; a **long press**
   stops and rewinds.
@@ -319,15 +328,15 @@ bottom buttons are:
 
 | Button | Content |
 |---|---|
-| 1 | **Track** — multi-state `INST / SEQ / MUTE` (indicator below) |
-| 2 | **SEQ** — sequence editor, multi-state `N/V/G` ↔ `P/M/R` (indicator below) |
+| 1 | **Pattern** — multi-state `INST / SEQ / MUTE` (indicator below) |
+| 2 | **Steps** — sequence editor, multi-state `N/V/G` ↔ `P/M/R` (indicator below) |
 | 3 | **Edit** — multi-state `Groove / Patt / Seq` (indicator below) |
 | 4 | **Play** — bordered button, big-font char 129 (green when running / grey when stopped); when the current instrument is armed it also shows char 130, 4 px to the right, grey when idle and **red** while recording and playing ("green play + red record"); short press = play/stop, long press = stop + rewind (on the STEPS page the cursor goes back to step 1 with it) |
-| 5 | dynamic bordered button: **REC toggle** on the Track page (char 130, red when armed / grey off), **delete** on the SEQ page (char 131, red), **mode switch** on the Pattern and Groove pages (char 132, white when the top block is active, yellow when the bottom block is active) |
+| 5 | dynamic bordered button: **REC toggle** on the Pattern page (char 130, red when armed / grey off), **delete** on the Steps page (char 131, red), **mode switch** on the Pattern and Groove pages (char 132, white when the top block is active, yellow when the bottom block is active) |
 | 6 | **Help** — bordered button |
 
-Pressing a page tab selects that page; pressing the **already-active** Track,
-SEQ or Edit tab **cycles its state** (editor style). The Edit tab selects one
+Pressing a page tab selects that page; pressing the **already-active** Pattern,
+Steps or Edit tab **cycles its state** (editor style). The Edit tab selects one
 of the three edit pages (`Groove`, `Patt`, `Seq`) via its state. Each of those
 pages has the same shape: a **top block** and a **bottom block**, each with a
 header line, and two rows of `label` + `value` cells.
@@ -346,86 +355,67 @@ The multi-state tabs use a small indicator below the button: **yellow** for the
 active state segment, **dark yellow** for the others. Adding states to another
 tab is a per-tab change in `drawBottomButton()` plus its encoder handler.
 
-### TRACK page (button 1) — multi-state tab
+### Pattern page (button 1) — multi-state tab
 
-Instrument list, one row per timbre, with status. The Track tab is a **3-state
-button** with an indicator below it: `INST / SEQ / MUTE` (default `INST`).
-Pressing the Track tab while it is already active cycles the state **forward**;
-holding Track and pressing SEQ cycles it **backward**.
+Overview of the current pattern, one row per instrument. The Pattern tab is a
+**3-state button** with an indicator below it: `Main / Seq / Mute` (default
+`Main`). Pressing the Pattern tab while it is already active cycles the state.
 
-- `INST` — the encoders act on the **current instrument**:
-  - E1: change the current pattern (wrap 1..16). Selecting a pattern loads its
-    instrument→sequence mapping into all instruments, cutting every note first
-    (`loadCurrentPatternIntoLive()` → `stopArpegiator()` + `allNoteOff()`), so no
-    note hangs.
-  - E4: sequence of the current timbre, 1..32.
-  - E5: record arm of the current instrument (right = on, left = off).
-  - E6: mute of the current instrument.
-  - E2 / E3 unused.
-- `SEQ` — E1..E6 assign the sequence of track 1..6 (1..32), writing through to
-  the current pattern.
-- `MUTE` — E1..E6 mute/unmute track 1..6.
+| State | E1 | E2 | E3 | E4 | E5 | E6 |
+|---|---|---|---|---|---|---|
+| `Main` | Tempo (internal clock) | Swing | Pattern | Sequence | Mixer volume | Mute |
+| `Seq` | Sequence of instrument 1..6, one per encoder ||||||
+| `Mute` | Mute of instrument 1..6, one per encoder ||||||
 
-Live **recording is not a tab state**. It is also toggled by the dynamic
-**button 5** (big-font char 130): red when the current instrument is armed,
-grey when off. Recording is **exclusive** (at most one instrument armed) and
-**follows the current instrument**: switching instruments moves the arm to the
-new one. Incoming MIDI notes are recorded into the **current instrument**
-regardless of their channel. On the STEPS page, an armed instrument records
-**live into the step grid at the playhead while the transport runs**; with the
-transport stopped, notes are step-recorded at the cursor instead.
+In `Main`, E4 to E6 act on the current instrument. E5 changes the Mixer volume
+itself, so it is saved with the mix and not with the sequence.
 
-The row is highlighted for the current track; `Prev/Next` select it.
-
-The **`P-<nn> <name>`** indicator at the top of the page shows the current
-pattern, drawn by `drawPatternLine()` at `SEQ_TRACK_PATT_X/Y` (the same call and
-position the STEPS page uses).
+A dark blue box marks what an encoder changes, in the position of the encoder:
+top for E1 to E3, bottom for E4 to E6. In `Main`, tempo, swing and pattern have
+a blue background in the header, and three boxes at the bottom show `Seq`,
+`Volume` and `Mute` of the current instrument. In `Seq` and `Mute` the boxes are gray: only
+the first one shows `Seq`, or the third one `Mute`. Each row has a blue box on
+`S02` (`Seq`) or on its mute value (`Mute`): `Off` when playing, `On` when
+muted.
 
 ```
 ┌────────────────────────────────────────┐
-│ SEQ Seq 03                     42%     │
-├────────────────────────────────────────┤
-│ 4:1                            Int 120 │
+│ Tempo: 124                   Swing: 16 │
+│ P04 Verse3 (1/2)                 > P05 │
 │ ▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐▐ │
-│                                        │
-│ P-01 Main                              │
-│ 1 Bassline    03-4  R    M       ▐     │
-│ 2 Lead        07-2  R    -       ▐     │
-│ 3 Pad         01-4  -    -             │
-│ 4 909         12-1  -    -       ▐     │
-│ 5 Empty       05-1  -    M             │
-│ 6 Empty       05-1  -    M             │
-│                                        │
-│ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
-│ [ Play   ] [        ] [ Help   ]       │
+│ 1 S03 │▂ ▂  ▅ ▂  ▂ ▂  ▅ ▂  ▂ ▂  ▅│ ▐ │
+│ 2 S12 │█   █   █   █   █   █   █   │ ▐ │
+│ ...                                    │
 └────────────────────────────────────────┘
 ```
 
-- Button 5 (char 130): toggle recording for the current instrument (live
-  recording while running, step recording at the cursor while stopped).
-- Each row shows: the **full preset name** (up to 12 chars), **`<seq>-<bars>`**
-  (e.g. `03-4` = sequence 3, 4 bars), the **record glyph** (`R`, red when
-  armed), the **`M`** flag, then the vertical meter. There are **no column
-  headers**: the layout is self-evident.
-- A **muted instrument hides its meter** (`getMeterGeometry()` returns false), so
-  the bar area stays empty until it is unmuted. The row clear band is one full
-  row pitch (`SEQ_TRACK_ROW_H = SEQ_TRACK_ROW_PITCH`, starting at
-  `SEQ_TRACK_METER_Y_OFF`), so it covers the meter — which sticks out above the
-  row — without clipping the next row's meter, and a single-row refresh leaves
-  no ghost.
-- Fields the encoders act on in the current state use `TRACK_EDITABLE`
-  (`COLOR_GRAY`), the others `TRACK_IDLE` (`COLOR_GRAY_DARK`):
-  - **seq number**: white (`TEXT`) when editable — all rows in `SEQ` state, the
-    current row in `INST` state — `TRACK_IDLE` otherwise;
-  - **`R`**: red (`ALERT`) when armed, `TRACK_EDITABLE` on the current row in
-    `INST` state, `TRACK_IDLE` otherwise;
-  - **`M`**: **yellow (`ACCENT`) whenever the track is muted**, `TRACK_EDITABLE`
-    when it can be toggled (all rows in `MUTE` state, the current row in `INST`
-    state), `TRACK_IDLE` otherwise;
-  - the trailing `-<bars>` length is always `TRACK_IDLE`.
+Each instrument is one line: number, sequence, strip and meter.
+
+- **Strip:** in a grey frame, always 4 bars, one 5 px column per 1/8 note, bar
+  height = velocity of the loudest step in the column. A tied note has no gap.
+  A 1 or 2 bar sequence is repeated in a darker blue.
+- **Muted** rows are greyed and hide their meter.
+- **Recording** is not shown on the rows: only the bottom buttons show it.
+  Button 5 or Steps + Play toggles it. It is **exclusive** and follows the current
+  instrument.
 - There is **no solo**: mute is the only per-track play control.
 
-### SEQ page (button 2)
+### Undo / redo
+
+**Steps + button 5**, or **MENU/BACK + button 5**, on any sequencer page. The same
+combination again redoes.
+
+- One level. One step is: a delete, a clear, a paste, a keyboard step entry, the
+  turns of one encoder on the same cursor position, or a live take (Play to Stop).
+- It restores the steps of the edited sequence, even if another one is shown.
+  Length, resolution, patterns, tempo and mutes are not covered.
+- Loading a song or writing steps over USB forgets it.
+
+### Steps page (button 2)
+
+Three boxes above the grid belong to E1 to E3: `Step` (cursor position, from 1),
+`Size` (steps under the cursor) and `Inst 1` (its sequence, `S02`). The three
+boxes below it belong to E4 to E6.
 
 This is the main editing page. We **do not copy the current page verbatim**: the
 visual language stays (velocity blocks, yellow cursor, `Note/Velo` readout at the
@@ -461,11 +451,14 @@ Fixed constants:
 | `Y_START_SEQ` | 72 | top of the sequencer body |
 | `X_START_STEP` | 28 | left edge of the grid |
 | grid width | 194 | `X_START_STEP .. 222` |
-| `GRID_TOP` | 127 | top of the first row |
-| `GRID_BOTTOM` | 247 | bottom of the last row |
+| `GRID_TOP` | 108 | top of the first row |
+| `GRID_BOTTOM` | 228 | bottom of the last row |
 | `GRID_H` | 120 | `GRID_BOTTOM - GRID_TOP` |
 | `CURSOR_H` | 4 | cursor bar height |
 | `GAP` | 10 | vertical room for cursor + gap per row |
+
+Grey vertical lines mark the start, beats 2 to 4 and the end of the bar.
+They are drawn in the gap before the step and run through all the rows.
 
 Derived per sequence (`bars` ∈ 1/2/4):
 
@@ -687,9 +680,7 @@ baseline, which shows the loop layout.
 
 - Header line above the grid: `T<instrument> <timbre name>` on the left and
   **`Seq-<nn>` in the large font** on the right.
-- The current pattern `P-<nn> <name>` is drawn by `drawPatternLine()` at the
-  **same position as on the Track page** (`SEQ_TRACK_PATT_X/Y`, i.e. above the
-  body, inside the frame), so both pages show it identically.
+- The current pattern is shown in the header, above the beat bar.
 - Bottom readout: **one row, three compact fields** (labels abbreviated so they
   fit). The Steps tab has **two states**; the readout and the E4/E5/E6 meaning
   change with the state (the tab shows a 2-segment indicator below it; pressing
@@ -707,7 +698,7 @@ baseline, which shows the loop layout.
 
   **State 2** — micro-timing, gate, probability:
   ```
-  start> <end     Proba
+  Start  End      Proba
   12%    50%      50%
   ```
 
@@ -715,8 +706,8 @@ baseline, which shows the loop layout.
     blank if empty.
   - State 1 `Velocity`: `values[2]` (run start).
   - State 1 `Ratchet`: `values[7]` (1 = off, run start).
-  - State 2 `start>`: `values[6]` of the run start, **percent of one step**.
-  - State 2 `<end`: `values[0]` of the run's **last** step, **sounding length
+  - State 2 `Start`: `values[6]` of the run start, **percent of one step**.
+  - State 2 `End`: `values[0]` of the run's **last** step, **sounding length
     in percent of one step** (0 drawn as 100).
   - State 2 `Proba`: `values[1]` (stored 0..100, 0 = 100 %). Editing normalises
     the stored 0 to 100 first, so the top of the range blocks instead of
@@ -734,7 +725,7 @@ baseline, which shows the loop layout.
   instead of an absolute value:
 
   ```
-  Note  Velocity   Ratchet        start> <end     Proba
+  Note  Velocity   Ratchet        Start  End      Proba
   +3    -12        -             0%     -50%     0%
   ```
 
@@ -767,8 +758,8 @@ touches.
 | state 1 E4 | note (transpose) | **-24 .. +24** |
 | state 1 E5 | velocity | **-100 .. +100** |
 | state 1 E6 | ratchet | not available (`-`) |
-| state 2 E4 | `start>` micro-timing | **-50 .. +50** |
-| state 2 E5 | `<end` gate | **-50 .. +50** |
+| state 2 E4 | `Start` micro-timing | **-50 .. +50** |
+| state 2 E5 | `End` gate | **-50 .. +50** |
 | state 2 E6 | `Proba` | **-50 .. +50** |
 
 - Each detent applies its `±1` to the data **and** to the pending change, so
@@ -916,7 +907,7 @@ the focused block's header and labels are yellow, the other block's are dimmed
 │              Default values            │
 │  Velo M   Velo K    Ratchet            │
 │  100      Keyb      1                  │
-│  Start>   <end      Proba              │
+│  Start    End       Proba              │
 │  0%       100%      100%               │
 │                                        │
 │ [ TRACK  ] [ SEQ    ] [ Edit   ]       │
@@ -948,8 +939,8 @@ saved with the sequence state):
 | E1 | `Velo M` | 1..127 | 100 |
 | E2 | `Velo K` | `Keyb` (= 0) or 1..127 | `Keyb` |
 | E3 | `Ratchet` | 1..4 | 1 |
-| E4 | `Start>` (micro-timing) | 0..99 % | 0 % |
-| E5 | `<end` (gate length) | 1..100 % | 100 % |
+| E4 | `Start` (micro-timing) | 0..99 % | 0 % |
+| E5 | `End` (gate length) | 1..100 % | 100 % |
 | E6 | `Proba` | 1..100 % | 100 % |
 
 - `Velo M`: velocity of a note created with the note encoder (E4 on an empty
@@ -987,6 +978,8 @@ keyboard.
 struct SeqPattern {
     uint8_t assignment[NUMBER_OF_TIMBRES]; // sequence index per instrument (0..19)
     uint8_t nameIndex;                     // index into kPatternNames
+    uint8_t next;                          // 0 = loop, else 1 + next pattern
+    uint8_t loops;                         // plays before going to next, 0 = 1
 };
 
 static const char* const kPatternNames[] = {
@@ -1003,10 +996,10 @@ static const char* const kPatternNames[] = {
 │ ● ● ○ ○                                │
 │                                        │
 │                Pattern                 │
-│  Number   Name                         │
-│   03      Verse2                       │
-│  Copy     Paste                        │
-│  Turn     Turn                         │
+│  Number   Name     Loop                │
+│   03      Verse2   1                   │
+│                    Next                │
+│                    4                   │
 │                                        │
 │               Inst:Seq                 │
 │  I1       I2       I3                  │
@@ -1023,12 +1016,11 @@ The page has **two sub-modes**, toggled by **button 5** (big-font char 132,
 white in normal mode, yellow in association mode). The header of the active
 block is yellow, the other one is dimmed:
 
-- **Normal mode** (default): the top block is active — `Pattern`, `Name`, `Copy`,
-  `Paste` and the `Pattern` header are drawn **yellow**. Encoders: **E1 select**
-  (`+`/`-`, wraps 1..16) **recalls immediately** (loads the slot's
-  instrument→sequence mapping into the live state); **E2 name** cycles the
-  predefined list; **E4 copy** / **E5 paste** the current pattern's mapping.
-  E3/E6 unused.
+- **Normal mode** (default): the top block is active — `Number`, `Name`, `Loop`,
+  `Next` and the `Pattern` header are drawn **yellow**. Encoders: **E1 select**
+  (`+`/`-`, wraps 1..16); **E2 name** cycles the predefined list; **E3 loop**
+  (1..4); **E6 next** (wraps 1..16). E4/E5 unused. See
+  [Pattern chaining and change timing](#pattern-chaining-and-change-timing).
 - **Association mode**: the top controls turn **gray** (inactive) and the bottom
   block becomes active — its `Inst:Seq` header and the `I<n>` labels turn
   **yellow**. Encoders **E1..E6** set the sequence of **instruments 1..6**
@@ -1041,9 +1033,9 @@ The bottom block shows the **current pattern's** instrument→sequence mapping:
 header `Inst:Seq`, then **2 lines of 3 cells**, each `I<n>` (instrument) above
 its `S<nn>` value (sequence).
 - Long press `Prev` / `Next instrument` still copies/pastes the **sequence**
-  (not the pattern); pattern copy/paste is E5/E6.
-- Recall is instant: it loads `instrumentStepSeq_` for the 6 instruments and
-  retriggers playback at the next step boundary.
+  (not the pattern) on the other pages.
+- Recall loads `instrumentStepSeq_` for the 6 instruments. While playing, it
+  happens when `Change` says (now, next bar or end of the pattern).
 - `currentPattern_` is persisted in the state blob; older files default to 0.
   On load, out-of-range assignments/names are sanitised to identity / slot index.
 
@@ -1113,6 +1105,63 @@ Long press is detected by the encoder driver at 350 ms
 ([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L205)) and is available
 on **all** buttons, including `Prev`/`Next` (buttons 7/8) and the bottom
 buttons 1–6. Encoder **push** is not used anywhere (some units lack it).
+
+## Pattern chaining and change timing
+
+- **Next** (PATTERN page, E6): each pattern names the one played after it. The
+  default is itself, so it loops. The jump is made at the end of the pattern,
+  which is the end of its longest sequence that has notes.
+- **Loop** (PATTERN page, E3): 1 to 4, default 1. The pattern is played that
+  many times before going to Next. The count restarts when a pattern is entered
+  and on rewind. A pattern selected by hand does not wait for the loops.
+- **PATTERN page layout:** `Number`, `Name`, `Loop` on the first row and `Next`
+  under `Loop` (E6). There are no copy/paste encoders: hold `Prev` to copy and
+  `Next` to paste.
+- **Change** (GROOVE page, E6): when a pattern selected while playing takes
+  over. `Now` is immediate, `Bar` (default) waits for the next bar line, `Seq`
+  waits for the end of the pattern. Only the pattern selected at that moment
+  counts; its number is red while it waits. A selected pattern wins over Next.
+  When stopped, the change is immediate.
+- **Position:** `Bar` carries on from the same position. `Seq` and Next start
+  the new pattern at bar 1, rewinding the timeline if a longer pattern would
+  otherwise be entered half way.
+
+All are saved with the sequence; older saves load as loop to itself, 1 play and `Bar`. See
+[checkPatternChange()](../firmware/src/app/midi/Sequencer.cpp#L1127).
+
+## USB console commands
+
+The sequencer can be read and edited from a computer with the `seq` command of
+the USB console, handled by
+[cmdSeq()](../firmware/src/platform/usb/usb_console.cpp#L2769).
+`n` is a sequence (`1..32`), `t` an instrument (`1..6`), `p` a pattern (`1..16`).
+
+| Command | Effect |
+|---|---|
+| `seq dump song` | tempo, clock, swing, tracks and sequences |
+| `seq dump pattern [p]` | one pattern, or all 16 |
+| `seq dump steps <n>` | the steps of one sequence, binary |
+| `seq push steps <n>` | replace the steps of one sequence, binary |
+| `seq set tempo <10..255>` | tempo, refused with the external clock |
+| `seq set clock int\|ext` | clock source |
+| `seq set swing <0..66>` | swing |
+| `seq set bars <n> <1\|2\|4>` | length of a sequence |
+| `seq set res <n> <16\|32>` | steps per bar of a sequence |
+| `seq set track <t> <n>` | sequence played by an instrument |
+| `seq set mute <t> <0\|1>` | mute an instrument |
+| `seq set pattern <p> <s1> .. <s6>` | the six sequences of a pattern |
+| `seq set next <p> <n>` | pattern played after pattern `p` (`p` itself = loop) |
+| `seq set loop <p> <1..4>` | plays of pattern `p` before going to its next one |
+| `seq set change now\|bar\|seq` | when a selected pattern takes over while playing |
+| `seq select <p>` | make a pattern current, following `change` |
+| `seq clear <n>` | empty a sequence |
+| `seq play` / `seq stop` | start, or stop without rewinding |
+
+Edits are made in RAM: save the sequence from the device menu to keep them.
+
+The reply formats and the step byte layout are in
+[preenfm3_usb_console.md](preenfm3_usb_console.md#sequencer).
+[seq.py](../scripts/seq.py) edits a sequence as readable text.
 
 ## RAM budget
 
@@ -1417,7 +1466,7 @@ data is **approximated**, not identical: old 64/bar patterns are compacted to
 40. Track page `LIVE` state sets `actionsBars_` per instrument (1/2/4 bars);
     changing it calls `recomputeInstrumentTimers()`.
 41. TRACK page rows: show `R/M/S/L` plus `S<n>` / `L<n>` lengths as in the
-    [TRACK page](#track-page-button-1) sketch, so both layers are visible.
+    [Pattern page](#pattern-page-button-1) sketch, so both layers are visible.
 
 **Verify:** build; flash; an old bank still loads (compacted to 32/bar, same
 length); switch each
@@ -1442,7 +1491,7 @@ Goal: per-step gate and probability, using `values[0]` / `values[1]`.
    `changeCurrentVelocity`.
 
 **`ScreenSequencer.cpp`**
-5. STEPS page state 2 E5 → gate; bottom readout shows `<end` (state 2).
+5. STEPS page state 2 E5 → gate; bottom readout shows `End` (state 2).
 6. STEPS rendering: gate underline (width = sounding length, gate 0 = full so no
    cut); grey block when probability < 100 %.
 7. Probability is edited on the STEPS page **state 2** (E6), together with

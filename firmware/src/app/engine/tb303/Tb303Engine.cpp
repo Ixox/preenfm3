@@ -50,6 +50,12 @@ void Tb303Engine::init(Timbre* timbre, SynthState* synthState) {
     timbreNumber_ = timbre->getTimbreNumber();
     carrier_ = nullptr;
 
+    engine_.setSampleRate(PREENFM_FREQUENCY);
+    drive_.prepare((double)PREENFM_FREQUENCY);
+    initNewPreset();
+}
+
+void Tb303Engine::initNewPreset() {
     params_.cutoff = 0.5f;
     params_.resonance = 0.5f;
     params_.envMod = 0.5f;
@@ -68,10 +74,7 @@ void Tb303Engine::init(Timbre* timbre, SynthState* synthState) {
     params_.drive = 0.0f;
     params_.driveMix = 1.0f;
     params_.oversampling = 1.0f; // 2x
-
-    engine_.setSampleRate(PREENFM_FREQUENCY);
-    drive_.prepare((double)PREENFM_FREQUENCY);
-    applyAllParams();
+    afterNewParamsLoad();
 }
 
 void Tb303Engine::afterNewParamsLoad() {

@@ -422,11 +422,12 @@ A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 |---|---|---|
 | `help` | - | help |
 | `status` | - | firmware, mode, timbre, preset, USB audio |
-| `stats` | - | audio CPU, voices, TFT errors |
+| `stats` | - | audio CPU, voices |
 | `ps` | `shot` | screenshot, raw RGB565 |
 | `pc` | - | screenshot, compressed RLE |
 | `wave <target> <bytes>` | - | push a user oscillator/envelope table |
 | `write <target>` | - | write one user oscillator/envelope table to SD |
+| `seq ...` | - | read and edit sequences, patterns and transport, see [Sequencer](#sequencer) |
 | `dump <target>` | - | dump engine params, text blocks or user tables |
 | `param set [timbre] <ord> <step>` | `s` | set one engine or common parameter |
 | `param get [timbre] <ord>` | `g` | get one engine or common parameter |
@@ -465,6 +466,96 @@ removed.
 `param dump` was removed: it returns `ERR param dump removed, use dump`.
 `param watch` and `param unwatch` also no longer exist:
 `ERR watch removed, use dump`.
+
+### Sequencer
+
+[cmdSeq()](../firmware/src/platform/usb/usb_console.cpp#L2769) handles every
+`seq` subcommand. `n` is a sequence (`1..32`), `t` an instrument (`1..6`), `p` a
+pattern (`1..16`).
+
+| Command | Effect |
+|---|---|
+| `seq dump song` | tempo, clock, swing, tracks and sequences |
+| `seq dump pattern [p]` | one pattern, or all 16 |
+| `seq dump steps <n>` | the steps of one sequence, binary |
+| `seq push steps <n>` | replace the steps of one sequence, binary |
+| `seq set tempo <10..255>` | tempo, refused with the external clock |
+| `seq set clock int\|ext` | clock source |
+| `seq set swing <0..66>` | swing |
+| `seq set bars <n> <1\|2\|4>` | length of a sequence |
+| `seq set res <n> <16\|32>` | steps per bar of a sequence |
+| `seq set track <t> <n>` | sequence played by an instrument, also stored in the current pattern |
+| `seq set mute <t> <0\|1>` | mute an instrument |
+| `seq set pattern <p> <s1> .. <s6>` | the six sequences of a pattern, applied at once if it is current |
+| `seq set next <p> <n>` | pattern played after pattern `p` (`p` itself = loop) |
+| `seq set loop <p> <1..4>` | plays of pattern `p` before going to its next one |
+| `seq set change now\|bar\|seq` | when a selected pattern takes over while playing |
+| `seq select <p>` | make a pattern current, following `change` |
+| `seq clear <n>` | empty a sequence |
+| `seq play` / `seq stop` | start, or stop without rewinding |
+
+Every command ends with `OK`, or `ERR seq, try help` for a bad subcommand or
+value. Edits are made in RAM: save the sequence from the device menu to keep
+them on the SD card.
+
+`seq dump song` answers one line per item:
+
+```text
+tempo <bpm>
+clock int|ext
+swing <0..66>
+running 0|1
+pattern <p>
+name <sequence file slot name>
+change bar|now|seq
+T <t> <n> <muted>              x 6
+S <n> <bars> <res> <used>      x 32
+OK
+```
+
+`seq dump pattern` answers `P <p> <s1> <s2> <s3> <s4> <s5> <s6> <name> <next> <loops>` lines.
+`<name>` is the index of the name shown on the device: 0 Main, 1..3 Verse1..3,
+4..5 Chorus1..2, 6 Bridge, 7 Break, 8 Fill, 9 Drop, 10 Alt, 11 Outro, 12 End,
+13 Var, 14 Spare, 15 Empty.
+
+Steps transfer, in both directions 128 steps of 8 bytes:
+
+```text
+> seq dump steps 1
+< SEQ 1 <bars> <res> 1024
+< <1024 bytes>
+< OK
+
+> seq push steps 1
+< PUSH 1024
+> <1024 bytes>
+< OK
+```
+
+| Byte | Meaning |
+|---|---|
+| 0 | gate 1..100 % of a step (0 = full), bit 7 = tie with the previous step |
+| 1 | probability 1..100 % (0 = always) |
+| 2 | velocity 1..127 |
+| 3..5 | up to 3 MIDI notes, 0 = none |
+| 6 | micro-timing 0..99 % of a step |
+| 7 | ratchet 1..4 (0 = 1) |
+
+The push goes through
+[writeSequence()](../firmware/src/app/midi/Sequencer.cpp#L1009): notes are
+packed to the front, out-of-range values are clamped, a step without notes is
+cleared, and the instruments playing the sequence release their notes. It does
+not change the length or resolution (`seq set bars` / `res`). A push that
+stalls for 1 s returns `ERR cancelled`.
+
+[seq.py](../scripts/seq.py) converts a sequence to and from readable text:
+
+```sh
+./scripts/seq.py song
+./scripts/seq.py pull 1 bass.txt
+./scripts/seq.py push 1 bass.txt
+./scripts/seq.py cmd seq play
+```
 
 ### SD navigation and file upload
 
@@ -970,7 +1061,7 @@ Example:
 
 ```text
 firmware v1.99
-console version 9
+console version 10
 mode mixer
 timbre 1
 preset Lead Unison
@@ -992,7 +1083,6 @@ Example:
 ```text
 cpu_pct 5.6
 voices 0
-tft_errors 0
 OK
 ```
 
@@ -1051,7 +1141,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 9
+preenfm3 console 10
 - help
 - status
 - stats
@@ -1060,6 +1150,15 @@ preenfm3 console 9
 - param get [timbre] <ord>  (g)
 - wave <target> <bytes>  push a user table
 - write <target>
+- seq dump song|pattern [p]|steps <n>
+- seq push steps <n>  then 1024 bytes
+- seq set tempo|clock|swing <value>
+- seq set bars|res <n> <value>
+- seq set track <t> <n> / mute <t> 0|1
+- seq set pattern <p> <s1..s6>
+- seq set next <p> <n> / loop <p> <1..4>
+- seq set change now|bar|seq
+- seq select <p> / clear <n> / play / stop
 - ls [path] / sdls [path]  list a directory
 - cd [path]  change directory
 - pwd  print working directory

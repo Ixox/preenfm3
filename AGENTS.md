@@ -59,7 +59,7 @@ synthState @ 0x2000a18c  mode=Editor  timbre=1  editName=''
 
 - `mode`: 1 Mixer, 2 Editor, 3 Menu, 4 Sequencer.
 - `timbre`: selected instrument; `mainPage` is the selected main-page index
-  (`-1` = none); `mixerColumn` is the Mixer column (Mix/Out/Inst/Midi/Scala/
+  (`-1` = none); `mixerColumn` is the Mixer column (Strip/Inst/Mix/Midi/Scala/
   Global).
 - `editName`: scratch buffer for name-entry menus (empty otherwise).
 - `engineEditor`: the active engine editor's `editPage` and that page's

@@ -37,6 +37,7 @@ public:
 
     void init(Timbre* timbre, SynthState* synthState) override;
     void afterNewParamsLoad() override;
+    void initNewPreset() override;
     void bindVoice(Voice* voice) override;
     void noteOn(char note, char velocity) override;
     void noteOff(char note) override;

@@ -16,13 +16,13 @@
 #include "engine/pfm3/Preenfm3Engine.h"
 
 #define X(ENUM, prefix, ClassName, id, folder) extern const EngineDescriptor prefix##EngineDescriptor;
-#include "engine/EngineList.def"
+#include PFM3_ENGINE_LIST_FILE
 #undef X
 
 namespace {
 const EngineDescriptor* const descriptors[] = {
 #define X(ENUM, prefix, ClassName, id, folder) &prefix##EngineDescriptor,
-#include "engine/EngineList.def"
+#include PFM3_ENGINE_LIST_FILE
 #undef X
 };
 constexpr int kDescriptorCount = (int)(sizeof(descriptors) / sizeof(descriptors[0]));

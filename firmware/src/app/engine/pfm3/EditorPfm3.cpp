@@ -48,7 +48,6 @@ EditorPfm3::EditorPfm3() {
     for (int l = 0; l < 5; l++) {
         lfoFreqPreviousValue_[l] = -1.0f;
     }
-    theme_.headerBackground = COLOR_BLUE_DARK;
     theme_.pageLabelColor = COLOR_BLUE_LIGHT;
     theme_.buttonTextInactive = COLOR_GRAY_LIGHT;
     theme_.buttonBackground = COLOR_BLUE_DARK;

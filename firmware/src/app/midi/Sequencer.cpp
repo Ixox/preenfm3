@@ -23,6 +23,10 @@
 __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
 
 Sequencer::Sequencer() {
+    undoSequence_ = -1;
+    undoKey_ = 0;
+    undoCounter_ = 0;
+    liveTake_ = 0;
     synth_ = nullptr;
     uint32_t stateSize;
     uint8_t* stateBuffer = (uint8_t*)stepNotes;
@@ -57,6 +61,10 @@ Sequencer::Sequencer() {
     copyValid_ = false;
     copyCount_ = 0;
     patternClipboardValid_ = false;
+    pendingPattern_ = -1;
+    changeMode_ = SEQ_CHANGE_BAR;
+    boundaryTimer_ = 0;
+    loopCount_ = 0;
     liveChordOpen_ = false;
     liveChordCount_ = 0;
     liveChordHeldMask_ = 0;
@@ -87,6 +95,7 @@ void Sequencer::reset(bool synthNoteOff) {
 
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         if (synthNoteOff) {
+            releaseSoundingNotes(i);
             synth_->stopArpegiator(i);
             synth_->allNoteOff(i);
         }
@@ -95,6 +104,9 @@ void Sequencer::reset(bool synthNoteOff) {
         instrumentStepFirst_[i] = true;
         instrumentGatePending_[i] = false;
         instrumentStepSounded_[i] = false;
+        for (int n = 0; n < 3; n++) {
+            instrumentSoundingNotes_[i][n] = 0;
+        }
         instrumentStepPass_[i] = 0;
         instrumentRatchet_[i] = 0;
         instrumentHitIndex_[i] = 0;
@@ -148,11 +160,16 @@ void Sequencer::setExternalClock(bool enable) {
 
 void Sequencer::stop() {
     running_ = false;
+    // A pattern still waiting is applied now that nothing plays.
+    if (pendingPattern_ >= 0) {
+        selectPattern(pendingPattern_);
+    }
     liveChordOpen_ = false;
     liveChordCount_ = 0;
     liveChordHeldMask_ = 0;
     metronomeNoteOff();
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        releaseSoundingNotes(i);
         synth_->stopArpegiator(i);
         synth_->allNoteOff(i);
     }
@@ -164,13 +181,16 @@ void Sequencer::stop() {
 void Sequencer::setMuted(uint8_t instrument, bool mute) {
     muted_[instrument] = mute;
     if (mute) {
+        releaseSoundingNotes(instrument);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
     }
+    displaySequencer_->muteChanged();
 }
 
 void Sequencer::toggleMuted(uint8_t instrument) {
     if (!muted_[instrument]) {
+        releaseSoundingNotes(instrument);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
         instrumentGatePending_[instrument] = false;
@@ -183,6 +203,7 @@ void Sequencer::toggleMuted(uint8_t instrument) {
 
 void Sequencer::setTranspose(uint8_t instrument, int16_t newValue) {
     if (likely(newValue > -48 && newValue < 48 && transpose_[instrument] != newValue)) {
+        releaseSoundingNotes(instrument);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
         transpose_[instrument] = newValue;
@@ -190,6 +211,11 @@ void Sequencer::setTranspose(uint8_t instrument, int16_t newValue) {
 }
 
 void Sequencer::setTempo(float newTempo) {
+    // The position is millisTimer_ * millisInBits_: rescale the timer with the
+    // speed so it does not jump, without a sequencer tick in between.
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const float previousMillisInBits = millisInBits_;
     tempo_ = newTempo;
     oneBitInMillis_ = 60.0f * 1000.0f / newTempo / (MAX_PER_BEAT + 1);
     millisInBits_ = 1 / oneBitInMillis_;
@@ -197,6 +223,10 @@ void Sequencer::setTempo(float newTempo) {
     sequenceDuration_ = 60 * 16 * 1000 / tempo_;
     // We must have sent 4 *4 * 24 (384) midi ticks at the end of sequenceDuration
     midiTickCounterInc_ = 384.0f / sequenceDuration_;
+    if (millisTimer_ != 0 && previousMillisInBits > 0.0f) {
+        millisTimer_ = (uint32_t)(millisTimer_ * previousMillisInBits / millisInBits_ + 0.5f);
+    }
+    __set_PRIMASK(primask);
 }
 
 void Sequencer::setPosition(uint16_t tick) {
@@ -209,6 +239,7 @@ void Sequencer::setPosition(uint16_t tick) {
 
     current16bitTimer_ = tick;
     previousCurrent16bitTimer_ = tick;
+    boundaryTimer_ = tick;
     if (externalClock_) {
         midiClockTimer_ = tick;
     } else {
@@ -218,6 +249,7 @@ void Sequencer::setPosition(uint16_t tick) {
     lastBeat_ = 0xffff;
 
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        releaseSoundingNotes(i);
         synth_->stopArpegiator(i);
         synth_->allNoteOff(i);
 
@@ -253,6 +285,7 @@ void Sequencer::movePosition(int instrument, int deltaTicks) {
 
 void Sequencer::start() {
     running_ = true;
+    liveTake_++;
     if (!externalClock_ && current16bitTimer_ == 0 && millisTimer_ == 0) {
         if (precountBars_ > 0) {
             // Count in precountBars_ bars.
@@ -275,6 +308,7 @@ void Sequencer::onMidiContinue(int songPosition) {
     if (externalClock_) {
         if (!extMidiRunning_) {
             extMidiRunning_ = true;
+            liveTake_++;
             displaySequencer_->refreshClock();
         }
     }
@@ -285,6 +319,7 @@ void Sequencer::onMidiStart() {
         if (!extMidiRunning_) {
             rewind();
             extMidiRunning_ = true;
+            liveTake_++;
             displaySequencer_->refreshClock();
         }
     }
@@ -295,6 +330,7 @@ void Sequencer::onMidiStop() {
         if (extMidiRunning_) {
             extMidiRunning_ = false;
             for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+                releaseSoundingNotes(i);
                 synth_->stopArpegiator(i);
                 synth_->allNoteOff(i);
             }
@@ -356,6 +392,7 @@ void Sequencer::midiClockSetSongPosition(int songPosition) {
     midiClockTimerInt = midiClockTimerInt % 4096;
 
     midiClockTimer_ = midiClockTimerInt;
+    boundaryTimer_ = (uint16_t)midiClockTimerInt;
 }
 
 void Sequencer::metronomeGateCheck() {
@@ -435,6 +472,9 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         previousCurrent16bitTimer_ = current16bitTimer_;
     }
 
+    // Before anything plays at this tick: a change rewinds or swaps sequences.
+    checkPatternChange();
+
     // End the click that is currently sounding.
     metronomeGateCheck();
 
@@ -479,13 +519,7 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
         uint16_t span = endTimer - startTimer;
         uint16_t delta = endTimer - instrumentGateOffTimer_[instrument];
         if (delta < span) {
-            for (int n = 0; n < 3; n++) {
-                if (instrumentGateNotes_[instrument][n] != 0) {
-                    synth_->noteOffFromSequencer(instrument, instrumentGateNotes_[instrument][n] + transpose_[instrument]);
-                }
-            }
-            instrumentGatePending_[instrument] = false;
-            instrumentStepSounded_[instrument] = false;
+            releaseSoundingNotes(instrument);
         }
     }
 
@@ -538,21 +572,11 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                         hitLen = 1;
                     }
                     instrumentGateOffTimer_[instrument] = (stepStart + hitLen) & mask;
-                    for (int n = 0; n < 3; n++) {
-                        instrumentGateNotes_[instrument][n] = stepNotes[seqNumber][currentIndex].values[3 + n];
-                    }
                     instrumentGatePending_[instrument] = true;
                 }
             } else {
-                // Note off the step that is actually sounding (if it sounded)
-                if (instrumentStepSounded_[instrument]) {
-                    for (int n = 0; stepNotes[seqNumber][previousIndex].values[3 + n] != 0 && n < 3; n++) {
-                        synth_->noteOffFromSequencer(instrument,
-                                                     stepNotes[seqNumber][previousIndex].values[3 + n] + transpose_[instrument]);
-                    }
-                    instrumentStepSounded_[instrument] = false;
-                }
-                instrumentGatePending_[instrument] = false;
+                // Release what is still sounding from the previous step
+                releaseSoundingNotes(instrument);
 
                 // Step start tick (with swing bias on odd steps)
                 uint16_t stepStart = (uint16_t)(currentIndex << shift);
@@ -596,18 +620,11 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
 
             if (instrumentStepPlay_[instrument]) {
                 // Stop a still-sounding previous hit before retriggering.
-                if (instrumentStepSounded_[instrument]) {
-                    for (int n = 0; n < 3; n++) {
-                        if (instrumentGateNotes_[instrument][n] != 0) {
-                            synth_->noteOffFromSequencer(instrument, instrumentGateNotes_[instrument][n] + transpose_[instrument]);
-                        }
-                    }
-                    instrumentStepSounded_[instrument] = false;
-                    instrumentGatePending_[instrument] = false;
-                }
-                for (int n = 0; stepNotes[seqNumber][idx].values[3 + n] != 0 && n < 3; n++) {
-                    synth_->noteOnFromSequencer(instrument, stepNotes[seqNumber][idx].values[3 + n] + transpose_[instrument],
-                                                stepNotes[seqNumber][idx].values[2]);
+                releaseSoundingNotes(instrument);
+                for (int n = 0; n < 3 && stepNotes[seqNumber][idx].values[3 + n] != 0; n++) {
+                    int16_t pitch = (int16_t)(stepNotes[seqNumber][idx].values[3 + n] + transpose_[instrument]);
+                    instrumentSoundingNotes_[instrument][n] = pitch;
+                    synth_->noteOnFromSequencer(instrument, pitch, stepNotes[seqNumber][idx].values[2]);
                 }
                 instrumentStepSounded_[instrument] = true;
 
@@ -623,9 +640,6 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                     }
                     uint16_t hitStart = instrumentStepStartTimer_[instrument] + hitOffset;
                     instrumentGateOffTimer_[instrument] = (hitStart + hitLen) & mask;
-                    for (int n = 0; n < 3; n++) {
-                        instrumentGateNotes_[instrument][n] = stepNotes[seqNumber][idx].values[3 + n];
-                    }
                     instrumentGatePending_[instrument] = true;
                 }
             }
@@ -875,6 +889,8 @@ void Sequencer::closeLiveChord(uint8_t endStep, uint8_t endOffset) {
         }
     }
 
+    saveUndo(seqNumber, 0x80000000u | liveTake_);
+
     // Attack step: velocity, chord notes and the note-on offset (micro).
     StepSeqValue& attack = stepNotes[seqNumber][start];
     attack.full = 0;
@@ -910,6 +926,8 @@ bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
     bool moreThanOneNote;
     int seqNumber = instrumentStepSeq_[instrument];
 
+    saveUndo(seqNumber, newUndoKey());
+
     int last = stepCursor;
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
         stepNotes[seqNumber][s].full = tmpStepValue_.full;
@@ -933,6 +951,7 @@ bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
 
 void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
     int seqNumber = instrumentStepSeq_[instrument];
+    saveUndo(seqNumber, newUndoKey());
     // Fully clear (full = 0 zeroes unique too) so the step is truly empty and
     // a note can be recreated there.
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
@@ -940,10 +959,6 @@ void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
     }
     tmpStepValue_.full = 0l;
     stepNumberOfNotesOn_ = 0;
-    instrumentGatePending_[instrument] = false;
-    instrumentStepSounded_[instrument] = false;
-    instrumentRatchet_[instrument] = 0;
-    instrumentHitIndex_[instrument] = 0;
 }
 
 StepSeqValue* Sequencer::stepGetSequence(int instrument) {
@@ -951,8 +966,55 @@ StepSeqValue* Sequencer::stepGetSequence(int instrument) {
     return stepNotes[seqNumber];
 }
 
+void Sequencer::saveUndo(int sequence, uint32_t key) {
+    if (undoSequence_ == sequence && undoKey_ == key) {
+        return;
+    }
+    for (int s = 0; s < MAX_STEPS; s++) {
+        undoSteps_[s] = stepNotes[sequence][s];
+    }
+    undoActivated_ = stepSeqActivated_[sequence];
+    undoSequence_ = (int8_t)sequence;
+    undoKey_ = key;
+    undoIsRedo_ = false;
+}
+
+int Sequencer::undo(bool& redone) {
+    const int sequence = undoSequence_;
+    if (sequence < 0) {
+        return -1;
+    }
+    __disable_irq();
+    for (int s = 0; s < MAX_STEPS; s++) {
+        const StepSeqValue step = stepNotes[sequence][s];
+        stepNotes[sequence][s] = undoSteps_[s];
+        undoSteps_[s] = step;
+    }
+    const bool activated = stepSeqActivated_[sequence];
+    stepSeqActivated_[sequence] = undoActivated_;
+    undoActivated_ = activated;
+    __enable_irq();
+
+    // An emptied sequence is no longer played: release what it left sounding.
+    if (!stepSeqActivated_[sequence]) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            if (instrumentStepSeq_[t] == sequence) {
+                releaseSoundingNotes(t);
+            }
+        }
+    }
+    redone = undoIsRedo_;
+    undoIsRedo_ = !undoIsRedo_;
+    // The next edit saves a new copy.
+    undoKey_ = 0;
+    return sequence;
+}
+
 void Sequencer::stepClearAll(int instrument) {
     int seqNumber = instrumentStepSeq_[instrument];
+    if (stepSeqActivated_[seqNumber]) {
+        saveUndo(seqNumber, newUndoKey());
+    }
     synth_->stopArpegiator(instrument);
     synth_->allNoteOff(instrument);
     for (int s = 0; s < MAX_STEPS; s++) {
@@ -960,34 +1022,131 @@ void Sequencer::stepClearAll(int instrument) {
     }
     stepNumberOfNotesOn_ = 0;
     stepSeqActivated_[seqNumber] = false;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (instrumentStepSeq_[t] == seqNumber) {
+            releaseSoundingNotes(t);
+        }
+    }
     instrumentGatePending_[instrument] = false;
     instrumentStepSounded_[instrument] = false;
     instrumentRatchet_[instrument] = 0;
     instrumentHitIndex_[instrument] = 0;
 }
 
+const uint8_t* Sequencer::getSequenceData(int sequence) {
+    return (const uint8_t*)stepNotes[sequence];
+}
+
+// Make an external step safe for playback: notes packed, values in range.
+static StepSeqValue sanitizedStep(const uint8_t* data) {
+    StepSeqValue in, out;
+    memcpy(in.values, data, sizeof(in.values));
+    out.full = 0;
+    int count = 0;
+    for (int n = 3; n < 6; n++) {
+        if (in.values[n] != 0 && in.values[n] <= 127) {
+            out.values[3 + count++] = in.values[n];
+        }
+    }
+    if (count == 0) {
+        return out;
+    }
+    uint8_t gate = in.values[0] & ~STEP_TIE_BIT;
+    out.values[0] = (uint8_t)((in.values[0] & STEP_TIE_BIT) | (gate > 100 ? 100 : gate));
+    out.values[1] = in.values[1] > 100 ? 100 : in.values[1];
+    out.values[2] = (in.values[2] == 0 || in.values[2] > 127) ? 100 : in.values[2];
+    out.values[6] = in.values[6] > 99 ? 99 : in.values[6];
+    out.values[7] = in.values[7] > 4 ? 4 : in.values[7];
+    return out;
+}
+
+void Sequencer::writeSequence(int sequence, const uint8_t* data) {
+    bool hasNotes = false;
+    clearUndo();
+    // Playback runs in interrupts and reads stepNotes to send its note-offs:
+    // release and replace in one go, or notes can hang.
+    __disable_irq();
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (instrumentStepSeq_[t] == sequence) {
+            releaseSoundingNotes(t);
+            synth_->stopArpegiator(t);
+            synth_->allNoteOff(t);
+            instrumentGatePending_[t] = false;
+            instrumentStepSounded_[t] = false;
+            instrumentRatchet_[t] = 0;
+            instrumentHitIndex_[t] = 0;
+        }
+    }
+    for (int s = 0; s < MAX_STEPS; s++) {
+        StepSeqValue step;
+        step.full = 0;
+        if (data != nullptr) {
+            step = sanitizedStep(data + s * sizeof(StepSeqValue));
+        }
+        stepNotes[sequence][s] = step;
+        hasNotes = hasNotes || step.full != 0;
+    }
+    stepSeqActivated_[sequence] = hasNotes;
+    __enable_irq();
+}
+
+void Sequencer::setPatternAssignment(int slot, const uint8_t* assignment) {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        patterns_[slot].assignment[t] = assignment[t];
+    }
+    if (slot == currentPattern_) {
+        loadCurrentPatternIntoLive();
+    }
+}
+
+void Sequencer::refreshDisplay() {
+    if (displaySequencer_->visible()) {
+        displaySequencer_->refresh(21, 0);
+    }
+}
+
 void Sequencer::resetPatternsToDefault() {
     currentPattern_ = 0;
+    pendingPattern_ = -1;
     for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             patterns_[p].assignment[t] = (uint8_t)t;
         }
         patterns_[p].nameIndex = (uint8_t)p;
+        patterns_[p].next = 0;
+        patterns_[p].loops = 0;
     }
+}
+
+void Sequencer::releaseSoundingNotes(int instrument) {
+    for (int n = 0; n < 3; n++) {
+        if (instrumentSoundingNotes_[instrument][n] != 0) {
+            synth_->noteOffFromSequencer(instrument, instrumentSoundingNotes_[instrument][n]);
+            instrumentSoundingNotes_[instrument][n] = 0;
+        }
+    }
+    instrumentGatePending_[instrument] = false;
+    instrumentStepSounded_[instrument] = false;
+}
+
+void Sequencer::releaseSequencerNotes(int instrument) {
+    // Explicit note-offs first: some engines (303) ignore "all notes off".
+    releaseSoundingNotes(instrument);
+    synth_->stopArpegiator(instrument);
+    synth_->allNoteOff(instrument);
+    instrumentGatePending_[instrument] = false;
+    instrumentStepSounded_[instrument] = false;
+    instrumentRatchet_[instrument] = 0;
+    instrumentHitIndex_[instrument] = 0;
 }
 
 void Sequencer::loadCurrentPatternIntoLive() {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         uint8_t seq = patterns_[currentPattern_].assignment[t];
         if (seq < NUMBER_OF_STEP_SEQUENCES) {
-            synth_->stopArpegiator(t);
-            synth_->allNoteOff(t);
+            releaseSequencerNotes(t);
             instrumentStepSeq_[t] = seq;
             instrumentStepIndex_[t] = 0;
-            instrumentGatePending_[t] = false;
-            instrumentStepSounded_[t] = false;
-            instrumentRatchet_[t] = 0;
-            instrumentHitIndex_[t] = 0;
         }
     }
     recomputeInstrumentTimers();
@@ -997,12 +1156,77 @@ void Sequencer::selectPattern(int slot) {
     if (slot < 0 || slot >= NUMBER_OF_PATTERNS) {
         return;
     }
+    const bool playing = running_ && precount_ <= 0 && (!externalClock_ || extMidiRunning_);
+    if (playing && changeMode_ != SEQ_CHANGE_NOW) {
+        // Picking the playing pattern again cancels the wait.
+        pendingPattern_ = (slot == currentPattern_) ? -1 : (int8_t)slot;
+        return;
+    }
+    pendingPattern_ = -1;
     currentPattern_ = (uint8_t)slot;
+    loopCount_ = 0;
     loadCurrentPatternIntoLive();
 }
 
+// Loop length of what is playing: the longest sequence that has notes.
+uint16_t Sequencer::patternMask() {
+    uint16_t mask = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (stepSeqActivated_[instrumentStepSeq_[t]] && instrumentTimerMask_[t] > mask) {
+            mask = instrumentTimerMask_[t];
+        }
+    }
+    return mask != 0 ? mask : MAX_TIME;
+}
+
+void Sequencer::checkPatternChange() {
+    const uint16_t previous = boundaryTimer_;
+    boundaryTimer_ = current16bitTimer_;
+
+    const uint16_t mask = patternMask();
+    const bool patternEnd = (current16bitTimer_ & mask) < (previous & mask);
+    const bool barEnd = (current16bitTimer_ & 0x3ff) < (previous & 0x3ff);
+
+    const int pending = pendingPattern_;
+    if (pending >= 0) {
+        if (changeMode_ == SEQ_CHANGE_NOW || (changeMode_ == SEQ_CHANGE_BAR && barEnd)) {
+            switchPattern(pending, false);
+        } else if (changeMode_ == SEQ_CHANGE_SEQ && patternEnd) {
+            switchPattern(pending, true);
+        }
+    } else if (patternEnd) {
+        const int next = getPatternNext(currentPattern_);
+        if (next != currentPattern_ && ++loopCount_ >= getPatternLoops(currentPattern_)) {
+            switchPattern(next, true);
+        }
+    }
+}
+
+// Sequencer tick context. fromStart: the new pattern begins at its bar 1.
+void Sequencer::switchPattern(int slot, bool fromStart) {
+    pendingPattern_ = -1;
+    currentPattern_ = (uint8_t)slot;
+    loopCount_ = 0;
+    loadCurrentPatternIntoLive();
+
+    // A longer pattern could be entered half way: restart the timeline.
+    if (fromStart && (current16bitTimer_ & patternMask()) >= 1024) {
+        rewind();
+        millisTimer_ = 0;
+        midiTickCounter_ = 0.0f;
+        songPosition_ = 0;
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        instrumentStepFirst_[t] = true;
+        lastInstrument16bitTimer_[t] = current16bitTimer_ & instrumentTimerMask_[t];
+    }
+    if (displaySequencer_->visible()) {
+        displaySequencer_->refresh(16, 0);
+    }
+}
+
 void Sequencer::copyPattern() {
-    patternClipboard_ = patterns_[currentPattern_];
+    patternClipboard_ = patterns_[getSelectedPattern()];
     patternClipboardValid_ = true;
 }
 
@@ -1010,8 +1234,10 @@ void Sequencer::pastePattern() {
     if (!patternClipboardValid_) {
         return;
     }
-    patterns_[currentPattern_] = patternClipboard_;
-    loadCurrentPatternIntoLive();
+    patterns_[getSelectedPattern()] = patternClipboard_;
+    if (pendingPattern_ < 0) {
+        loadCurrentPatternIntoLive();
+    }
 }
 
 
@@ -1047,6 +1273,8 @@ void Sequencer::pasteSequence(int instrument, int startStep) {
     if (startStep >= length) {
         startStep = 0;
     }
+
+    saveUndo(seqNumber, newUndoKey());
 
     // Paste the buffer at the cursor, leaving everything else untouched. The
     // first pasted note always attacks so it cannot merge with the surrounding
@@ -1134,6 +1362,11 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seq
     buffer[index++] = 36;  // note bar: GM bass drum
     buffer[index++] = 42;  // note beat: GM closed hat
 
+    // note defaults (6), pattern Next (16), change mode (1), loops (16): 0 = default
+    for (int i = 0; i < 6 + 2 * NUMBER_OF_PATTERNS + 1; i++) {
+        buffer[index++] = 0;
+    }
+
     *size = index;
 }
 
@@ -1193,6 +1426,14 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t* size) {
     buffer[index++] = noteDefaults_.end;
     buffer[index++] = noteDefaults_.proba;
 
+    for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
+        buffer[index++] = patterns_[p].next;
+    }
+    buffer[index++] = changeMode_;
+    for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
+        buffer[index++] = patterns_[p].loops;
+    }
+
     *size = index;
 }
 
@@ -1205,6 +1446,9 @@ void Sequencer::setFullState(uint8_t* buffer) {
     noteDefaults_.start = 0;
     noteDefaults_.end = 100;
     noteDefaults_.proba = 100;
+    pendingPattern_ = -1;
+    clearUndo();
+    changeMode_ = SEQ_CHANGE_BAR;
 
     SEQ_VERSION version = (SEQ_VERSION)buffer[0];
     switch (version) {
@@ -1391,6 +1635,18 @@ void Sequencer::loadStateVersion5(uint8_t* buffer) {
     uint8_t defProba = buffer[index++];
     noteDefaults_.setProba(defProba == 0 ? 100 : defProba);
 
+    // Older saves hold zeros here: loop, change on the bar.
+    for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
+        uint8_t next = buffer[index++];
+        patterns_[p].next = next <= NUMBER_OF_PATTERNS ? next : 0;
+    }
+    uint8_t mode = buffer[index++];
+    changeMode_ = mode < SEQ_CHANGE_COUNT ? mode : (uint8_t)SEQ_CHANGE_BAR;
+    for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
+        uint8_t loops = buffer[index++];
+        patterns_[p].loops = loops <= SEQ_MAX_PATTERN_LOOPS ? loops : 0;
+    }
+
     recomputeInstrumentTimers();
 }
 
@@ -1408,6 +1664,7 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
 }
 
 void Sequencer::setInstrumentStepSeq(int instrument, int index) {
+    releaseSoundingNotes(instrument);
     synth_->stopArpegiator(instrument);
     synth_->allNoteOff(instrument);
     instrumentStepSeq_[instrument] = (uint8_t)index;
@@ -1735,7 +1992,7 @@ bool Sequencer::changeWindowNotes(int instrument, int first, int last, int ticks
     return true;
 }
 
-bool Sequencer::changeWindowVelocity(int instrument, int first, int last, int ticks) {
+bool Sequencer::changeWindowVelocity(int instrument, int first, int last, int delta, const uint8_t* base) {
     int seqNumber = instrumentStepSeq_[instrument];
     int resolution = getInstrumentResolution(instrument);
     int length = getInstrumentLength(instrument);
@@ -1752,7 +2009,7 @@ bool Sequencer::changeWindowVelocity(int instrument, int first, int last, int ti
             if (sequence[st].values[2] == 0) {
                 continue;
             }
-            int newValue = sequence[st].values[2] + ticks;
+            int newValue = base[st % resolution] + delta;
             if (newValue > 127) {
                 newValue = 127;
             } else if (newValue < 1) {
@@ -1769,7 +2026,7 @@ bool Sequencer::changeWindowVelocity(int instrument, int first, int last, int ti
 }
 
 // Micro-timing only lives on the attack step of a run.
-bool Sequencer::changeWindowMicroTiming(int instrument, int first, int last, int ticks) {
+bool Sequencer::changeWindowMicroTiming(int instrument, int first, int last, int delta, const uint8_t* base) {
     int seqNumber = instrumentStepSeq_[instrument];
     int resolution = getInstrumentResolution(instrument);
     int length = getInstrumentLength(instrument);
@@ -1782,7 +2039,7 @@ bool Sequencer::changeWindowMicroTiming(int instrument, int first, int last, int
     SeqStepRun run;
     int s = first;
     while (nextStepRun(sequence, s, last, resolution, run)) {
-        int newValue = sequence[run.start].values[6] + ticks;
+        int newValue = base[run.start % resolution] + delta;
         if (newValue > 99) {
             newValue = 99;
         } else if (newValue < 0) {
@@ -1801,7 +2058,7 @@ bool Sequencer::changeWindowMicroTiming(int instrument, int first, int last, int
 
 // The gate is the sounding length of the run, in percent of one step. It lives
 // on the last step, which is where the release is armed.
-bool Sequencer::changeWindowGate(int instrument, int first, int last, int ticks) {
+bool Sequencer::changeWindowGate(int instrument, int first, int last, int delta, const uint8_t* base) {
     int seqNumber = instrumentStepSeq_[instrument];
     int resolution = getInstrumentResolution(instrument);
     int length = getInstrumentLength(instrument);
@@ -1814,11 +2071,11 @@ bool Sequencer::changeWindowGate(int instrument, int first, int last, int ticks)
     SeqStepRun run;
     int s = first;
     while (nextStepRun(sequence, s, last, resolution, run)) {
-        int gate = sequence[run.end].values[0] & ~STEP_TIE_BIT;
+        int gate = base[run.end % resolution] & ~STEP_TIE_BIT;
         if (gate < 1) {
             gate = 100;
         }
-        gate += ticks;
+        gate += delta;
         if (gate > 100) {
             gate = 100;
         } else if (gate < 1) {
@@ -1836,7 +2093,7 @@ bool Sequencer::changeWindowGate(int instrument, int first, int last, int ticks)
     return changed;
 }
 
-bool Sequencer::changeWindowProbability(int instrument, int first, int last, int ticks) {
+bool Sequencer::changeWindowProbability(int instrument, int first, int last, int delta, const uint8_t* base) {
     int seqNumber = instrumentStepSeq_[instrument];
     int resolution = getInstrumentResolution(instrument);
     int length = getInstrumentLength(instrument);
@@ -1855,11 +2112,11 @@ bool Sequencer::changeWindowProbability(int instrument, int first, int last, int
             }
             // 0 is the stored "100 %": normalise it so the top of the range
             // does not wrap to 1 % and blocks instead.
-            int newValue = sequence[st].values[1];
+            int newValue = base[st % resolution];
             if (newValue < 1) {
                 newValue = 100;
             }
-            newValue += ticks;
+            newValue += delta;
             if (newValue > 100) {
                 newValue = 100;
             } else if (newValue < 1) {

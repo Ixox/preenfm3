@@ -134,6 +134,9 @@ def pot_exp(lo, hi, pot):
 def main():
     args = sys.argv[1:]
     ref_wavs = None
+    no_ride_crash = "--no-ride-crash" in args
+    if no_ride_crash:
+        args.remove("--no-ride-crash")
     if "--ref-wavs" in args:
         i = args.index("--ref-wavs")
         ref_wavs = Path(args[i + 1])
@@ -149,6 +152,9 @@ def main():
            arr("int16_t", "x0x_mulaw", [mulaw_dec(u) for u in range(256)], per=16), ""]
     total = 0
     for name, fn in SAMPLES:
+        if no_ride_crash and fn != "hh.wav":
+            hdr.append(f"#define {name.upper()}_LEN 0u")
+            continue
         pcm, bits = read_wav(ASSETS / fn)
         total += len(pcm)
         hdr.append(f"/* {fn}: {len(pcm)} frames, source {bits}-bit */")

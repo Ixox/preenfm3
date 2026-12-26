@@ -50,14 +50,18 @@ void Jp8000Engine::init(Timbre* timbre, SynthState* synthState) {
     timbre_ = timbre;
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
-    params_ = JP8000_DEFAULT_PARAMS;
     jpCore.init();
-    applyParams();
+    initNewPreset();
 
     // The factory patch carries a name, so a fresh timbre is not anonymous.
     if (timbre_->sharedParams().presetName[0] == 0) {
         timbre_->setPresetName(JP8000_DEFAULT_NAME);
     }
+}
+
+void Jp8000Engine::initNewPreset() {
+    params_ = JP8000_DEFAULT_PARAMS;
+    afterNewParamsLoad();
 }
 
 void Jp8000Engine::afterNewParamsLoad() {

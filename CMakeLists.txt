@@ -139,6 +139,26 @@ add_custom_target(small
 )
 
 # ---------------------------------------------------------------------------
+# Firmware for 1 MB flash boards: PFM3, PreenSamp, DX7 and a 909 without
+# ride/crash, no logos, -Os, app limited to 896 KB (EngineList_1MB.def).
+#   cmake --build build --target flash1mb
+#   -> build/flash1mb/firmware/p3_<version>_1mb.bin
+# ---------------------------------------------------------------------------
+
+add_custom_target(flash1mb
+    COMMAND ${CMAKE_COMMAND}
+        -S "${CMAKE_SOURCE_DIR}"
+        -B "${CMAKE_BINARY_DIR}/flash1mb"
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_SOURCE_DIR}/cmake/arm-none-eabi.cmake"
+        -DPRE_ENFM3_SMALL=ON
+        -DPRE_ENFM3_FLASH_1MB=ON
+    COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/flash1mb"
+        --target preenfm3_firmware --parallel
+    COMMENT "Building 1 MB flash firmware"
+    USES_TERMINAL
+)
+
+# ---------------------------------------------------------------------------
 # Firmware for the V3 mainboard, in its own build tree like the small one. The
 # bootloader is the same for all boards: it comes from the normal build.
 #   cmake --build build --target v3

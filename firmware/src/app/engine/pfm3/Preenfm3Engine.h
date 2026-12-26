@@ -95,7 +95,7 @@ public:
     uint8_t getPlayMode() const override {
         return pfm3Params().engine1.playMode;
     }
-    void loadNewPreset() override;
+    void initNewPreset() override;
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) override;
     int getStepSelection(int which) const override;
     void setStepSelection(int which, int step) override;

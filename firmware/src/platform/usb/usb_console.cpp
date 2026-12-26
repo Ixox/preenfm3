@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "FirmwareUpdate.h"
+#include "Sequencer.h"
 #include "TftDisplay.h"
 #include "engine/common/CommonParam.h"
 #include "fatfs.h"
@@ -23,8 +24,8 @@
 #include "usb_glue.h"
 #include "version.h"
 extern Synth synth;
+extern Sequencer sequencer;
 extern SynthState synthState;
-extern int ili9341NumberOfErrors;
 extern uint16_t tftMemory[240 * 320];
 extern DMA2D_HandleTypeDef hdma2d;
 extern RNG_HandleTypeDef hrng;
@@ -73,6 +74,13 @@ constexpr uint32_t kUsbBenchProgressBytes = 128 * 1024;
 // A gap this long between two byte movements is reported as a stall.
 constexpr uint32_t kUsbBenchStallMs = 10;
 
+constexpr uint32_t kSeqBytes = MAX_STEPS * sizeof(StepSeqValue);
+// Internal text dump targets of `seq dump`, not reachable through `dump`.
+constexpr uint8_t kSeqSongText = 50;
+constexpr uint8_t kSeqPatternText = 51;
+// tempo, clock, swing, running, pattern, name, then one line per track/sequence
+constexpr uint16_t kSeqSongHeaderLines = 7;
+
 constexpr uint16_t kMaxEngineParams = 256;
 constexpr uint16_t kMaxCommonParams = 164;
 constexpr uint16_t kMaxParamSlots = kMaxEngineParams + kMaxCommonParams;
@@ -83,7 +91,7 @@ const char kShotRleHeader[] = "SHOT 240 320 rgb565rle\n";
 
 enum OutState { OUT_IDLE, OUT_TEXT, OUT_SHOT_HEADER, OUT_SHOT_BODY, OUT_SHOT_RLE, OUT_RLE_TEXT, OUT_SHOT_OK };
 
-enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV, DUMP_BUILTIN, DUMP_FIRMWARE };
+enum DumpKind { DUMP_PARAM, DUMP_TEXT, DUMP_WAVE, DUMP_ENV, DUMP_BUILTIN, DUMP_FIRMWARE, DUMP_SEQ };
 enum DumpStage : uint8_t {
     DUMP_STAGE_PARAMS,
     DUMP_STAGE_TEXT,
@@ -273,6 +281,7 @@ DumpKind pushKind;
 uint16_t pushRemaining;
 uint8_t pushNameFill;
 uint8_t pushBuf[64];
+__attribute__((section(".ram_d1"))) uint8_t seqPushBuf[kSeqBytes];
 uint32_t pushLastMs;
 bool wasConnected;
 bool rebootPending;
@@ -738,7 +747,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 // Console protocol version, reported by both `help` and `status`. A macro
 // rather than a constant so it can be concatenated into the literal below.
-#define PFM3_CONSOLE_VERSION "9"
+#define PFM3_CONSOLE_VERSION "10"
 
 // Sent directly (not via Writer) so sendStr/drainOutput can stream it across
 // several USB task passes; the text lives in flash, no RAM cost.
@@ -751,6 +760,15 @@ static const char kHelp[] = "preenfm3 console " PFM3_CONSOLE_VERSION "\n"
                             "- param get [timbre] <ord>  (g)\n"
                             "- wave <target> <bytes>  push a user table\n"
                             "- write <target>\n"
+                            "- seq dump song|pattern [p]|steps <n>\n"
+                            "- seq push steps <n>  then 1024 bytes\n"
+                            "- seq set tempo|clock|swing <value>\n"
+                            "- seq set bars|res <n> <value>\n"
+                            "- seq set track <t> <n> / mute <t> 0|1\n"
+                            "- seq set pattern <p> <s1..s6>\n"
+                            "- seq set next <p> <n> / loop <p> <1..4>\n"
+                            "- seq set change now|bar|seq\n"
+                            "- seq select <p> / clear <n> / play / stop\n"
                             "- ls [path] / sdls [path]  list a directory\n"
                             "- cd [path]  change directory\n"
                             "- pwd  print working directory\n"
@@ -787,8 +805,6 @@ const char* modeName(SynthEditMode mode) {
         return "menu";
     case SYNTH_MODE_SEQUENCER:
         return "sequencer";
-    case SYNTH_MODE_REINIT_TFT:
-        return "reinit";
     default:
         return "unknown";
     }
@@ -839,9 +855,6 @@ void cmdStats() {
     writer.ch('\n');
     writer.str("voices ");
     writer.u32(synth.getNumberOfPlayingVoices());
-    writer.ch('\n');
-    writer.str("tft_errors ");
-    writer.u32((uint32_t)ili9341NumberOfErrors);
     writer.ch('\n');
     writer.str("OK\n");
     sendWriter();
@@ -2586,6 +2599,228 @@ void cmdParam(char* arg) {
     sendWriter();
 }
 
+// Next word of `p`, split in place; empty at the end of the line.
+char* nextWord(char*& p) {
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    char* word = p;
+    while (*p != 0 && *p != ' ' && *p != '\t') {
+        ++p;
+    }
+    if (*p != 0) {
+        *p++ = 0;
+    }
+    return word;
+}
+
+// Next number of `p`, which must lie in [min..max].
+bool nextNumber(char*& p, uint32_t min, uint32_t max, uint32_t* out) {
+    const char* word = nextWord(p);
+    return *word != 0 && parseUintToken(word, out) && *word == 0 && *out >= min && *out <= max;
+}
+
+bool endOfLine(char*& p) {
+    return *nextWord(p) == 0;
+}
+
+void startSeqTextDump(uint8_t target, uint16_t first, uint16_t end) {
+    dumpKind = DUMP_TEXT;
+    dumpTarget = target;
+    dumpOrdinal = first;
+    dumpCount = end;
+    dumpActive = true;
+}
+
+bool cmdSeqDump(char*& p) {
+    const char* what = nextWord(p);
+    uint32_t n = 0;
+    if (equalIgnoreCase(what, "song") && endOfLine(p)) {
+        startSeqTextDump(kSeqSongText, 0, kSeqSongHeaderLines + NUMBER_OF_TIMBRES + NUMBER_OF_STEP_SEQUENCES);
+        return true;
+    }
+    if (equalIgnoreCase(what, "pattern")) {
+        const char* word = nextWord(p);
+        if (*word == 0) {
+            startSeqTextDump(kSeqPatternText, 0, NUMBER_OF_PATTERNS);
+            return true;
+        }
+        if (!parseUintToken(word, &n) || *word != 0 || n < 1 || n > NUMBER_OF_PATTERNS || !endOfLine(p)) {
+            return false;
+        }
+        startSeqTextDump(kSeqPatternText, (uint16_t)(n - 1), (uint16_t)n);
+        return true;
+    }
+    if (equalIgnoreCase(what, "steps") && nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &n) && endOfLine(p)) {
+        dumpKind = DUMP_SEQ;
+        dumpTarget = (uint8_t)(n - 1);
+        dumpOrdinal = 0;
+        dumpActive = true;
+        writer.reset();
+        writer.str("SEQ ");
+        writer.u32(n);
+        writer.ch(' ');
+        writer.u32(sequencer.getSequenceBars((int)n - 1));
+        writer.ch(' ');
+        writer.u32(sequencer.getSequenceResolution((int)n - 1));
+        writer.ch(' ');
+        writer.u32(kSeqBytes);
+        writer.ch('\n');
+        sendWriter();
+        return true;
+    }
+    return false;
+}
+
+bool cmdSeqSet(char*& p) {
+    const char* what = nextWord(p);
+    uint32_t a = 0;
+    uint32_t b = 0;
+    if (equalIgnoreCase(what, "tempo")) {
+        if (!nextNumber(p, 10, 255, &a) || !endOfLine(p) || sequencer.isExternalClockEnabled()) {
+            return false;
+        }
+        sequencer.setTempo((float)a);
+    } else if (equalIgnoreCase(what, "clock")) {
+        const char* clock = nextWord(p);
+        const bool external = equalIgnoreCase(clock, "ext");
+        if ((!external && !equalIgnoreCase(clock, "int")) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setExternalClock(external);
+    } else if (equalIgnoreCase(what, "swing")) {
+        if (!nextNumber(p, 0, 66, &a) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setSwing((uint8_t)a);
+    } else if (equalIgnoreCase(what, "bars")) {
+        if (!nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &a) || !nextNumber(p, 1, 4, &b) || b == 3 || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setSequenceBars((int)a - 1, (uint8_t)b);
+    } else if (equalIgnoreCase(what, "res")) {
+        if (!nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &a) || !nextNumber(p, 16, 32, &b) || (b != 16 && b != 32) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setSequenceResolution((int)a - 1, (uint8_t)b);
+    } else if (equalIgnoreCase(what, "track")) {
+        if (!nextNumber(p, 1, NUMBER_OF_TIMBRES, &a) || !nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &b) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setInstrumentStepSeq((int)a - 1, (int)b - 1);
+    } else if (equalIgnoreCase(what, "mute")) {
+        if (!nextNumber(p, 1, NUMBER_OF_TIMBRES, &a) || !nextNumber(p, 0, 1, &b) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setMuted((uint8_t)(a - 1), b == 1);
+    } else if (equalIgnoreCase(what, "next")) {
+        if (!nextNumber(p, 1, NUMBER_OF_PATTERNS, &a) || !nextNumber(p, 1, NUMBER_OF_PATTERNS, &b) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setPatternNext((int)a - 1, (int)b - 1);
+    } else if (equalIgnoreCase(what, "loop")) {
+        if (!nextNumber(p, 1, NUMBER_OF_PATTERNS, &a) || !nextNumber(p, 1, SEQ_MAX_PATTERN_LOOPS, &b) || !endOfLine(p)) {
+            return false;
+        }
+        sequencer.setPatternLoops((int)a - 1, (int)b);
+    } else if (equalIgnoreCase(what, "change")) {
+        const char* mode = nextWord(p);
+        SeqChangeMode value;
+        if (equalIgnoreCase(mode, "now")) {
+            value = SEQ_CHANGE_NOW;
+        } else if (equalIgnoreCase(mode, "bar")) {
+            value = SEQ_CHANGE_BAR;
+        } else if (equalIgnoreCase(mode, "seq")) {
+            value = SEQ_CHANGE_SEQ;
+        } else {
+            return false;
+        }
+        if (!endOfLine(p)) {
+            return false;
+        }
+        sequencer.setChangeMode(value);
+    } else if (equalIgnoreCase(what, "pattern")) {
+        uint8_t assignment[NUMBER_OF_TIMBRES];
+        if (!nextNumber(p, 1, NUMBER_OF_PATTERNS, &a)) {
+            return false;
+        }
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            if (!nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &b)) {
+                return false;
+            }
+            assignment[t] = (uint8_t)(b - 1);
+        }
+        if (!endOfLine(p)) {
+            return false;
+        }
+        sequencer.setPatternAssignment((int)a - 1, assignment);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void cmdSeq(char* arg) {
+    char* p = arg;
+    const char* sub = nextWord(p);
+    uint32_t n = 0;
+    bool ok = false;
+
+    if (equalIgnoreCase(sub, "dump")) {
+        // The dump sends its own reply.
+        if (cmdSeqDump(p)) {
+            return;
+        }
+    } else if (equalIgnoreCase(sub, "push")) {
+        if (equalIgnoreCase(nextWord(p), "steps") && nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &n) && endOfLine(p)) {
+            pushActive = true;
+            pushKind = DUMP_SEQ;
+            pushTarget = (uint8_t)(n - 1);
+            pushRemaining = (uint16_t)kSeqBytes;
+            pushLastMs = HAL_GetTick();
+            writer.reset();
+            writer.str("PUSH ");
+            writer.u32(kSeqBytes);
+            writer.ch('\n');
+            sendWriter();
+            return;
+        }
+    } else if (equalIgnoreCase(sub, "set")) {
+        ok = cmdSeqSet(p);
+    } else if (equalIgnoreCase(sub, "select")) {
+        if (nextNumber(p, 1, NUMBER_OF_PATTERNS, &n) && endOfLine(p)) {
+            sequencer.selectPattern((int)n - 1);
+            ok = true;
+        }
+    } else if (equalIgnoreCase(sub, "clear")) {
+        if (nextNumber(p, 1, NUMBER_OF_STEP_SEQUENCES, &n) && endOfLine(p)) {
+            sequencer.writeSequence((int)n - 1, nullptr);
+            ok = true;
+        }
+    } else if (equalIgnoreCase(sub, "play")) {
+        if (endOfLine(p)) {
+            if (!sequencer.isRunning()) {
+                sequencer.start();
+            }
+            ok = true;
+        }
+    } else if (equalIgnoreCase(sub, "stop")) {
+        if (endOfLine(p)) {
+            if (sequencer.isRunning()) {
+                sequencer.stop();
+            }
+            ok = true;
+        }
+    }
+
+    if (ok) {
+        sequencer.refreshDisplay();
+        sendStr("OK\n");
+    } else {
+        sendStr("ERR seq, try help\n");
+    }
+}
+
 void startShot(uint32_t now, bool rle) {
     if (!tud_cdc_connected()) {
         return;
@@ -2776,6 +3011,8 @@ void executeLine() {
         cmdMkdir(arg);
     } else if (strcmp(cmd, "rmdir") == 0) {
         cmdRmdir(arg);
+    } else if (strcmp(cmd, "seq") == 0) {
+        cmdSeq(arg);
     } else if (strcmp(cmd, "write") == 0) {
         cmdWrite(arg);
     } else if (strcmp(cmd, "s") == 0) {
@@ -3006,7 +3243,92 @@ void formatMixerField(Writer& line, const MixerInstrumentState& inst, int field)
     }
 }
 
+void formatSeqSongLine(Writer& line, uint16_t index) {
+    switch (index) {
+    case 0:
+        line.str("tempo ");
+        line.u32(sequencer.getTempo());
+        return;
+    case 1:
+        line.str("clock ");
+        line.str(sequencer.isExternalClockEnabled() ? "ext" : "int");
+        return;
+    case 2:
+        line.str("swing ");
+        line.u32(sequencer.getSwing());
+        return;
+    case 3:
+        line.str("running ");
+        line.u32(sequencer.isRunning() ? 1 : 0);
+        return;
+    case 4:
+        line.str("pattern ");
+        line.u32((uint32_t)(sequencer.getCurrentPattern() + 1));
+        return;
+    case 5:
+        line.str("name ");
+        writeTrimmed(line, sequencer.getSequenceName(), 12);
+        return;
+    case 6: {
+        static const char* const changeNames[] = {"bar", "now", "seq"};
+        line.str("change ");
+        line.str(changeNames[sequencer.getChangeMode()]);
+        return;
+    }
+    default:
+        break;
+    }
+    index -= kSeqSongHeaderLines;
+    if (index < NUMBER_OF_TIMBRES) {
+        line.str("T ");
+        line.u32((uint32_t)(index + 1));
+        line.ch(' ');
+        line.u32((uint32_t)(sequencer.getInstrumentStepSeq(index) + 1));
+        line.ch(' ');
+        line.u32(sequencer.isMuted(index) ? 1 : 0);
+        return;
+    }
+    index -= NUMBER_OF_TIMBRES;
+    const uint8_t* data = sequencer.getSequenceData(index);
+    bool used = false;
+    for (uint32_t i = 0; i < kSeqBytes && !used; i++) {
+        used = data[i] != 0;
+    }
+    line.str("S ");
+    line.u32((uint32_t)(index + 1));
+    line.ch(' ');
+    line.u32(sequencer.getSequenceBars(index));
+    line.ch(' ');
+    line.u32(sequencer.getSequenceResolution(index));
+    line.ch(' ');
+    line.u32(used ? 1 : 0);
+}
+
+void formatSeqPatternLine(Writer& line, uint16_t index) {
+    const SeqPattern& pattern = sequencer.getPattern(index);
+    line.str("P ");
+    line.u32((uint32_t)(index + 1));
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        line.ch(' ');
+        line.u32((uint32_t)(pattern.assignment[t] + 1));
+    }
+    line.ch(' ');
+    line.u32(pattern.nameIndex);
+    line.ch(' ');
+    line.u32((uint32_t)(sequencer.getPatternNext(index) + 1));
+    line.ch(' ');
+    line.u32((uint32_t)sequencer.getPatternLoops(index));
+}
+
 void formatTextLine(Writer& line, uint8_t target, uint16_t index) {
+    if (target == kSeqSongText) {
+        formatSeqSongLine(line, index);
+        return;
+    }
+    if (target == kSeqPatternText) {
+        formatSeqPatternLine(line, index);
+        return;
+    }
     if (target == 10) {
         if (index >= NUMBER_OF_TIMBRES) {
             return;
@@ -3298,12 +3620,32 @@ void buildFirmwareDumpBatch() {
     sendWriter();
 }
 
+void buildSeqDumpBatch() {
+    writer.reset();
+    if (dumpOrdinal < kSeqBytes) {
+        uint32_t len = kSeqBytes - dumpOrdinal;
+        if (len > 256) {
+            len = 256;
+        }
+        writer.raw(sequencer.getSequenceData(dumpTarget) + dumpOrdinal, (uint16_t)len);
+        dumpOrdinal = (uint16_t)(dumpOrdinal + len);
+    } else {
+        writer.str("OK\n");
+        dumpActive = false;
+    }
+    sendWriter();
+}
+
 void buildDumpBatch() {
     if (!dumpActive) {
         return;
     }
     if (dumpKind == DUMP_FIRMWARE) {
         buildFirmwareDumpBatch();
+        return;
+    }
+    if (dumpKind == DUMP_SEQ) {
+        buildSeqDumpBatch();
         return;
     }
     if (dumpKind == DUMP_TEXT) {
@@ -3509,6 +3851,22 @@ void processPush() {
     if (available == 0) {
         if (now - pushLastMs > kIdleMs) {
             cancelTransfer(kErrCancelled);
+        }
+        return;
+    }
+
+    if (pushKind == DUMP_SEQ) {
+        const uint32_t len = available > pushRemaining ? pushRemaining : available;
+        const uint32_t got = tud_cdc_read(seqPushBuf + (kSeqBytes - pushRemaining), len);
+        if (got > 0) {
+            pushLastMs = now;
+            pushRemaining = (uint16_t)(pushRemaining - got);
+        }
+        if (pushRemaining == 0) {
+            sequencer.writeSequence(pushTarget, seqPushBuf);
+            sequencer.refreshDisplay();
+            pushActive = false;
+            sendStr("OK\n");
         }
         return;
     }

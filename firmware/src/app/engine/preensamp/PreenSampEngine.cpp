@@ -45,6 +45,14 @@ void PreenSampEngine::init(Timbre* timbre, SynthState* synthState) {
         voices_[i] = PreenSampVoice();
     }
 
+    initNewPreset();
+}
+
+void PreenSampEngine::applyParams() {
+    // Phase 1: nothing to push into a DSP; params are read at render time.
+}
+
+void PreenSampEngine::initNewPreset() {
     memset(&params_, 0, sizeof(params_));
     params_.rootNote = 69;
     params_.level = 100;
@@ -60,10 +68,7 @@ void PreenSampEngine::init(Timbre* timbre, SynthState* synthState) {
     // then give the timbre something to play: without a sample it is silent.
     sampData(timbreNumber_);
     sampLoadDefault(timbreNumber_);
-}
-
-void PreenSampEngine::applyParams() {
-    // Phase 1: nothing to push into a DSP; params are read at render time.
+    afterNewParamsLoad();
 }
 
 void PreenSampEngine::afterNewParamsLoad() {

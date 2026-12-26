@@ -459,6 +459,14 @@ cmake --build build --target v3   # build/v3/firmware/v3_<version>.bin
 
 This uses its own build tree, configured with `-DPFM3_BOARD_V3=ON`. Two defines are set for all the code, always to 0 or 1: `PFM3_BOARD_V3` and `PFM3_HAS_SDRAM`. The bootloader is the same for all boards and comes from the normal build. See [include_V3_board_or_not.md](include_V3_board_or_not.md).
 
+### Firmware for 1 MB flash boards
+
+```bash
+cmake --build build --target flash1mb   # build/flash1mb/firmware/p3_<version>_1mb.bin
+```
+
+Own build tree (`-DPRE_ENFM3_FLASH_1MB=ON -DPRE_ENFM3_SMALL=ON`): `-Os`, `PFM3_NO_IMAGES`, and the engines of [EngineList_1MB.def](../firmware/src/app/engine/EngineList_1MB.def) (PFM3, PreenSamp, DX7, 909) selected through `PFM3_ENGINE_LIST_FILE`. The linker script is generated from [preenfm3_2MB.ld](../firmware/preenfm3_2MB.ld) with the app region cut to 896 KB (1 MB minus the 128 KB bootloader), so the link fails if the image does not fit. `DRUM909_NO_RIDE_NO_CRASH` removes the ride and crash samples from flash, their editor page and their MIDI notes; the hi-hat stays. Parameter layout is unchanged, so presets stay compatible with the full build.
+
 The default `Release` build uses:
 
 ```cmake

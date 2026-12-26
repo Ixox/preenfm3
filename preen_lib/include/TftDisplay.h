@@ -53,6 +53,9 @@ enum {
 #define TFT_HEIGHT          320
 #define TFT_DIRTY_WORDS     ((TFT_HEIGHT + 31) / 32)
 #define TFT_MAX_BAND_HEIGHT 128
+// Minimum quiet time between the end of a push and the start of the next one:
+// back to back pushes are suspected to make the panel miss a band.
+#define TFT_PUSH_GAP_MS 1
 
 #define RAM_D1_SECTION        __attribute__((section(".ram_d1")))
 #define DMA2D_POSITION_NLR_PL (uint32_t)POSITION_VAL(DMA2D_NLR_PL) /*!< Required left shift to set pixels per lines value */
@@ -122,6 +125,14 @@ enum TFT_COLOR {
     COLOR_BROWN,
     COLOR_BROWN_LIGHT,
 
+    // One per instrument, in order
+    COLOR_INSTRUMENT_1,
+    COLOR_INSTRUMENT_2,
+    COLOR_INSTRUMENT_3,
+    COLOR_INSTRUMENT_4,
+    COLOR_INSTRUMENT_5,
+    COLOR_INSTRUMENT_6,
+
     NUMBER_OF_TFT_COLORS
 };
 
@@ -183,7 +194,6 @@ public:
     virtual ~TftDisplay();
     void init(TftAlgo* tftAlgo);
 
-    void ticTimer(bool checkDisplayPower);
     void processActions(uint8_t maxSteps);
     virtual void additionalActions() {};
 
@@ -287,11 +297,6 @@ public:
     void drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, const MeterColors& colors, float volume, bool isComp,
                          float gr, float thresholdDb, bool vertical = false);
 
-    bool mustBeReset() {
-        return tftMustBeReset_;
-    }
-    void reset();
-
 protected:
     int8_t oscilloYValue_[OSCILLO_MAX_WIDTH];
     int8_t oscilloSmoothedY_[OSCILLO_MAX_WIDTH];
@@ -325,7 +330,6 @@ private:
 
     uint32_t lastOscilloSaturateTic_;
     bool oscilloEnabled_ = false;
-    uint32_t tftGetStatusMillis_;
     uint8_t* fgBigChars_;
     uint8_t* fgSmallChars_;
     uint8_t* fgOscillo_;
@@ -362,13 +366,10 @@ private:
     bool bHasJustBeenCleared_;
 
     volatile bool pushToTftInProgress_;
+    volatile uint32_t pushEndMillis_;
     uint16_t pushingY0_;
     uint16_t pushingY1_;
 
-    // 3 bytes to deal with power status
-    uint8_t status_[4];
-    // Set to true if there is a TFT problem
-    bool tftMustBeReset_;
     uint8_t waitCycle_;
 };
 

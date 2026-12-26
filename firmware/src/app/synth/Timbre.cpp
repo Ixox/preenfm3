@@ -426,15 +426,19 @@ void Timbre::setEngine(SynthEngineType engine) {
     engineImpl_ = SynthEngineFactory::get(engine_, timbreNumber_);
 
     // The new engine must not inherit the previous one's timbre-wide settings.
+    resetSharedSettings();
+    setNewPresetName();
+
+    engineImpl_->afterNewParamsLoad();
+    clampVoicesToEngineMax();
+}
+
+void Timbre::resetSharedSettings() {
     sharedParams().engineArp1 = preenMainPreset.engineArp1;
     sharedParams().engineArp2 = preenMainPreset.engineArp2;
     sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
     sharedParams().effect1 = preenMainPreset.effect1;
     sharedParams().effect2 = preenMainPreset.effect2;
-    setNewPresetName();
-
-    engineImpl_->afterNewParamsLoad();
-    clampVoicesToEngineMax();
 }
 
 void Timbre::clampVoicesToEngineMax() {

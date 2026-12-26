@@ -20,14 +20,14 @@
 
 #include "Common.h"
 #include "ScreenTypes.h"
+#include "TftDisplay.h"
 
 class SynthState;
-class TftDisplay;
 
 // Mixer layout: first row Y and row pitch. Shared with ScreenCoordinator, which
 // draws the per-timbre note indicator inside a row.
-#define Y_MIXER           80
-#define HEIGHT_MIXER_LINE 28
+#define Y_MIXER           62
+#define HEIGHT_MIXER_LINE 34
 
 // Mixer struct
 
@@ -70,6 +70,13 @@ public:
     // Main loop only: repaint every row's value from the mixer state.
     void refreshAllRows();
     bool getMeterGeometry(int timbre, Rect& rect);
+    // Last refresh step to run when the selected instrument changes.
+    int getTimbreRefreshEnd();
+    bool isMixPage();
+    bool isGlobalPage();
+    // All, Inst, Midi and Scala: one row per instrument.
+    bool isRowPage();
+    void drawInstrumentNumber(int timbre, bool playing);
     void refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus);
     void slowTick();
     void newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, float newValue, int& refreshStatus);
@@ -84,6 +91,7 @@ public:
     }
 
     void refreshInstrument(int instrument) {
+        // On the Mix page the step also redraws the name of the selected instrument.
         refresh(19 - instrument, 19 - instrument);
     }
 
@@ -101,13 +109,36 @@ public:
 
 private:
     void refreshMixerRowGlobalOptions(int page, int row);
+    void editValue(int instrument, const Pfm3MixerButtonStateParam* buttonStateParam, uint8_t mixerValueType, int ticks);
+    void drawMixRow(int timbre, int currentTimbre);
+    void drawMixOpenRow(int timbre);
+    int getMixRowY(int timbre);
+    int getMixCellY(int cell);
+    void drawMixCell(int cell);
+    void drawMixCellValue(int cell);
     void displayMixerValueInteger(int timbre, int value);
+    void drawEditRow(int timbre, int currentTimbre);
+    void drawEditRowValue(int timbre);
+    void drawHeaderTitle(const char* title);
+    void drawMixRowValue(int timbre);
+    void drawMixCellName(int cell);
+    void setMixColumn(int cell);
+    // 0: mix settings, 1: MIDI settings.
+    int getMixState();
+    void formatValue(int timbre, int valueType, char* text, bool& warning);
+    TFT_COLOR getValueColor(int counterIndex, bool inactive, bool warning);
+    void drawCentered(int left, int y, int width, const char* text, TFT_COLOR color, TFT_COLOR background);
+    void setValueCursor(int timbre, int textWidth, int textHeight);
+    bool isValueInactive(int timbre, int valueType);
+    TFT_COLOR valueBoxColor_;
     TftDisplay* tft_;
     SynthState* synthState_;
     uint8_t valueChangedCounter_[NUMBER_OF_TIMBRES];
     int* refreshStatusP_;
     int* endRefreshStatusP_;
     bool reverbParamVisible_;
+    // Mix page: the setting listed for the six instruments, per state.
+    uint8_t mixColumn_[2];
 };
 
 #endif

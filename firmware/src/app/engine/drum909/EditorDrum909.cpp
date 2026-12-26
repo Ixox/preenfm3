@@ -76,82 +76,107 @@ static void printName(FirmwareTftDisplay* tft, const char* name) {
     }
 }
 
+// Short names telling apart the voices that share a Mix page.
+static const char* mixParamName(int context, const char* name) {
+    const bool pan = strcmp(name, "Pan") == 0;
+    switch (context) {
+    case DR_LT:
+        return pan ? "LoPan" : "LoLvl";
+    case DR_MT:
+        return pan ? "MidPan" : "MidLvl";
+    case DR_HT:
+        return pan ? "HiPan" : "HiLvl";
+    case DR_RS:
+        return pan ? "RsPan" : "RsLvl";
+    case DR_CP:
+        return pan ? "CpPan" : "CpLvl";
+    case DR_CH:
+        return pan ? "ChPan" : "ChLvl";
+    case DR_OH:
+        return pan ? "OhPan" : "OhLvl";
+    case DR_CR:
+        return pan ? "CrPan" : "CrLvl";
+    case DR_RD:
+        return pan ? "RdPan" : "RdLvl";
+    default:
+        return name;
+    }
+}
+
 // clang-format off
 static const struct EditorPageState bd0State = {
     "Bass Drum 1/2",
     { BUTTON_SIMPLE_PARAM(0, DR_BD), BUTTON_SIMPLE_PARAM(1, DR_BD), BUTTON_SIMPLE_PARAM(2, DR_BD),
-      BUTTON_SIMPLE_PARAM(3, DR_BD), BUTTON_SIMPLE_PARAM(4, DR_BD), BUTTON_SIMPLE_PARAM(5, DR_BD) }
+      BUTTON_SIMPLE_PARAM(4, DR_BD), BUTTON_SIMPLE_PARAM(5, DR_BD), BUTTON_SIMPLE_PARAM(6, DR_BD) }
 };
 static const struct EditorPageState bd1State = {
     "Bass Drum 2/2",
-    { BUTTON_SIMPLE_PARAM(6, DR_BD), BUTTON_SIMPLE_PARAM(7, DR_BD), BUTTON_EMPTY(),
+    { BUTTON_SIMPLE_PARAM(7, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY(),
       BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState sd0State = {
-    "Snare Drum 1/2",
+    "Snare Drum",
     { BUTTON_SIMPLE_PARAM(0, DR_SD), BUTTON_SIMPLE_PARAM(1, DR_SD), BUTTON_SIMPLE_PARAM(2, DR_SD),
-      BUTTON_SIMPLE_PARAM(3, DR_SD), BUTTON_SIMPLE_PARAM(4, DR_SD), BUTTON_SIMPLE_PARAM(5, DR_SD) }
-};
-static const struct EditorPageState sd1State = {
-    "Snare Drum 2/2",
-    { BUTTON_SIMPLE_PARAM(6, DR_SD), BUTTON_EMPTY(), BUTTON_EMPTY(),
-      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
+      BUTTON_SIMPLE_PARAM(3, DR_SD), BUTTON_SIMPLE_PARAM(5, DR_SD), BUTTON_SIMPLE_PARAM(6, DR_SD) }
 };
 
 static const struct EditorPageState lt0State = {
     "Low Tom",
-    { BUTTON_SIMPLE_PARAM(0, DR_LT), BUTTON_SIMPLE_PARAM(1, DR_LT), BUTTON_SIMPLE_PARAM(2, DR_LT),
-      BUTTON_SIMPLE_PARAM(3, DR_LT), BUTTON_SIMPLE_PARAM(4, DR_LT), BUTTON_SIMPLE_PARAM(5, DR_LT) }
+    { BUTTON_SIMPLE_PARAM(0, DR_LT), BUTTON_SIMPLE_PARAM(1, DR_LT), BUTTON_SIMPLE_PARAM(3, DR_LT),
+      BUTTON_SIMPLE_PARAM(4, DR_LT), BUTTON_SIMPLE_PARAM(5, DR_LT), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState mt0State = {
     "Mid Tom",
-    { BUTTON_SIMPLE_PARAM(0, DR_MT), BUTTON_SIMPLE_PARAM(1, DR_MT), BUTTON_SIMPLE_PARAM(2, DR_MT),
-      BUTTON_SIMPLE_PARAM(3, DR_MT), BUTTON_SIMPLE_PARAM(4, DR_MT), BUTTON_SIMPLE_PARAM(5, DR_MT) }
+    { BUTTON_SIMPLE_PARAM(0, DR_MT), BUTTON_SIMPLE_PARAM(1, DR_MT), BUTTON_SIMPLE_PARAM(3, DR_MT),
+      BUTTON_SIMPLE_PARAM(4, DR_MT), BUTTON_SIMPLE_PARAM(5, DR_MT), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState ht0State = {
     "High Tom",
-    { BUTTON_SIMPLE_PARAM(0, DR_HT), BUTTON_SIMPLE_PARAM(1, DR_HT), BUTTON_SIMPLE_PARAM(2, DR_HT),
-      BUTTON_SIMPLE_PARAM(3, DR_HT), BUTTON_SIMPLE_PARAM(4, DR_HT), BUTTON_SIMPLE_PARAM(5, DR_HT) }
+    { BUTTON_SIMPLE_PARAM(0, DR_HT), BUTTON_SIMPLE_PARAM(1, DR_HT), BUTTON_SIMPLE_PARAM(3, DR_HT),
+      BUTTON_SIMPLE_PARAM(4, DR_HT), BUTTON_SIMPLE_PARAM(5, DR_HT), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState rs0State = {
     "Rimshot",
-    { BUTTON_SIMPLE_PARAM(0, DR_RS), BUTTON_SIMPLE_PARAM(1, DR_RS), BUTTON_SIMPLE_PARAM(2, DR_RS),
-      BUTTON_SIMPLE_PARAM(3, DR_RS), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(1, DR_RS), BUTTON_SIMPLE_PARAM(2, DR_RS), BUTTON_SIMPLE_PARAM(3, DR_RS),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState cp0State = {
     "Clap",
-    { BUTTON_SIMPLE_PARAM(0, DR_CP), BUTTON_SIMPLE_PARAM(1, DR_CP), BUTTON_SIMPLE_PARAM(2, DR_CP),
-      BUTTON_SIMPLE_PARAM(3, DR_CP), BUTTON_SIMPLE_PARAM(4, DR_CP), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(1, DR_CP), BUTTON_SIMPLE_PARAM(2, DR_CP), BUTTON_SIMPLE_PARAM(3, DR_CP),
+      BUTTON_SIMPLE_PARAM(4, DR_CP), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState ch0State = {
     "Closed Hat",
-    { BUTTON_SIMPLE_PARAM(0, DR_CH), BUTTON_SIMPLE_PARAM(1, DR_CH), BUTTON_SIMPLE_PARAM(2, DR_CH),
-      BUTTON_SIMPLE_PARAM(3, DR_CH), BUTTON_SIMPLE_PARAM(4, DR_CH), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(0, DR_CH), BUTTON_SIMPLE_PARAM(2, DR_CH), BUTTON_SIMPLE_PARAM(3, DR_CH),
+      BUTTON_SIMPLE_PARAM(4, DR_CH), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState oh0State = {
     "Open Hat",
-    { BUTTON_SIMPLE_PARAM(0, DR_OH), BUTTON_SIMPLE_PARAM(1, DR_OH), BUTTON_SIMPLE_PARAM(2, DR_OH),
-      BUTTON_SIMPLE_PARAM(3, DR_OH), BUTTON_SIMPLE_PARAM(4, DR_OH), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(0, DR_OH), BUTTON_SIMPLE_PARAM(2, DR_OH), BUTTON_SIMPLE_PARAM(3, DR_OH),
+      BUTTON_SIMPLE_PARAM(4, DR_OH), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
+#ifndef DRUM909_NO_RIDE_NO_CRASH
 static const struct EditorPageState cr0State = {
     "Crash",
-    { BUTTON_SIMPLE_PARAM(0, DR_CR), BUTTON_SIMPLE_PARAM(1, DR_CR), BUTTON_SIMPLE_PARAM(2, DR_CR),
-      BUTTON_SIMPLE_PARAM(3, DR_CR), BUTTON_SIMPLE_PARAM(4, DR_CR), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(0, DR_CR), BUTTON_SIMPLE_PARAM(2, DR_CR), BUTTON_SIMPLE_PARAM(3, DR_CR),
+      BUTTON_SIMPLE_PARAM(4, DR_CR), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState rd0State = {
     "Ride",
-    { BUTTON_SIMPLE_PARAM(0, DR_RD), BUTTON_SIMPLE_PARAM(1, DR_RD), BUTTON_SIMPLE_PARAM(2, DR_RD),
-      BUTTON_SIMPLE_PARAM(3, DR_RD), BUTTON_SIMPLE_PARAM(4, DR_RD), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(0, DR_RD), BUTTON_SIMPLE_PARAM(2, DR_RD), BUTTON_SIMPLE_PARAM(3, DR_RD),
+      BUTTON_SIMPLE_PARAM(4, DR_RD), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
+
+#endif
 
 static const struct EditorPageState kitState = {
     "Kit properties",
@@ -163,7 +188,7 @@ static const struct EditorPageButton bdButton = {
     "BD", BUTTONID_ENGINE_PAGE_1, 2, { &bd0State, &bd1State }
 };
 static const struct EditorPageButton sdButton = {
-    "Snare", BUTTONID_ENGINE_PAGE_2, 2, { &sd0State, &sd1State }
+    "Snare", BUTTONID_ENGINE_PAGE_2, 1, { &sd0State }
 };
 static const struct EditorPageButton tomButton = {
     "Tom", BUTTONID_ENGINE_PAGE_3, 3, { &lt0State, &mt0State, &ht0State }
@@ -177,6 +202,7 @@ static const struct EditorPageButton hatButton = {
 static const struct EditorPageButton kitButton = {
     "Kit", BUTTONID_ENGINE_PAGE_6, 1, { &kitState }
 };
+#ifndef DRUM909_NO_RIDE_NO_CRASH
 static const struct EditorPageButton rideButton = {
     "Ride", BUTTONID_ENGINE_PAGE_7, 2, { &cr0State, &rd0State }
 };
@@ -186,6 +212,78 @@ static const struct EditorMenu drum909Menu = {
     6,
     { &bdButton, &sdButton, &tomButton, &percButton, &hatButton, &rideButton }
 };
+#else
+static const struct EditorMenu drum909Menu = {
+    "Parts",
+    5,
+    { &bdButton, &sdButton, &tomButton, &percButton, &hatButton }
+};
+#endif
+// Mix pages: level on the top row, pan on the bottom row.
+static const struct EditorPageState mixBdState = {
+    "Bass Drum Mix",
+    { BUTTON_SIMPLE_PARAM(3, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY(),
+      BUTTON_SIMPLE_PARAM(10, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY() }
+};
+static const struct EditorPageState mixSdState = {
+    "Snare Mix",
+    { BUTTON_SIMPLE_PARAM(4, DR_SD), BUTTON_EMPTY(), BUTTON_EMPTY(),
+      BUTTON_SIMPLE_PARAM(9, DR_SD), BUTTON_EMPTY(), BUTTON_EMPTY() }
+};
+static const struct EditorPageState mixTomState = {
+    "Tom Mix",
+    { BUTTON_SIMPLE_PARAM(2, DR_LT), BUTTON_SIMPLE_PARAM(2, DR_MT), BUTTON_SIMPLE_PARAM(2, DR_HT),
+      BUTTON_SIMPLE_PARAM(8, DR_LT), BUTTON_SIMPLE_PARAM(8, DR_MT), BUTTON_SIMPLE_PARAM(8, DR_HT) }
+};
+static const struct EditorPageState mixPercState = {
+    "Perc Mix",
+    { BUTTON_SIMPLE_PARAM(0, DR_RS), BUTTON_SIMPLE_PARAM(0, DR_CP), BUTTON_EMPTY(),
+      BUTTON_SIMPLE_PARAM(6, DR_RS), BUTTON_SIMPLE_PARAM(7, DR_CP), BUTTON_EMPTY() }
+};
+static const struct EditorPageState mixHatState = {
+    "Hat Mix",
+    { BUTTON_SIMPLE_PARAM(1, DR_CH), BUTTON_SIMPLE_PARAM(1, DR_OH), BUTTON_EMPTY(),
+      BUTTON_SIMPLE_PARAM(7, DR_CH), BUTTON_SIMPLE_PARAM(7, DR_OH), BUTTON_EMPTY() }
+};
+#ifndef DRUM909_NO_RIDE_NO_CRASH
+static const struct EditorPageState mixRideState = {
+    "Ride Mix",
+    { BUTTON_SIMPLE_PARAM(1, DR_CR), BUTTON_SIMPLE_PARAM(1, DR_RD), BUTTON_EMPTY(),
+      BUTTON_SIMPLE_PARAM(7, DR_CR), BUTTON_SIMPLE_PARAM(7, DR_RD), BUTTON_EMPTY() }
+};
+#endif
+
+static const struct EditorPageButton mixBdButton = {
+    "BD", BUTTONID_ENGINE_PAGE_8, 1, { &mixBdState }
+};
+static const struct EditorPageButton mixSdButton = {
+    "Snare", BUTTONID_ENGINE_PAGE_9, 1, { &mixSdState }
+};
+static const struct EditorPageButton mixTomButton = {
+    "Tom", BUTTONID_ENGINE_PAGE_10, 1, { &mixTomState }
+};
+static const struct EditorPageButton mixPercButton = {
+    "Perc", BUTTONID_ENGINE_PAGE_11, 1, { &mixPercState }
+};
+static const struct EditorPageButton mixHatButton = {
+    "Hat", BUTTONID_ENGINE_PAGE_12, 1, { &mixHatState }
+};
+#ifndef DRUM909_NO_RIDE_NO_CRASH
+static const struct EditorPageButton mixRideButton = {
+    "Ride", BUTTONID_ENGINE_PAGE_13, 1, { &mixRideState }
+};
+static const struct EditorMenu drum909MixMenu = {
+    "Mix",
+    6,
+    { &mixBdButton, &mixSdButton, &mixTomButton, &mixPercButton, &mixHatButton, &mixRideButton }
+};
+#else
+static const struct EditorMenu drum909MixMenu = {
+    "Mix",
+    5,
+    { &mixBdButton, &mixSdButton, &mixTomButton, &mixPercButton, &mixHatButton }
+};
+#endif
 static const struct EditorMenu drum909KitMenu = {
     "Kit",
     1,
@@ -194,10 +292,6 @@ static const struct EditorMenu drum909KitMenu = {
 // clang-format on
 
 EditorDrum909::EditorDrum909() {
-    theme_.headerBackground = COLOR_ORANGE;
-    theme_.headerInstrumentColor = COLOR_BLACK;
-    theme_.headerPresetName = COLOR_BLACK;
-
     theme_.titleBackgroundColor = COLOR_ORANGE;
     theme_.titleTextColor = COLOR_BLACK;
 
@@ -260,13 +354,16 @@ const struct EditorMenu* EditorDrum909::getEngineMenu(int page) const {
         return &drum909Menu;
     }
     if (page == 1) {
+        return &drum909MixMenu;
+    }
+    if (page == 2) {
         return &drum909KitMenu;
     }
     return nullptr;
 }
 
 int EditorDrum909::getCommonPage(int page) const {
-    if (page == 2) {
+    if (page == 3) {
         return COMMON_PAGE_ARP_FX;
     }
     return COMMON_PAGE_NONE;
@@ -300,7 +397,6 @@ void EditorDrum909::drawEditorButton(int button, const struct EditorMenu* editMe
 
 void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
                                        const struct EditorPageButton* page) {
-    (void)editMenu;
     (void)page;
 
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
@@ -311,7 +407,7 @@ void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const
     const int width = (button % 3 == 2) ? 5 : 7;
     const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909_param(slot.context, slot.id) : nullptr;
     if (desc != nullptr) {
-        printParamName(tft_, desc->name, width);
+        printParamName(tft_, editMenu == &drum909MixMenu ? mixParamName(slot.context, desc->name) : desc->name, width);
     } else {
         for (int i = 0; i < width; i++) {
             tft_->print(' ');

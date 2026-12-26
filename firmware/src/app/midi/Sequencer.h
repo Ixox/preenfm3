@@ -32,7 +32,14 @@ class ScreenSequencer;
 struct SeqPattern {
     uint8_t assignment[NUMBER_OF_TIMBRES]; // sequence index per instrument (0..19)
     uint8_t nameIndex;                     // index into kPatternNames
+    uint8_t next;                          // 0 = loop, else 1 + pattern played after this one
+    uint8_t loops;                         // plays before going to next, 0 = 1
 };
+
+#define SEQ_MAX_PATTERN_LOOPS 4
+
+// When a pattern picked while playing takes over. Saved: 0 must stay the default.
+enum SeqChangeMode { SEQ_CHANGE_BAR = 0, SEQ_CHANGE_NOW, SEQ_CHANGE_SEQ, SEQ_CHANGE_COUNT };
 
 // Metronome click. The first five fields are saved with the sequence, the gate
 // fields are transient and describe the click currently sounding.
@@ -144,6 +151,8 @@ public:
         midiClockTimer_ = 0;
         // Force the first beat to be detected whatever the previous one was.
         lastBeat_ = 0xffff;
+        boundaryTimer_ = 0;
+        loopCount_ = 0;
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             instrumentStepIndex_[i] = 0;
             instrumentStepFirst_[i] = true;
@@ -186,11 +195,12 @@ public:
     // Window edits: applied to every tie run that overlaps [first, last), so a
     // large cursor edits all the blocks under it. A run that starts before the
     // window is edited whole. They return false when nothing moved.
+    // base: the values before the relative edit, one per step of the cursor's bar.
     bool changeWindowNotes(int instrument, int first, int last, int ticks);
-    bool changeWindowVelocity(int instrument, int first, int last, int ticks);
-    bool changeWindowMicroTiming(int instrument, int first, int last, int ticks);
-    bool changeWindowGate(int instrument, int first, int last, int ticks);
-    bool changeWindowProbability(int instrument, int first, int last, int ticks);
+    bool changeWindowVelocity(int instrument, int first, int last, int delta, const uint8_t* base);
+    bool changeWindowMicroTiming(int instrument, int first, int last, int delta, const uint8_t* base);
+    bool changeWindowGate(int instrument, int first, int last, int delta, const uint8_t* base);
+    bool changeWindowProbability(int instrument, int first, int last, int delta, const uint8_t* base);
     uint64_t getStepData(int instrument, int stepCursor);
 
     uint8_t stepGate(int sequence, int step);
@@ -255,6 +265,9 @@ public:
     uint8_t getBeat() {
         return ((current16bitTimer_ >> BITS_PER_BEAT) & 0x3) + 1;
     }
+    uint16_t getTimerPosition() {
+        return current16bitTimer_;
+    }
     uint8_t getTempo() {
         return tempo_;
     }
@@ -294,7 +307,29 @@ public:
 
     void setExternalClock(bool enable);
 
+    // Whole sequence access (USB console). data: MAX_STEPS * 8 bytes, nullptr clears.
+    void writeSequence(int sequence, const uint8_t* data);
+    const uint8_t* getSequenceData(int sequence);
+    void setPatternAssignment(int slot, const uint8_t* assignment);
+    const SeqPattern& getPattern(int slot) {
+        return patterns_[slot];
+    }
+    void refreshDisplay();
+
     void stepClearAll(int instrument);
+
+    // One level of undo on the steps of one sequence. Edits sharing the same key
+    // are taken back together.
+    void saveUndo(int sequence, uint32_t key);
+    uint32_t newUndoKey() {
+        return ++undoCounter_;
+    }
+    void clearUndo() {
+        undoSequence_ = -1;
+    }
+    // Swaps the saved copy with the sequence: called again, it redoes. Returns
+    // the sequence, or -1 if there is nothing to undo.
+    int undo(bool& redone);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
     void copySequence(int instrument, int startStep, int count);
@@ -309,11 +344,44 @@ public:
     int getCurrentPattern() {
         return currentPattern_;
     }
+    // Completed plays of the current pattern, before it chains to the next one.
+    int getLoopCount() {
+        return loopCount_;
+    }
+    uint8_t getPatternNameIndex(int slot) {
+        return patterns_[slot].nameIndex;
+    }
+    // The pattern shown and edited: the one waiting to play, else the current one.
+    int getSelectedPattern() {
+        int pending = pendingPattern_;
+        return pending >= 0 ? pending : currentPattern_;
+    }
+    bool isPatternPending() {
+        return pendingPattern_ >= 0;
+    }
     uint8_t getCurrentPatternNameIndex() {
-        return patterns_[currentPattern_].nameIndex;
+        return patterns_[getSelectedPattern()].nameIndex;
     }
     void setCurrentPatternNameIndex(uint8_t nameIndex) {
-        patterns_[currentPattern_].nameIndex = nameIndex;
+        patterns_[getSelectedPattern()].nameIndex = nameIndex;
+    }
+    int getPatternNext(int slot) {
+        return patterns_[slot].next == 0 ? slot : patterns_[slot].next - 1;
+    }
+    void setPatternNext(int slot, int next) {
+        patterns_[slot].next = (next == slot) ? 0 : (uint8_t)(next + 1);
+    }
+    int getPatternLoops(int slot) {
+        return patterns_[slot].loops == 0 ? 1 : patterns_[slot].loops;
+    }
+    void setPatternLoops(int slot, int loops) {
+        patterns_[slot].loops = (uint8_t)(loops < 1 ? 1 : (loops > SEQ_MAX_PATTERN_LOOPS ? SEQ_MAX_PATTERN_LOOPS : loops));
+    }
+    SeqChangeMode getChangeMode() {
+        return (SeqChangeMode)changeMode_;
+    }
+    void setChangeMode(SeqChangeMode mode) {
+        changeMode_ = (uint8_t)mode;
     }
 
     StepSeqValue* stepGetSequence(int instrument);
@@ -406,7 +474,9 @@ private:
     uint16_t instrumentGateOffTimer_[NUMBER_OF_TIMBRES];
     bool instrumentGatePending_[NUMBER_OF_TIMBRES];
     bool instrumentStepSounded_[NUMBER_OF_TIMBRES];
-    uint8_t instrumentGateNotes_[NUMBER_OF_TIMBRES][3];
+    // Pitches actually sent to the synth and not released yet, transpose included
+    // (0 = none). Note-offs never re-read the step: it can change while it sounds.
+    int16_t instrumentSoundingNotes_[NUMBER_OF_TIMBRES][3];
     uint8_t instrumentStepPass_[NUMBER_OF_TIMBRES];
     // Micro-timing + ratchet hit scheduling
     uint16_t instrumentStepStartTimer_[NUMBER_OF_TIMBRES];
@@ -440,6 +510,22 @@ private:
     SeqPattern patternClipboard_;
     bool patternClipboardValid_;
     uint8_t currentPattern_;
+    volatile int8_t pendingPattern_; // -1 = none
+    uint8_t changeMode_;             // SeqChangeMode
+    uint16_t boundaryTimer_;         // previous tick, to detect bar and pattern ends
+    uint8_t loopCount_;              // completed plays of the current pattern
+    uint16_t patternMask();
+    void checkPatternChange();
+    void switchPattern(int slot, bool fromStart);
+    void releaseSequencerNotes(int instrument);
+    void releaseSoundingNotes(int instrument);
+    StepSeqValue undoSteps_[MAX_STEPS];
+    int8_t undoSequence_;
+    bool undoActivated_;
+    bool undoIsRedo_;
+    uint32_t undoKey_;
+    uint32_t undoCounter_;
+    uint32_t liveTake_;
     void loadCurrentPatternIntoLive();
     void resetPatternsToDefault();
 };

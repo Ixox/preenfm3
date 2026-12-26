@@ -22,7 +22,6 @@
 #include "ConfigurationFile.h"
 #include "DX7SysexFile.h"
 #include "FileSystemUtils.h"
-#include "PPMImage.h"
 #include "PatchBank.h"
 #include "ScalaFile.h"
 #include "SequenceBank.h"
@@ -59,11 +58,6 @@ public:
     FileSystemUtils* getFileSystemUtils() {
         return &fsu_;
     }
-#if PPMIMAGE_ENABLE
-    PPMImage* getPPMImage() {
-        return &ppmImage_;
-    };
-#endif
     SequenceBank* getSequenceBank() {
         return &sequenceBank_;
     };
@@ -78,9 +72,6 @@ private:
     DX7SysexFile dx7SysexFile_;
     PatchBank patchBank_;
     ScalaFile scalaFile_;
-#if PPMIMAGE_ENABLE
-    PPMImage ppmImage_;
-#endif
     SequenceBank sequenceBank_;
 #else
 #endif

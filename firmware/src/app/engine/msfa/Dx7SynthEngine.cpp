@@ -432,7 +432,7 @@ void Dx7SynthEngine::renderVoice(Voice* voice) {
     }
 }
 
-void Dx7SynthEngine::loadNewPreset() {
+void Dx7SynthEngine::initNewPreset() {
     memcpy(program_[timbreNumber_], dx7InitVoice, DX7_PROGRAM_SIZE);
     afterNewParamsLoad();
 }

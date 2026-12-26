@@ -36,6 +36,9 @@ enum SeqPage {
     SEQ_PAGE_COUNT
 };
 
+// Note name with its octave: "C-4", "F#-2". buf holds 5 characters.
+void formatNote(char* buf, int midiNote);
+
 class ScreenSequencer {
 public:
     ScreenSequencer();
@@ -59,17 +62,10 @@ public:
         refreshStatusP_ = refreshStatus;
         endRefreshStatusP_ = endRefreshStatus;
     }
-    void refresh(int startRefreshStatus, int endRefreshStatus) {
-        // if we're already refreshing we keep the endRefreshStatus
-        int rs = *refreshStatusP_;
-        int ers = *endRefreshStatusP_;
-        if (unlikely(rs != 0)) {
-            *endRefreshStatusP_ = MIN(ers, endRefreshStatus);
-        } else {
-            *endRefreshStatusP_ = endRefreshStatus;
-        }
-        *refreshStatusP_ = startRefreshStatus;
-    }
+    // From an interrupt the request is only recorded: see mainLoopTask().
+    void refresh(int startRefreshStatus, int endRefreshStatus);
+    // Main loop: does the drawing requested by the sequencer interrupts.
+    void mainLoopTask();
 
     // The sequencer screen is the visible one.
     bool visible() const;
@@ -78,6 +74,9 @@ public:
     bool isStepRecording() const;
     // The current instrument has its REC armed
     bool isRecordArmed() const;
+    bool isCurrentMuted() const;
+    // The instrument LED shows the mute state
+    void muteChanged();
 
     void refreshAllInstruments() {
         if (visible() && seqPage_ == SEQ_PAGE_TRACK) {
@@ -131,11 +130,18 @@ private:
     void refreshStepSequencerByStep(int instrument, int& refreshStatus, int& endRefreshStatus);
     void refreshTrackByStep(int instrument, int& refreshStatus, int& endRefreshStatus);
     void refreshOtherPage(int instrument, int& refreshStatus, int& endRefreshStatus);
-    void drawGroovePage(int instrument);
-    void drawSeqPage(int instrument);
-    void drawPatternPage(int instrument);
-    void drawHelpPage();
-    void drawPatternLine();
+    // The two blocks are drawn in separate refresh steps.
+    void drawGroovePage(int instrument, bool bottom);
+    void drawSeqPage(int instrument, bool bottom);
+    void drawPatternPage(bool bottom);
+    void drawHelpPage(int step);
+    void drawHeaderClock();
+    void drawHeaderPattern();
+    uint32_t headerKey() const;
+    void drawTrackRow(int instrument, int inst);
+    void drawTrackStrip(int inst);
+    void drawStepPosition();
+    void drawTrackCells(int instrument);
     void drawGrooveValue(int instrument, int encoder);
     void drawSeqValue(int instrument, int encoder);
     void drawSeqDefaultsValue(int encoder);
@@ -152,6 +158,7 @@ private:
     void drawCursorColumn(int step);
     void drawPlayheadColumn(int step);
     void redrawStepBand(int row);
+    void clearStepBand(int instrument, int row);
     void syncPlayhead();
     int stepBlockHeight(int barH, int velocity);
     void drawStepBlock(int x, int baseline, int width, int blockH, bool chord, bool mayDrop, int gateLineX, int gateLineW);
@@ -180,6 +187,10 @@ private:
     void checkStepDeltas();
     void resetStepDeltas();
     void displayPopup(int color, const char* text, uint8_t length);
+    void undo();
+    void saveStepUndo(int instrument, int encoder);
+    void showPopup(const char* text);
+    void drawPopupBox(int color, const char* text, uint8_t length, int y);
     void drawStepReadout();
     void drawRowFrame(int instrument, int row);
     void redrawRowBlocks(int row);
@@ -212,6 +223,23 @@ private:
     int stepDeltaSize_;
     uint8_t stepDeltaState_;
     int stepDeltaSeq_;
+    // Values of the cursor's bar before the current relative edit, and the
+    // encoder they belong to (-1 = none).
+    uint8_t stepBase_[32];
+    int8_t stepBaseEncoder_;
+    // Only the main loop may feed the TFT action ring.
+    // Volume shown in the Track page cell.
+    float drawnVolume_;
+    // Slow ticks before the undo popup closes, 0 = not shown.
+    uint8_t popupTicks_;
+    // Popup to draw once the refresh in flight is over, empty if none.
+    char popupText_[12];
+    uint32_t headerKey_;
+    // 1/8 column of the Track page beat bar cursor.
+    int beatColumn_;
+    volatile uint32_t pendingDraw_;
+    volatile int pendingFirstStep_;
+    volatile int pendingLastStep_;
 };
 
 #endif

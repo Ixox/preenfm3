@@ -70,8 +70,6 @@ Sequencer sequencer;
 // Set by the audio ISR when a timbre clips; the main loop shows the CLIPPING
 // popup naming it. One bit per timbre.
 uint8_t saturatedOutput = 0;
-int ili9341NumberOfErrorsOnScreen = 0;
-int ili9341NumberOfErrors = 0;
 
 // Sized for a whole SysEx message, not for a 3-byte note. The decoder is fed
 // from the audio ISR and the bytes arrive in one burst, so a 64-byte ring
@@ -91,7 +89,6 @@ extern "C" {
 #endif
 #include "preenfm3lib.h"
 
-volatile bool readyForTFT = false;
 uint32_t tftCpt = 0;
 uint32_t oscilloMillis = 1;
 uint32_t cpuUsageMillis = 1;
@@ -143,9 +140,6 @@ void preenfm3Init() {
 
     timbreSamples = synth.getTimbre(synthState.getCurrentTimbre())->getSampleBlock();
 
-    // Let's start main tft refresh loop
-    readyForTFT = true;
-
     // Prepare Screen before turning on the backlight. It's nicer.
     if (erreurSD == 0) {
         while (fmDisplay3.needRefresh() || tft.getNumberOfPendingActions() > 0) {
@@ -165,7 +159,6 @@ void preenfm3Init() {
         tft.print((int)erreurSD);
         tft.print("#");
     }
-    // For tft.ticTimer
     HAL_Delay(400);
 
     // the TFT should be ready, we can turn on the led backlight
@@ -188,7 +181,7 @@ void preenfm3Init() {
 
 // Main loop (thread mode): runs continuously, no fixed period. Handles work
 // that may take variable time or can be deferred: MIDI async actions, encoder
-// actions, UI refresh, oscillo, TFT reset/reinit and tft.processActions().
+// actions, UI refresh, oscillo, and tft.processActions().
 // Some tasks self-pace with HAL_GetTick() (oscillo every 125 ms, CPU display
 // every 1 s). Audio does not run here; it runs from the SAI DMA IRQ.
 void preenfm3Loop() {
@@ -274,22 +267,6 @@ void preenfm3Loop() {
             oscilloMillis = currentMillis;
         }
 
-        if (synthState.fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1) {
-            // Detect TFT errors
-            if (unlikely(tft.mustBeReset())) {
-                tft.reset();
-                fmDisplay3.setRefreshStatus(21);
-                ili9341NumberOfErrors++;
-            }
-
-            if (ili9341NumberOfErrors != ili9341NumberOfErrorsOnScreen || tftHasJustBeenCleared) {
-                ili9341NumberOfErrorsOnScreen = ili9341NumberOfErrors;
-                tft.setCharColor(COLOR_GRAY);
-                tft.setCursorInPixel(5, 25);
-                tft.printSmallChar(ili9341NumberOfErrors);
-            }
-        }
-
         if (unlikely((currentMillis - meterMillis) >= 25)) {
             meterMillis = currentMillis;
             fmDisplay3.refreshMeter();
@@ -315,16 +292,11 @@ void preenfm3Loop() {
 //                     encoders        every 2 ms
 //                     sequencer       every 1 ms
 //                     status LED      every 256 ms
-//                     tft.ticTimer()  every 1 ms (power check every 500 ms,
-//                                     TFT_WAITCYCLE countdown only). The only
-//                                     part that waits for readyForTFT.
 //   preenfm3Loop()  thread mode:
 //                     slowTick()      every 250 ms (UI/menu timing: countdowns
 //                                     and status repaints, no hard deadline)
 //   tft.processActions()  main loop only: drains TFT actions and starts the
 //                         next dirty band. Never call from an ISR.
-// Historical note: the old TftDisplay::tic() was split into ticTimer()
-// (ISR-safe timing) and processActions() (main-loop drawing).
 void preenfm3Tic() {
 
     usbAudioPlaybackDrain();
@@ -361,14 +333,6 @@ void preenfm3Tic() {
             ledCpt = 0;
         }
     }
-
-    // Only the TFT work waits for the display to be initialised.
-    if (unlikely(!readyForTFT)) {
-        return;
-    }
-
-    // TFT DMA2D opertations
-    tft.ticTimer(synthState.fullState_.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1);
 }
 
 // Runs from the audio ISR only: drain the MIDI byte rings without blocking.

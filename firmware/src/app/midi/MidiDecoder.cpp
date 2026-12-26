@@ -105,9 +105,6 @@ void MidiDecoder::newByte(unsigned char byte) {
                 }
                 this->midiClockCpt_ = 0;
                 this->synth_->midiClockSongPositionStep(this->songPosition_);
-                // One call per 16th note: the display times its own off state, so
-                // clock arriving without START/STOP can never latch the indicator.
-                this->visualInfo_->midiClock(true);
             }
             break;
         case MIDI_START:
@@ -129,7 +126,6 @@ void MidiDecoder::newByte(unsigned char byte) {
             if (this->isExternalMidiClockStarted_) {
                 this->isExternalMidiClockStarted_ = false;
                 this->synth_->midiClockStop(true);
-                this->visualInfo_->midiClock(false);
             }
             break;
         }

@@ -76,6 +76,8 @@ public:
     // preset), so the console only reports user-visible renames.
     void setPresetName(const char* name, bool notify = true);
     void setNewPresetName();
+    // Arpeggiator and effects, shared by all engines.
+    void resetSharedSettings();
     void engineParamChanged(int paramId, int context, float oldValue, float newValue);
     uint32_t getStorageMagic() const;
     uint32_t getStorageBlob(uint8_t* out, uint32_t maxSize);
@@ -235,9 +237,10 @@ public:
     uint8_t getPlayMode() const {
         return engineImpl_->getPlayMode();
     }
-    void loadNewPreset() {
+    void initNewPreset() {
         stopPlayingNow();
-        engineImpl_->loadNewPreset();
+        resetSharedSettings();
+        engineImpl_->initNewPreset();
         setNewPresetName();
     }
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {

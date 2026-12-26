@@ -54,12 +54,14 @@ static int gmNoteToDrum(int note) {
         return DR_CH;
     case 46:
         return DR_OH;
+#ifndef DRUM909_NO_RIDE_NO_CRASH
     case 49:
     case 57:
         return DR_CR;
     case 51:
     case 59:
         return DR_RD;
+#endif
     default:
         return -1;
     }
@@ -77,16 +79,8 @@ void Drum909Engine::init(Timbre* timbre, SynthState* synthState) {
     carrier_ = nullptr;
     kit_ = &drum909Kits_[timbreNumber_];
 
-    memset(&params_, 0, sizeof(params_));
-    for (int voice = 0; voice <= DR_KIT; voice++) {
-        const int count = drum909_nparams(voice);
-        for (int i = 0; i < count; i++) {
-            params_.pots[voice][i] = drum909_param(voice, i)->def;
-        }
-    }
-
     drum909_init(kit_);
-    applyParams();
+    initNewPreset();
     resetResampler();
 }
 
@@ -107,6 +101,17 @@ void Drum909Engine::applyParams() {
         }
     }
     drum909_pan_settle(kit_);
+}
+
+void Drum909Engine::initNewPreset() {
+    memset(&params_, 0, sizeof(params_));
+    for (int voice = 0; voice <= DR_KIT; voice++) {
+        const int count = drum909_nparams(voice);
+        for (int i = 0; i < count; i++) {
+            params_.pots[voice][i] = drum909_param(voice, i)->def;
+        }
+    }
+    afterNewParamsLoad();
 }
 
 void Drum909Engine::afterNewParamsLoad() {

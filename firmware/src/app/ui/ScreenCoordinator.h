@@ -42,7 +42,6 @@ public:
     void newTimbre(int timbre);
 
     // VisualInfo
-    void midiClock(bool show);
     void noteOn(int timbre, bool show);
     void slowTick();
     // Main-loop (non-ISR) work forwarded to the active screen/editor.
@@ -112,7 +111,7 @@ private:
     int nextMeterTimbre_;
 
     void forceAllMetterRedraw();
-    // Midi info. Written from the MIDI ISR (noteOn/midiClock), consumed and drawn
+    // Midi info. Written from the MIDI ISR (noteOn), consumed and drawn
     // by slowTick() in the main loop.
     volatile int noteOnCounter_[NUMBER_OF_TIMBRES];
     void drawNoteMarker(int timbre, bool lit);
@@ -121,11 +120,6 @@ private:
     // (-1 = no popup on screen).
     uint8_t clippingTicks_;
     int clippingTimbre_;
-
-    // MIDI clock beat: slow ticks left before clearing the glyph. Written by the
-    // MIDI ISR, consumed by slowTick().
-    volatile uint8_t clockTicks_;
-    void drawClockGlyph(bool on);
 
     // Requests recorded by the MIDI ISR and serviced by mainLoopTask(): the TFT
     // action ring must only ever be fed from the main loop. One bitmask, no

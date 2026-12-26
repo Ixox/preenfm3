@@ -322,7 +322,7 @@ MIX = off["mixerState_"]
 
 mode_names = {1: "Mixer", 2: "Editor", 3: "Menu", 4: "Sequencer", 5: "Reinit", 0: "None"}
 engine_names = {0: "PFM3", 1: "DX7", 2: "BYOS", 3: "909"}
-column_names = {1: "Mix", 2: "Out", 3: "Inst", 4: "Midi", 5: "Scala", 6: "Global"}
+column_names = {0: "Strip", 1: "Inst", 2: "Mix", 3: "Midi", 4: "Scala", 5: "Global"}
 
 mode = u8(FS + off["synthMode"])
 mode_before = u8(FS + off["synthModeBeforeMenu"])

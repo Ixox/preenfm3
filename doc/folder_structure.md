@@ -106,7 +106,6 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | `PatchBank.*`, `MixerBank.*`, `SequenceBank.*`, `ConfigurationFile.*` | Preset / mix / sequence / config files |
 | `DX7SysexFile.*` | DX7 single-voice and 32-voice sysex import |
 | `ScalaFile.*` | Scala tuning |
-| `PPMImage.*` | Screenshot export |
 
 ## `preen_lib/`
 

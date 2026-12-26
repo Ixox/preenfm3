@@ -32,6 +32,11 @@
 #define IMAGE_PREENSAMP
 #endif
 
+// Engine list used by the build (the 1 MB flash build defines its own).
+#ifndef PFM3_ENGINE_LIST_FILE
+#define PFM3_ENGINE_LIST_FILE "engine/EngineList.def"
+#endif
+
 // #define DEBUG 1
 
 #define likely(x)     __builtin_expect((x), 1)
@@ -144,8 +149,8 @@ enum {
     // Mixer screen
     BUTTONID_MIXER_FIRST_BUTTON = 1,
     BUTTONID_MIXER_MIX = 1,
-    BUTTONID_MIXER_OUTPUT,
-    BUTTONID_MIXER_VOICE,
+    BUTTONID_MIXER_INST,
+    BUTTONID_MIXER_ALL,
     BUTTONID_MIXER_MIDI,
     BUTTONID_MIXER_SCALA,
     BUTTONID_MIXER_GLOBAL,
@@ -345,7 +350,7 @@ enum { SCALA_MAPPING_KEYB = 0, SCALA_MAPPING_CONT, SCALA_MAPPING_NUMBER_OF_OPTIO
 
 enum SynthEngineType {
 #define X(ENUM, prefix, ClassName, id, folder) SYNTH_ENGINE_##ENUM = id,
-#include "engine/EngineList.def"
+#include PFM3_ENGINE_LIST_FILE
 #undef X
     SYNTH_ENGINE_INVALID = 0xFF
 };

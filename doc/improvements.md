@@ -72,7 +72,7 @@ The current MPU setup uses cacheable memory for all DMA buffers and does not per
 The linker sections map as follows (`firmware/preenfm3_2MB.ld:161-179`):
 
 - `.ram_d1` → Region 1: display buffers, LFO table, some FX buffers
-- `.ram_d2` → Region 2: DAC `waveform1/2/3`, PPM image, FX buffers
+- `.ram_d2` → Region 2: DAC `waveform1/2/3`, FX buffers
 - `.ram_d2b` → Region 3: CPU-only audio (FX2 delay/diffusers)
 - `.ram_d2c` → Region 5: SD/SPI2/FatFS buffers
 - `.ram_d3` → Region 4: sequencer data
@@ -379,7 +379,7 @@ This makes it easy to add a drawing step without updating the countdown start, t
 
 `hspi1.Init.BaudRatePrescaler` is `/2` (`firmware/Src/main.c:485`) and the SPI1/2/3 kernel clock is selected from PLL2P (`main.c:259-281`). With PLL2P = 64 MHz, SCK is approximately 32 MHz.
 
-The ILI9341 datasheet typically specifies around 10 MHz for write and 6.67 MHz for read. The display may work in practice, but 32 MHz is well above the nominal limit, and `ILI9341_ReadPowerMode()` uses the same SPI bus for reads.
+The ILI9341 datasheet typically specifies around 10 MHz for write and 6.67 MHz for read. The display may work in practice, but 32 MHz is well above the nominal limit.
 
 **Recommendation**
 

@@ -118,9 +118,6 @@ static float getTb303ParamValue(const Tb303Params* params, int paramId) {
 EditorTb303::EditorTb303() {
     theme_.backgroundColor = COLOR_BLACK;
 
-    theme_.headerBackground = COLOR_YELLOW_DARK;
-    theme_.headerInstrumentColor = COLOR_BLACK;
-    theme_.headerPresetName = COLOR_BLACK;
 
     theme_.titleBackgroundColor = COLOR_YELLOW;
     theme_.titleTextColor = COLOR_BLACK;

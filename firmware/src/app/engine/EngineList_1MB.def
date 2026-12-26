@@ -1,0 +1,6 @@
+// Engines of the 1 MB flash build (cmake --build build --target flash1mb).
+// The first listed engine is the default one (fallback for unknown patches).
+X(PFM3,    pfm3,    Preenfm3Engine, 0, pfm3)
+X(PREENSAMP, preensamp, PreenSampEngine, 6, preensamp)
+X(DX7,     dx7,     Dx7SynthEngine, 1, msfa)
+X(DRUM909, drum909, Drum909Engine,  3, drum909)

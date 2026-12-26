@@ -451,7 +451,7 @@ black.
 
 [EditorJp8000.cpp:264](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L264)
 sets the theme: `backgroundColor` black; every other background
-(`headerBackground`, `titleBackgroundColor`, `pageLabelBackground`, both button
+(`titleBackgroundColor`, `pageLabelBackground`, both button
 fills, `infoPopupBackground`) steel blue; all normal text cream.
 
 Two of those are not obvious:

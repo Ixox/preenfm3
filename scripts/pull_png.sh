@@ -23,7 +23,7 @@
 #   VTOR 0x08020000 -> build/firmware/preenfm3_firmware.elf
 #
 # The pixels are stored byte-swapped (the byte order sent to the ILI9341 over
-# SPI); the conversion below matches firmware/src/app/storage/PPMImage.cpp.
+# SPI), so the conversion below swaps them back.
 # ---------------------------------------------------------------------------
 
 set -euo pipefail

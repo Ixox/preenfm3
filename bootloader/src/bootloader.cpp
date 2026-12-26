@@ -592,7 +592,6 @@ void bootloaderTftTic() {
     leds.tic();
 
     pfm3Millis++;
-    tft.ticTimer(false);
     tft.processActions(TFT_MAX_ACTIONS_PER_LOOP);
 }
 

@@ -345,8 +345,12 @@ void drum909_init(drum909_t *d)
         d9_smp_rate(s);
         d9_env_set(&s->out, 0.0f);
         d9_shape_prep(&s->shape, s->drive, s->dist_type);
+#ifdef DRUM909_NO_RIDE_NO_CRASH
+        if (i == 2 || i == 3) { s->buf = 0; s->len = 0; }
+#else
         if (i == 2) { s->buf = x0x_smp_crash; s->len = X0X_SMP_CRASH_LEN; }
         else if (i == 3) { s->buf = x0x_smp_ride; s->len = X0X_SMP_RIDE_LEN; }
+#endif
         else { s->buf = x0x_smp_hh; s->len = X0X_SMP_HH_LEN; }
     }
 
