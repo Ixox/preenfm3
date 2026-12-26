@@ -855,6 +855,16 @@ void ScreenMixer::drawEditRow(int timbre, int currentTimbre) {
     tft_->setCharColor(selected ? mixerTheme.timbreNumberSelected : (silent ? mixerTheme.valueInactive : mixerTheme.name));
     tft_->setCursorInPixel(EDIT_NAME_X, y + EDIT_NAME_DY);
     tft_->printSmallChars(synthState_->getTimbreName(timbre), 12);
+    // Engine, right aligned with the end of the meter.
+    const char* engine = SynthEngineFactory::getEngineDisplayName(
+        (SynthEngineType)synthState_->mixerState_.instrumentState_[timbre].engine);
+    int length = getLength(engine);
+    if (length > 4) {
+        length = 4;
+    }
+    tft_->setCharColor(silent ? mixerTheme.valueInactive : mixerTheme.engineName);
+    tft_->setCursorInPixel(EDIT_NAME_X + EDIT_METER_W - length * Font_Small.stepX, y + EDIT_NAME_DY);
+    tft_->printSmallChars(engine, 4);
 
     drawEditRowValue(timbre);
 

@@ -37,6 +37,6 @@ static const char* const instrumentColorNames[NUMBER_OF_INSTRUMENT_COLORS] = {
     "Red", "Brown", "Amber", "Cream", "Yellow", "Olive", "Lime", "Green", "Mint", "Teal", "Cyan", "Sky", "Blue", "Violet", "Magenta", "Pink"
 };
 
-// Blue, cyan, green, amber, red, violet
-static const uint8_t defaultInstrumentColor[6] = {12, 10, 7, 2, 0, 13};
+// Blue, cyan, green, amber, red, magenta
+static const uint8_t defaultInstrumentColor[6] = {12, 10, 7, 2, 0, 14};
 // clang-format on
