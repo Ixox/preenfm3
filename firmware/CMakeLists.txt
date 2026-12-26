@@ -172,7 +172,7 @@ set_target_properties(preenfm3_firmware PROPERTIES
 
 # Release version, e.g. "v1.03" -> p3_1_03.bin (same naming as scripts/create_object*.sh)
 file(READ ${FIRMWARE_DIR}/include/version.h FIRMWARE_VERSION_HEADER)
-string(REGEX MATCH "PFM3_FIRMWARE_VERSION[ \t]+\"v?([0-9.]+)\"" _match "${FIRMWARE_VERSION_HEADER}")
+string(REGEX MATCH "PFM3_FIRMWARE_VERSION[ \t]+\"v?([0-9.]+[a-z]?)\"" _match "${FIRMWARE_VERSION_HEADER}")
 if(_match)
     set(FIRMWARE_VERSION "${CMAKE_MATCH_1}")
 else()

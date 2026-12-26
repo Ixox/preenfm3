@@ -1956,7 +1956,8 @@ void ScreenSequencer::drawStepPosition() {
     drawStepCell(tft_, 1, SEQ_STEP_TOP_Y, "Size", size, SEQ_COLOR_TEXT);
     int seq = sequencer_->getInstrumentStepSeq(instrument) + 1;
     char seqText[4] = {'S', (char)('0' + (seq / 10) % 10), (char)('0' + seq % 10), 0};
-    drawStepCell(tft_, 2, SEQ_STEP_TOP_Y, "Seq", seqText, SEQ_COLOR_TEXT);
+    const char instrumentText[3] = {'I', (char)('1' + instrument), 0};
+    drawStepCell(tft_, 2, SEQ_STEP_TOP_Y, instrumentText, seqText, SEQ_COLOR_TEXT);
 }
 
 // Sequence, mixer volume and mute of the instrument: encoders 4 to 6.

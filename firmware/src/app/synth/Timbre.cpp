@@ -530,6 +530,10 @@ void Timbre::numberOfVoicesChanged(uint8_t newNumberOfVoices) {
     maxVoices_ = newNumberOfVoices;
     numberOfVoiceInverse_ = newNumberOfVoices > 0 ? 1.0f / (float)newNumberOfVoices : 1.0f;
     trimActiveVoices((int)maxVoices_);
+    if (newNumberOfVoices == 0) {
+        // No longer rendered: the last block would be replayed forever.
+        cleanNextBlock();
+    }
 }
 
 void Timbre::trimActiveVoices(int count) {
