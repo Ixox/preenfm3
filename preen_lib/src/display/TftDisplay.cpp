@@ -173,11 +173,11 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_BROWN] = reducedColor(0x8b5a2b);
     tftPalette[COLOR_BROWN_LIGHT] = reducedColor(0xc89b6a);
 
-    tftPalette[COLOR_INSTRUMENT_1] = reducedColor(0xc4453f);
-    tftPalette[COLOR_INSTRUMENT_2] = reducedColor(0xc9761f);
+    tftPalette[COLOR_INSTRUMENT_1] = reducedColor(0x4858e8);
+    tftPalette[COLOR_INSTRUMENT_2] = reducedColor(0x30c8c8);
     tftPalette[COLOR_INSTRUMENT_3] = reducedColor(0x3f8f3a);
-    tftPalette[COLOR_INSTRUMENT_4] = reducedColor(0x30c8c8);
-    tftPalette[COLOR_INSTRUMENT_5] = reducedColor(0x4858e8);
+    tftPalette[COLOR_INSTRUMENT_4] = reducedColor(0xc9761f);
+    tftPalette[COLOR_INSTRUMENT_5] = reducedColor(0xc4453f);
     tftPalette[COLOR_INSTRUMENT_6] = reducedColor(0x8748b0);
 
     for (int c = 0; c < NUMBER_OF_TFT_COLORS; c++) {
