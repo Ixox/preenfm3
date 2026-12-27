@@ -467,6 +467,23 @@ cmake --build build --target flash1mb   # build/flash1mb/firmware/p3_<version>_1
 
 Own build tree (`-DPRE_ENFM3_FLASH_1MB=ON -DPRE_ENFM3_SMALL=ON`): `-Os`, `PFM3_NO_IMAGES`, and the engines of [EngineList_1MB.def](../firmware/src/app/engine/EngineList_1MB.def) (PFM3, PreenSamp, DX7, 909) selected through `PFM3_ENGINE_LIST_FILE`. The linker script is generated from [preenfm3_2MB.ld](../firmware/preenfm3_2MB.ld) with the app region cut to 896 KB (1 MB minus the 128 KB bootloader), so the link fails if the image does not fit. `DRUM909_NO_RIDE_NO_CRASH` removes the ride and crash samples from flash, their editor page and their MIDI notes; the hi-hat stays. Parameter layout is unchanged, so presets stay compatible with the full build.
 
+### Production files
+
+```bash
+cmake --build build --target prod   # or, in build/: make -j14 prod
+```
+
+The files are collected in `build/prod/`. Each firmware has its own build tree and engine list, so [EngineList.def](../firmware/src/app/engine/EngineList.def) is not used.
+
+| File | Engine list |
+|---|---|
+| `p3_<version>.bin` | [EngineList_prod.def](../firmware/src/app/engine/EngineList_prod.def): PFM3, PreenSamp, DX7, 909, TB-303, FMINI, BYOS |
+| `p3_<version>_small.bin` | [EngineList_small.def](../firmware/src/app/engine/EngineList_small.def): BYOS |
+| `p3_<version>_jt8000.bin` | [EngineList_jt8000.def](../firmware/src/app/engine/EngineList_jt8000.def): PFM3, DX7, 909, TB-303, JT-8000 |
+| `p3_boot_<version>.bin` | bootloader, from the normal build |
+
+The JT-8000 firmware is built with `PRE_ENFM3_MEMORY_THRESHOLD=100`: its delay fills RAM_D2 above the 95% budget. [push_firmware_to_prod.sh](../scripts/push_firmware_to_prod.sh) takes its files from `build/prod/`.
+
 The default `Release` build uses:
 
 ```cmake

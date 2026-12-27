@@ -176,3 +176,45 @@ add_custom_target(v3
     COMMENT "Building V3 mainboard firmware"
     USES_TERMINAL
 )
+
+# ---------------------------------------------------------------------------
+# Production files, each firmware in its own build tree with a fixed engine
+# list, so EngineList.def is not used.
+#   cmake --build build --target prod
+#   -> build/prod/p3_<version>.bin, _small.bin, _jt8000.bin, p3_boot_<version>.bin
+# ---------------------------------------------------------------------------
+
+if(NOT PRE_ENFM3_SMALL AND NOT PFM3_BOARD_V3)
+
+set(PROD_DIR "${CMAKE_BINARY_DIR}/prod")
+set(PROD_CONFIGURE ${CMAKE_COMMAND}
+    -S "${CMAKE_SOURCE_DIR}"
+    -DCMAKE_TOOLCHAIN_FILE="${CMAKE_SOURCE_DIR}/cmake/arm-none-eabi.cmake")
+set(PROD_BUILD --target preenfm3_firmware --parallel)
+set(PROD_FW "p3_${FIRMWARE_VERSION_FILE}")
+set(PROD_BL "p3_boot_${BOOTLOADER_VERSION_FILE}.bin")
+
+add_custom_target(prod
+    COMMAND ${PROD_CONFIGURE} -B "${PROD_DIR}/full"
+        -DPRE_ENFM3_ENGINE_LIST=EngineList_prod.def
+    COMMAND ${CMAKE_COMMAND} --build "${PROD_DIR}/full" ${PROD_BUILD}
+    COMMAND ${PROD_CONFIGURE} -B "${PROD_DIR}/small"
+        -DPRE_ENFM3_SMALL=ON -DPRE_ENFM3_ENGINE_LIST=EngineList_small.def
+    COMMAND ${CMAKE_COMMAND} --build "${PROD_DIR}/small" ${PROD_BUILD}
+    # The JT-8000 delay fills RAM_D2 above the default 95% budget.
+    COMMAND ${PROD_CONFIGURE} -B "${PROD_DIR}/jt8000"
+        -DPRE_ENFM3_ENGINE_LIST=EngineList_jt8000.def -DPRE_ENFM3_BIN_SUFFIX=jt8000
+        -DPRE_ENFM3_MEMORY_THRESHOLD=100
+    COMMAND ${CMAKE_COMMAND} --build "${PROD_DIR}/jt8000" ${PROD_BUILD}
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${PROD_DIR}/full/firmware/${PROD_FW}.bin"
+        "${PROD_DIR}/small/firmware/${PROD_FW}_small.bin"
+        "${PROD_DIR}/jt8000/firmware/${PROD_FW}_jt8000.bin"
+        "$<TARGET_FILE_DIR:preenfm3_bootloader>/${PROD_BL}"
+        "${PROD_DIR}"
+    COMMENT "Building the production files in ${PROD_DIR}"
+    USES_TERMINAL
+)
+add_dependencies(prod preenfm3_bootloader)
+
+endif()
