@@ -898,16 +898,33 @@ void Timbre::voicesToTimbre(float volumeGain) {
         return;
     }
 
-    int numberOfVoicesToCopy = numberOfVoices_;
+    // Silent voices stay assigned but are left out of the mix.
+    const float* blocks[MAX_NUMBER_OF_VOICES];
+    int numberOfVoicesToCopy = 0;
 
     // If unison : all voices have already been added to the first one
     if (unlikely(isUnisonMode())) {
-        numberOfVoicesToCopy = 1;
+        blocks[numberOfVoicesToCopy++] = voices_[voiceNumber_[0]]->getSampleBlock();
+    } else {
+        for (int k = 0; k < (int)numberOfVoices_; k++) {
+            Voice* voice = voices_[voiceNumber_[k]];
+            if (voice->isPlaying() || !voice->isFullOfZero_) {
+                blocks[numberOfVoicesToCopy++] = voice->getSampleBlock();
+            }
+        }
+    }
+
+    if (unlikely(numberOfVoicesToCopy == 0)) {
+        // The timbre effects work in place: clear the previous block.
+        for (int s = 0; s < BLOCK_SIZE * 2; s++) {
+            sampleBlock_[s] = 0.0f;
+        }
+        return;
     }
 
     for (int k = 0; k < numberOfVoicesToCopy; k++) {
         float* timbreBlock = sampleBlock_;
-        const float* voiceBlock = voices_[voiceNumber_[k]]->getSampleBlock();
+        const float* voiceBlock = blocks[k];
 
         if (unlikely(k == 0)) {
             if (unlikely(numberOfVoicesToCopy == 1)) {
@@ -2067,10 +2084,12 @@ void Timbre::updateMidiNoteScale(int scale) {
 
 void Timbre::midiClockContinue(int songPosition) {
     engineImpl_->midiClockContinue(songPosition);
+    OnMidiContinue();
 }
 
 void Timbre::midiClockStart() {
     engineImpl_->midiClockStart();
+    OnMidiStart();
 }
 
 void Timbre::midiClockSongPositionStep(int songPosition) {

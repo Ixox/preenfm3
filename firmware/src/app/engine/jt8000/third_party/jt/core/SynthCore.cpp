@@ -139,6 +139,23 @@ size_t SynthCore::activeVoices() const
     return n;
 }
 
+bool SynthCore::busy() const
+{
+    for (const Layer& l : _layers) {
+        if (l.arp.enabled() && l.arp.heldCount() > 0) return true;
+        if (l.bass.running()) return true;
+    }
+    return activeVoices() != 0;
+}
+
+bool SynthCore::isIdle() const
+{
+    if (busy()) return false;
+    if (_flushing) return _tailElapsed >= _fx.flushSamples();
+    if (!_fxEngaged) return true;
+    return _tailElapsed >= _fx.tailSamples();
+}
+
 uint8_t SynthCore::activeVoiceMask() const
 {
     uint8_t m = 0;
@@ -318,6 +335,8 @@ void SynthCore::drainNoteEvents()
                 // it consumes the keys (the newest held key is its transpose
                 // root) and wins over the arp (decision 4a).  Off => the arp /
                 // keyboard routing below is exactly as before.
+                _tailElapsed = 0;
+                _flushing = false;
                 if (L.bass.enabled()) {
                     L.bass.noteOn(e.a, e.b);
                 } else if (L.arp.enabled()) {
@@ -355,6 +374,9 @@ void SynthCore::drainNoteEvents()
                 L.arp.allNotesOff();
                 L.bass.allNotesOff();
                 L.alloc.allSoundOff();
+                _fx.flushDelay();
+                _flushing = true;
+                _tailElapsed = 0;
                 break;
             case kEvModWheel:
                 // JP-8000 authentic: the mod wheel is LFO2's master depth VCA.
@@ -1890,6 +1912,13 @@ void SynthCore::renderBlock(float* left, float* right, size_t n)
             left[i]  *= g;
             right[i] *= g;
         }
+    }
+
+    if (busy()) {
+        _tailElapsed = 0;
+        _flushing = false;
+    } else if (_tailElapsed < 0x80000000u) {
+        _tailElapsed += (uint32_t)n;
     }
 }
 

@@ -264,6 +264,9 @@ public:
     // per layer: "how loaded is the synth" is a property of the hardware.
     size_t activeVoices() const;
 
+    // preenFM3 port: nothing sounds and nothing is about to, FX tails included.
+    bool isIdle() const;
+
     // Bit i set = pool voice i sounding.  Built from the POOL, not by OR-ing
     // the two allocators' masks — each allocator numbers bits from its own
     // slice, so layer B's bit 0 is really pool voice 4 or wherever the cut
@@ -692,6 +695,11 @@ private:
     // param changes (never per-block — rule 6).
     FxChain _fx;
     bool    _fxEngaged = false;
+
+    // preenFM3 port: tail tracking for isIdle().
+    bool     busy() const;
+    uint32_t _tailElapsed = 0;
+    bool     _flushing    = false;
 
     // T2 delay-sync state.  Shared (fx is patch_shared scope), so plain members
     // rather than per-Layer.  Held HERE and not inside FxChain because resolving

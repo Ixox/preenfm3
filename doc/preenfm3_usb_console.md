@@ -539,7 +539,11 @@ Steps transfer, in both directions 128 steps of 8 bytes:
 | 2 | velocity 1..127 |
 | 3..5 | up to 3 MIDI notes, 0 = none |
 | 6 | micro-timing 0..99 % of a step |
-| 7 | ratchet 1..4 (0 = 1) |
+| 7 | ratchet 1..4 (0 = 1), bit 7 = slide into the next step |
+
+A sliding step is not released before the next step's note starts, so the
+TB-303 (and a mono instrument with legato) does not retrigger. With an empty
+next step it has no effect. In the Steps page, turn End past 100 % to set it.
 
 The push goes through
 [writeSequence()](../firmware/src/app/midi/Sequencer.cpp#L1009): notes are

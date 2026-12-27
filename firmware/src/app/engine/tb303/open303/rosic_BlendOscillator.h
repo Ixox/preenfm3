@@ -119,7 +119,7 @@ namespace rosic
 
   INLINE void BlendOscillator::setFrequency(float newFrequency)
   {
-    if( (newFrequency > 0.0) && (newFrequency < 20000.0) )
+    if( (newFrequency > 0.0f) && (newFrequency < 20000.0f) )
       freq = newFrequency;
   }
 
@@ -154,12 +154,17 @@ namespace rosic
 
     int    intIndex = floorInt(phaseIndex);
     float frac     = phaseIndex  - (float) intIndex;
-    out1 = (1.0-blend) * waveTable1->getValueLinear(intIndex, frac, tableNumber);
-    out2 =      blend  * waveTable2->getValueLinear(intIndex, frac, tableNumber);
-    
-    out2 *= 0.5; // \todo: this is preliminary to scale the square in AciDevil we need to
-                 // implement something more general here (like a kind of crest-compensation in 
-                 // the wavetable-class)
+    // preenFM3: only read the table(s) that are heard.
+    out1 = 0.0f;
+    out2 = 0.0f;
+    if( blend < 1.0f )
+      out1 = (1.0f-blend) * waveTable1->getValueLinear(intIndex, frac, tableNumber);
+    if( blend > 0.0f )
+      out2 =       blend  * waveTable2->getValueLinear(intIndex, frac, tableNumber);
+
+    out2 *= 0.5f; // \todo: this is preliminary to scale the square in AciDevil we need to
+                  // implement something more general here (like a kind of crest-compensation in 
+                  // the wavetable-class)
 
     phaseIndex += increment;
     return out1 + out2;

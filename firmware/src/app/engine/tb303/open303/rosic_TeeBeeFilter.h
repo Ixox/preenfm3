@@ -151,10 +151,10 @@ namespace rosic
   {
     if( newCutoff != cutoff )
     {
-      if( newCutoff < 200.0 )  // an absolute floor for the cutoff frequency - tweakable
-        cutoff = 200.0;  
-      else if( newCutoff > 20000.0 )
-        cutoff = 20000.0;
+      if( newCutoff < 200.0f )  // an absolute floor for the cutoff frequency - tweakable
+        cutoff = 200.0f;
+      else if( newCutoff > 20000.0f )
+        cutoff = 20000.0f;
       else
         cutoff = newCutoff;
 
@@ -212,6 +212,20 @@ namespace rosic
     float r   = resonanceSkewed;
     float tmp;
 
+    // preenFM3: the TB_303 mode has its own formulas and needs none of the
+    // polynomials below. All in float: this runs for every sample.
+    if( mode == TB_303 )
+    {
+      float fx = wc * (float)(ONE_OVER_SQRT2/(2*PI));
+      b0 = (0.00045522346f + 6.1922189f * fx) / (1.0f + 12.358354f * fx + 4.4156345f * (fx * fx));
+      k  = fx*(fx*(fx*(fx*(fx*(fx+7198.6997f)-5837.7917f)-476.47308f)+614.95611f)+213.87126f)+16.998792f;
+      g  = k * 0.058823529411764705882352941176471f; // 17 reciprocal
+      g  = (g - 1.0f) * r + 1.0f;                    // r is 0 to 1.0
+      g  = (g * (1.0f + r));
+      k  = k * r;                                    // k is ready now
+      return;
+    }
+
     // compute the filter coefficient via a 12th order polynomial approximation (polynomial 
     // evaluation is done with a Horner-rule alike scheme with nested quadratic factors in the hope
     // for potentially better parallelization compared to Horner's rule as is):
@@ -253,17 +267,6 @@ namespace rosic
     tmp  = wc2*tmp + pr1*wc + pr0; // this is now the scale factor
     k    = r * tmp;
     g    = 1.0;
-
-    if( mode == TB_303 )
-    {
-      float fx = wc * ONE_OVER_SQRT2/(2*PI); 
-      b0 = (0.00045522346 + 6.1922189 * fx) / (1.0 + 12.358354 * fx + 4.4156345 * (fx * fx)); 
-      k  = fx*(fx*(fx*(fx*(fx*(fx+7198.6997)-5837.7917)-476.47308)+614.95611)+213.87126)+16.998792; 
-      g  = k * 0.058823529411764705882352941176471; // 17 reciprocal 
-      g  = (g - 1.0) * r + 1.0;                     // r is 0 to 1.0
-      g  = (g * (1.0 + r)); 
-      k  = k * r;                                   // k is ready now 
-    }
   }
 
   INLINE float TeeBeeFilter::shape(float x)

@@ -14,6 +14,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <string.h>
 #include "ScreenMenu.h"
 #include "PersistenceMagic.h"
 #include "PreenFMFileType.h"
@@ -73,6 +74,18 @@ static int configGroupOf(int item) {
 // Temporary status pages (Done / Canceled / Wait / Error) are drawn only by
 // newMenuSelect(), as a centred popup: no breadcrumb, and they must not clear
 // the previous page's preset/engine lines.
+static bool isBlankName(const char* name) {
+    while (*name == ' ') {
+        name++;
+    }
+    return *name == 0;
+}
+
+// The name a new bank gives its slots: "Mix 05", "Seq 12".
+static bool isNumberedName(const char* name, const char* prefix, int number) {
+    return strncmp(name, prefix, 4) == 0 && name[4] == '0' + number / 10 && name[5] == '0' + number % 10 && isBlankName(name + 6);
+}
+
 static bool isStatusMenuState(MenuState ms) {
     return ms == MENU_DONE || ms == MENU_CANCEL || ms == MENU_ERROR || ms == MENU_IN_PROGRESS;
 }
@@ -970,6 +983,59 @@ bool ScreenMenu::changePresetSelect(uint32_t* valueToChange, int ticks, int max)
     return oldPresetSelect != newPresetSelect;
 }
 
+void ScreenMenu::suggestPresetName(int timbre) {
+    struct FullState* fullState = &synthState_->fullState_;
+    const char* slotName = "";
+    uint32_t magic = 0;
+    if (fullState->preenFMBank->fileType == FILE_OK &&
+        storage_->getPatchBank()->loadPatchMagic(fullState->preenFMBank, fullState->preenFMPresetNumber, magic) &&
+        presetMagicInfo(magic) != nullptr) {
+        slotName = storage_->getPatchBank()->loadPatchName(fullState->preenFMBank, fullState->preenFMPresetNumber, magic);
+    }
+    const bool unused = isBlankName(slotName) || strcmp(slotName, "Pfm3 Sound") == 0;
+    copyAndTransformString(fullState->name, unused ? synthState_->getTimbre(timbre)->getPresetName() : slotName);
+}
+
+void ScreenMenu::changeInstrument(int value) {
+    struct FullState* fullState = &synthState_->fullState_;
+    const MenuState state = fullState->currentMenuItem->menuState;
+    if (!isPresetMenuState(state)) {
+        return;
+    }
+    const bool loading = state == MENU_PRESET_LOAD_SELECT || state == MENU_PRESET_LOAD_SELECT_DX7_BANK;
+    const bool preview = loading || state == MENU_PRESET_RANDOMIZER;
+
+    // A sound not confirmed does not stay on the instrument we leave.
+    if (preview) {
+        const int previous = synthState_->getCurrentTimbre();
+        synthState_->propagateNoteOff();
+        synthState_->propagateBeforeNewParamsLoad(previous);
+        restoreTimbre(previous);
+        synthState_->propagateAfterNewParamsLoad(previous);
+    }
+
+    synthState_->setCurrentInstrument(value);
+    const int timbre = synthState_->getCurrentTimbre();
+
+    if (preview) {
+        backupTimbre(timbre);
+    }
+    if (state == MENU_PRESET_LOAD_SELECT) {
+        synthState_->loadPreset(timbre, fullState->preenFMBank, fullState->preenFMPresetNumber);
+    } else if (state == MENU_PRESET_LOAD_SELECT_DX7_BANK) {
+        synthState_->loadDx7Patch(timbre, fullState->preenFMBank, fullState->dx7PresetNumber);
+    } else if (state == MENU_PRESET_RANDOMIZER && !isMenuChoiceAvailable(synthState_, state)) {
+        fullState->currentMenuItem = MenuItemUtil::getMenuItem(MENU_PRESET);
+        fullState->menuSelect = 0;
+    } else if (state == MENU_PRESET_SAVE_ENTER_NAME) {
+        suggestPresetName(timbre);
+        beginNameEditor(fullState, fullState->currentMenuItem);
+    }
+
+    synthState_->propagateNewMenuState();
+    synthState_->propagateNewMenuSelect();
+}
+
 void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     struct FullState* fullState = &synthState_->fullState_;
     int32_t length;
@@ -1349,15 +1415,30 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     case MENU_SEQUENCER_LOAD_SELECT:
         fullState->preenFMSequence = synthState_->getStorage()->getSequenceBank()->getFile(fullState->preenFMSeqBankNumber);
         break;
+    // Saving suggests the name of the overwritten slot, or the current name
+    // when that slot was never used.
     case MENU_PRESET_SAVE_ENTER_NAME:
-        copyAndTransformString(fullState->name, synthState_->getTimbre(currentTimbre)->getPresetName());
+        suggestPresetName(currentTimbre);
         break;
-    case MENU_MIXER_SAVE_ENTER_NAME:
-        copyAndTransformString(fullState->name, synthState_->mixerState_.mixName_);
+    case MENU_MIXER_SAVE_ENTER_NAME: {
+        const char* slotName = "";
+        if (fullState->preenFMMixer->fileType == FILE_OK) {
+            slotName = storage_->getMixerBank()->loadMixerName(fullState->preenFMMixer, fullState->preenFMMixerPresetNumber);
+        }
+        const bool unused = isBlankName(slotName) || isNumberedName(slotName, "Mix ", fullState->preenFMMixerPresetNumber + 1);
+        copyAndTransformString(fullState->name, unused ? synthState_->mixerState_.mixName_ : slotName);
         break;
-    case MENU_SEQUENCER_SAVE_ENTER_NAME:
-        copyAndTransformString(fullState->name, synthState_->getSequenceName());
+    }
+    case MENU_SEQUENCER_SAVE_ENTER_NAME: {
+        const char* slotName = "";
+        if (fullState->preenFMSequence->fileType == FILE_OK) {
+            slotName = storage_->getSequenceBank()->loadSequenceName(fullState->preenFMSequence, fullState->preenFMSeqSequencerNumber);
+        }
+        const bool unused = isBlankName(slotName) || strcmp(slotName, "##") == 0 ||
+                            isNumberedName(slotName, "Seq ", fullState->preenFMSeqSequencerNumber + 1);
+        copyAndTransformString(fullState->name, unused ? synthState_->getSequenceName() : slotName);
         break;
+    }
     case MENU_SD_RENAME_PRESET_ENTER_NAME:
         if (fullState->preenFMBank->fileType == FILE_OK) {
             copyAndTransformString(fullState->name, fullState->preenFMBank->name);

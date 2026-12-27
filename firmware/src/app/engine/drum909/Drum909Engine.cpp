@@ -122,7 +122,7 @@ void Drum909Engine::bindVoice(Voice* voice) {
     const bool reClaim = carrier_ != nullptr;
     carrier_ = voice;
     voice->bindTimbre(timbre_);
-    voice->playing_ = true;
+    voice->playing_ = false;
     voice->released_ = false;
 
     // A re-claim after a steal starts from a clean kit and resampler.
@@ -165,6 +165,8 @@ void Drum909Engine::killVoice(Voice* voice) {
     }
     voice->playing_ = false;
     voice->released_ = false;
+    // Not rendered anymore: the last block would be replayed forever.
+    voice->emptyBuffer();
 }
 
 void Drum909Engine::noteOffVoice(Voice* voice) {
@@ -177,7 +179,7 @@ void Drum909Engine::noteOffVoiceQuick(Voice* voice) {
 }
 
 uint8_t Drum909Engine::voicesNextBlock() {
-    if (carrier_ == nullptr) {
+    if (carrier_ == nullptr || !carrier_->isPlaying()) {
         return 0;
     }
 
@@ -223,6 +225,8 @@ uint8_t Drum909Engine::voicesNextBlock() {
     const bool isActive = drum909_active(kit_) != 0;
     carrier_->fxAfterBlock(0.0f, 0.0f, 0.0f);
     if (!wasActive && !isActive) {
+        carrier_->playing_ = false;
+        carrier_->released_ = false;
         carrier_->emptyBuffer();
     }
     return (wasActive || isActive) ? 1 : 0;

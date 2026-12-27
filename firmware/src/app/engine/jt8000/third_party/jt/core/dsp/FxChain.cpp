@@ -546,6 +546,36 @@ void FxChain::setDryMix(float m)  { _dryMix  = clampf(m, 0.0f, 1.0f); }
 void FxChain::setJpfxMix(float m) { _jpfxMix = clampf(m, 0.0f, 1.0f); }
 
 // ===========================================================================
+// preenFM3 port: tail length, so the host knows when to stop rendering
+// ===========================================================================
+uint32_t FxChain::flushSamples() const
+{
+    if (_delayType < 0) return 0;
+    const float deepest = (_delaySampLCached > _delaySampRCached) ? _delaySampLCached : _delaySampRCached;
+    return (uint32_t)deepest + 2u;
+}
+
+uint32_t FxChain::tailSamples() const
+{
+    uint32_t tail = msToSamples(100.0f);        // tone and DC filters
+    if (modActive()) tail += msToSamples(500.0f);   // short lines, their feedback included
+    if (delayActive() && _delayWetCached > 0.0f) {
+        // Repeats needed to fade by 80 dB, plus the first one.
+        float repeats = 1.0f;
+        if (_delayFbCached > 0.0001f) repeats += ceilf(logf(0.0001f) / logf(_delayFbCached));
+        tail += flushSamples() * (uint32_t)repeats;
+    }
+    return tail;
+}
+
+void FxChain::flushDelay()
+{
+    // Same mute-and-overwrite as a preset change: a memset of the lines is too
+    // long for the audio interrupt.
+    if (_delayType >= 0) _delayMuteCounter = kDelayLen;
+}
+
+// ===========================================================================
 // prepareDelay — block-constant delay cache (v1 :770-838)
 // ===========================================================================
 void FxChain::prepareDelay()

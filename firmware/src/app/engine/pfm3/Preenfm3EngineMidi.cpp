@@ -816,7 +816,6 @@ void Preenfm3Engine::midiClockContinue(int songPosition) {
     }
 
     recomputeNext_ = ((songPosition & 0x1) == 0);
-    timbre_->OnMidiContinue();
 }
 
 // Apply MIDI start to all voices of this timbre.
@@ -826,7 +825,6 @@ void Preenfm3Engine::midiClockStart() {
     }
 
     recomputeNext_ = true;
-    timbre_->OnMidiStart();
 }
 
 // Apply a MIDI song-position step to all voices of this timbre.

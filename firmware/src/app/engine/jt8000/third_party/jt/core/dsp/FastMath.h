@@ -12,6 +12,7 @@
 // =============================================================================
 #pragma once
 
+#include <string.h>   // memcpy
 #include <stdint.h>
 #include <cmath>    // ldexpf, floorf — both single-cycle-class on the M7 FPU
 
@@ -41,7 +42,14 @@ inline float fastPow2(float x)
                      + xf * (0.05550411f
                      + xf *  0.00961823f)));
 
-    return ldexpf(poly, xi);                // 2^i × poly
+    // preenFM3: 2^i × poly through the exponent bits, ldexpf is a library call
+    // and this runs per sample. poly is in [1, 2) and i in [-126, 126].
+    uint32_t bits;
+    memcpy(&bits, &poly, sizeof(bits));
+    bits += (uint32_t)xi << 23;
+    float result;
+    memcpy(&result, &bits, sizeof(result));
+    return result;
 }
 
 // -----------------------------------------------------------------------------

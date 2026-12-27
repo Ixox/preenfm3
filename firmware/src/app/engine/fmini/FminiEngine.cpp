@@ -145,6 +145,7 @@ void FminiEngine::renderVoice(Voice* voice) {
     int alive = fminiRenderVoice(track_, voice->slot(), scratch, BLOCK_SIZE);
 
     float* out = voice->getSampleBlock();
+    voice->isFullOfZero_ = false;
     for (int k = 0; k < BLOCK_SIZE; k++) {
         float s = (float)scratch[k] * FMINI_OUTPUT_SCALE;
         *out++ = s;

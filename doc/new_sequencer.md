@@ -328,7 +328,7 @@ bottom buttons are:
 
 | Button | Content |
 |---|---|
-| 1 | **Pattern** — multi-state `INST / SEQ / MUTE` (indicator below) |
+| 1 | **Pattern** — multi-state `INST / SOLO / MUTE` (indicator below) |
 | 2 | **Steps** — sequence editor, multi-state `N/V/G` ↔ `P/M/R` (indicator below) |
 | 3 | **Edit** — multi-state `Groove / Patt / Seq` (indicator below) |
 | 4 | **Play** — bordered button, big-font char 129 (green when running / grey when stopped); when the current instrument is armed it also shows char 130, 4 px to the right, grey when idle and **red** while recording and playing ("green play + red record"); short press = play/stop, long press = stop + rewind (on the STEPS page the cursor goes back to step 1 with it) |
@@ -358,25 +358,26 @@ tab is a per-tab change in `drawBottomButton()` plus its encoder handler.
 ### Pattern page (button 1) — multi-state tab
 
 Overview of the current pattern, one row per instrument. The Pattern tab is a
-**3-state button** with an indicator below it: `Main / Seq / Mute` (default
+**3-state button** with an indicator below it: `Main / Solo / Mute` (default
 `Main`). Pressing the Pattern tab while it is already active cycles the state.
 
 | State | E1 | E2 | E3 | E4 | E5 | E6 |
 |---|---|---|---|---|---|---|
-| `Main` | Tempo (internal clock) | Swing | Pattern | Sequence | Mixer volume | Mute |
-| `Seq` | Sequence of instrument 1..6, one per encoder ||||||
+| `Main` | Tempo (internal clock) | Swing | Pattern | Sequence | Solo | Mute |
+| `Solo` | Solo of instrument 1..6, one per encoder ||||||
 | `Mute` | Mute of instrument 1..6, one per encoder ||||||
 
-In `Main`, E4 to E6 act on the current instrument. E5 changes the Mixer volume
-itself, so it is saved with the mix and not with the sequence.
+In `Main`, E4 to E6 act on the current instrument. Several instruments can be
+soloed: only those play, muted or not. With no solo, the mutes apply again.
+Solo is not saved and a load clears it. The sequence of each instrument is set
+on the Edit pages.
 
 A dark blue box marks what an encoder changes, in the position of the encoder:
 top for E1 to E3, bottom for E4 to E6. In `Main`, tempo, swing and pattern have
 a blue background in the header, and three boxes at the bottom show `Seq`,
-`Volume` and `Mute` of the current instrument. In `Seq` and `Mute` the boxes are gray: only
-the first one shows `Seq`, or the third one `Mute`. Each row has a blue box on
-`S02` (`Seq`) or on its mute value (`Mute`): `Off` when playing, `On` when
-muted.
+`Solo` and `Mute` of the current instrument. In `Solo` and `Mute` the boxes are
+replaced by `SOLO` or `MUTE` in large yellow letters. Each row has a blue box on
+`S02` (`Main`) or on its `Off` / `On` value (`Solo`, `Mute`).
 
 ```
 ┌────────────────────────────────────────┐
@@ -394,11 +395,12 @@ Each instrument is one line: number, sequence, strip and meter.
 - **Strip:** in a grey frame, always 4 bars, one 5 px column per 1/8 note, bar
   height = velocity of the loudest step in the column. A tied note has no gap.
   A 1 or 2 bar sequence is repeated in a darker blue.
-- **Muted** rows are greyed and hide their meter.
+- **Silenced** rows (muted, or left out of a solo) are greyed and hide their
+  meter; the instrument number turns dark gray.
 - **Recording** is not shown on the rows: only the bottom buttons show it.
   Button 5 or Steps + Play toggles it. It is **exclusive** and follows the current
   instrument.
-- There is **no solo**: mute is the only per-track play control.
+- **Solo and mute** are the per-track play controls.
 
 ### Undo / redo
 
@@ -1642,8 +1644,8 @@ save/load cycle.
 
 **Implementation notes**
 
-- There is **no solo**: `isInstrumentAudible(i) = !muted_[i]` and mute is the
-  only per-track play control.
+- With any solo on, only soloed instruments are audible; otherwise those not
+  muted (`isInstrumentAudible()`).
 - TRACK row flags are `R`(rec) and `M`(mute).
 - HELP is a full page that shows the map for the **previously selected** page
   (`helpPage_`), so `PATT`/`HELP` themselves show their own map or the global

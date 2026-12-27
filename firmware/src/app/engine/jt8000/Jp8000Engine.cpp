@@ -124,6 +124,14 @@ void Jp8000Engine::noteOn(char note, char velocity) {
         applyParams();
     }
 
+    // A kill not rendered yet (preset load) must reach the core before the note.
+    if (killedCount_ > 0) {
+        if (killedCount_ >= (int)timbre_->numberOfVoices_) {
+            jpCore.killAll();
+        }
+        killedCount_ = 0;
+    }
+
     // preenFM3's voice is a ledger entry: it gives the mixer an honest count and
     // lets Timbre steal. The audio comes from SynthCore, which allocates its own
     // voices internally (poly, mono, unison and legato all live there).
@@ -131,6 +139,7 @@ void Jp8000Engine::noteOn(char note, char velocity) {
         return;
     }
     jpCore.noteOn(note & 0x7f, velocity & 0x7f);
+    awake_ = true;
 }
 
 void Jp8000Engine::noteOff(char note) {
@@ -154,6 +163,9 @@ void Jp8000Engine::killVoice(Voice* voice) {
     if (voice->playing_ && !voice->released_) {
         jpCore.noteOff(voice->note_ & 0x7f);
     }
+    if (voice->playing_ || awake_) {
+        killedCount_++;
+    }
     voice->playing_ = false;
     voice->released_ = false;
 }
@@ -174,32 +186,43 @@ uint8_t Jp8000Engine::voicesNextBlock() {
         return 0;
     }
 
-    // SynthCore renders ONE bus for all its voices, so one of preenFM3's voices
-    // carries it and the rest are silenced. Timbre then sums one real block and
-    // N empty ones, which is the bus unchanged.
     const int count = (int)timbre_->numberOfVoices_;
-    Voice* carrier = nullptr;
-    for (int k = 0; k < count; k++) {
-        Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
-        if (voice->playing_) {
-            carrier = voice;
-            break;
+
+    // All of them killed (not one stolen): silence the core too.
+    if (killedCount_ > 0) {
+        if (killedCount_ >= count) {
+            jpCore.killAll();
         }
+        killedCount_ = 0;
     }
 
-    if (carrier != nullptr) {
+    // SynthCore renders ONE bus for all its voices, so the first of preenFM3's
+    // voices carries it, playing or not, and the rest stay empty.
+    if (awake_ && count > 0) {
+        Voice* carrier = timbre_->voices_[timbre_->voiceNumber_[0]];
         carrier->isFullOfZero_ = false;
         jpCore.renderBlock(carrier->getSampleBlock());
-    }
-
-    for (int k = 0; k < count; k++) {
-        Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
-        if (voice != carrier) {
-            voice->emptyBuffer();
+        if (jpCore.isIdle()) {
+            awake_ = false;
+            carrier->emptyBuffer();
         }
     }
 
-    return carrier != nullptr ? (uint8_t)jpCore.activeVoices() : 0;
+    const bool coreDone = !jpCore.anyVoiceActive();
+    for (int k = 0; k < count; k++) {
+        Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
+        if (k > 0 || !awake_) {
+            voice->emptyBuffer();
+        }
+        // The core does not say which voice plays which note: the released ones
+        // end together with its last voice.
+        if (coreDone && voice->released_) {
+            voice->playing_ = false;
+            voice->released_ = false;
+        }
+    }
+
+    return (uint8_t)jpCore.activeVoices();
 }
 
 namespace {

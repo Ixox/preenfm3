@@ -95,6 +95,9 @@ private:
     Timbre* timbre_;
     SynthState* synthState_;
     int timbreNumber_;
+    // Render until the core is idle, whatever the voices are doing.
+    bool awake_ = false;
+    uint8_t killedCount_ = 0;
     Jp8000Params params_;
 };
 

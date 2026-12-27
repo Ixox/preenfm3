@@ -134,6 +134,11 @@ button, numbered 1..5. Button 6 repeats the last choice.
 Load and save pages: encoder 1 picks the file, encoder 4 the slot, button 1
 confirms. On save pages the slot name is orange: it will be replaced.
 
+Instrument -/+ only work in the menu on `Preset` and its sub-pages, which show
+the instrument and preset name. On `Load`, `DX7` and `Random`, the instrument
+left gets its previous sound back; `Random` returns to `Preset` if the new
+instrument is not PFM3.
+
 ### 2.3 Config
 
 Reached from the top level with button 5.

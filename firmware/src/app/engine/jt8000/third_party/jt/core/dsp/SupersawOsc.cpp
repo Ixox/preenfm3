@@ -111,6 +111,38 @@ inline float polyBlep(float t, float dt)
     return 0.0f;
 }
 
+// preenFM3: adds each saw to sum, one saw over the whole block at a time so
+// its phase stays in registers. Unused options compile away.
+template <bool HasPm, bool BandLimited, int N>
+inline void addSaws(float* sum, size_t n, const float* fmMult, const float* pmBuf,
+                    float pmRange, float (&phases)[N], const float (&incs)[N], const float (&gains)[N])
+{
+    for (int i = 0; i < N; ++i) {
+        const float baseInc = incs[i];
+        const float gain    = gains[i];
+        float       phase   = phases[i];
+        for (size_t s = 0; s < n; ++s) {
+            const float inc = baseInc * fmMult[s];
+
+            float ph = phase;
+            if (HasPm) {
+                // Phase mod: additive read-time offset, never accumulated.
+                ph += pmBuf[s] * pmRange;
+                if      (ph >= 1.0f) ph -= 1.0f;
+                else if (ph <  0.0f) ph += 1.0f;
+            }
+
+            float v = 2.0f * ph - 1.0f;              // naive saw = the sound
+            if (BandLimited) v -= polyBlep(ph, inc); // optional clean mode
+            sum[s] += v * gain;
+
+            phase += inc;
+            if (phase >= 1.0f) phase -= 1.0f;
+        }
+        phases[i] = phase;
+    }
+}
+
 inline float clamp01(float v)
 {
     return (v < 0.0f) ? 0.0f : (v > 1.0f) ? 1.0f : v;
@@ -245,38 +277,40 @@ void SupersawOsc::render(float* out, size_t n,
     // No mix compensation: the JP-8000 has none (header deviation 4) - the
     // level rise with mix IS the measured JP behaviour.
 
+    // preenFM3: one voice over the whole block at a time, so its phase stays
+    // in registers. Same operations and summing order as sample by sample.
+    float sum[kBlockSize];
+    float fmMult[kBlockSize];
+    float lastFm = 0.0f;
+    float lastMult = 1.0f;                                   // 2^0
     for (size_t s = 0; s < n; ++s) {
-        // FM: ONE fastPow2 per sample shared by all 7 voices (v1 layout).
-        float fmMult = 1.0f;
-        if (fmBuf != nullptr)
-            fmMult = FastMath::fastPow2(fmBuf[s] * fmOctaves);
-
-        // Phase mod: additive read-time offset, never accumulated.
-        float phOffset = 0.0f;
-        if (pmBuf != nullptr)
-            phOffset = pmBuf[s] * kPmRangeCycles;
-
-        float sample = 0.0f;
-        for (int i = 0; i < kVoices; ++i) {
-            const float inc = _phaseInc[i] * fmMult;
-
-            float ph = _phase[i] + phOffset;
-            if      (ph >= 1.0f) ph -= 1.0f;
-            else if (ph <  0.0f) ph += 1.0f;
-
-            float v = 2.0f * ph - 1.0f;              // naive saw = the sound
-            if (_polyBlep) v -= polyBlep(ph, inc);   // optional clean mode
-            sample += v * _gain[i];
-
-            _phase[i] += inc;
-            if (_phase[i] >= 1.0f) _phase[i] -= 1.0f;
+        sum[s] = 0.0f;
+        // FM: ONE fastPow2 per sample shared by all 7 voices (v1 layout),
+        // and none while the pitch value doesn't move.
+        if (fmBuf != nullptr) {
+            const float fm = fmBuf[s] * fmOctaves;
+            if (fm != lastFm) {
+                lastFm   = fm;
+                lastMult = FastMath::fastPow2(fm);
+            }
         }
+        fmMult[s] = lastMult;
+    }
 
+    if (pmBuf != nullptr) {
+        if (_polyBlep) addSaws<true, true >(sum, n, fmMult, pmBuf, kPmRangeCycles, _phase, _phaseInc, _gain);
+        else           addSaws<true, false>(sum, n, fmMult, pmBuf, kPmRangeCycles, _phase, _phaseInc, _gain);
+    } else {
+        if (_polyBlep) addSaws<false, true >(sum, n, fmMult, pmBuf, kPmRangeCycles, _phase, _phaseInc, _gain);
+        else           addSaws<false, false>(sum, n, fmMult, pmBuf, kPmRangeCycles, _phase, _phaseInc, _gain);
+    }
+
+    for (size_t s = 0; s < n; ++s) {
         // Pitch-tracked HPF, then v1's clip -> gain -> clip staging, with the
         // bounds raised to the safety value kClip (header deviation 5): the
         // JP-law sum legitimately exceeds ±1 and the JP does not clip it.
-        float hpOut = _hpfAlpha * (_hpfPrevOut + sample - _hpfPrevIn);
-        _hpfPrevIn  = sample;
+        float hpOut = _hpfAlpha * (_hpfPrevOut + sum[s] - _hpfPrevIn);
+        _hpfPrevIn  = sum[s];
         _hpfPrevOut = hpOut;
 
         const float o = hpOut * kOutputGain;

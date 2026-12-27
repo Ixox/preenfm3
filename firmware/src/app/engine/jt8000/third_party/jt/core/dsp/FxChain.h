@@ -316,6 +316,12 @@ public:
     bool modActive()   const { return _modType >= 0; }
     bool delayActive() const { return _delayType >= 0; }
 
+    // preenFM3 port: samples the chain keeps sounding after its input stops.
+    uint32_t tailSamples() const;
+    // preenFM3 port: drop the echoes held in the delay line.
+    void flushDelay();
+    uint32_t flushSamples() const;
+
     // Process one stereo block IN PLACE.  Caller guarantees this is only invoked
     // when the chain is engaged (SynthCore holds that decision — spec §3).
     void processBlock(float* left, float* right, size_t n);

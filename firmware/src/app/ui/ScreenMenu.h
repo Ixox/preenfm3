@@ -31,6 +31,8 @@ public:
     void refreshMenuByStep(int currentTimbre, int refreshStatus);
     void encoderTurned(int currentTimbre, int encoder, int ticks);
     void buttonPressed(int currentTimbre, int button);
+    // Inst -/+ on the preset pages: value as for setCurrentInstrument().
+    void changeInstrument(int value);
     void updatePreviousChoice(uint8_t menuState);
     void newMenuState(FullState* fullState);
     void displayMenuState(FullState* fullState);
@@ -53,6 +55,7 @@ private:
     void moveExtensionAtTheEnd(char* fileName);
     void backupTimbre(int timbre);
     bool restoreTimbre(int timbre);
+    void suggestPresetName(int timbre);
     void displayBankSelect(int bankNumber, bool usable, const char* name, int y);
     void displayPatchSelect(int presetNumber, const char* name, int y);
     void displayPatchEngine(uint32_t magic, bool valid, int y);

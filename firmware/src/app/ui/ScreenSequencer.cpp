@@ -155,12 +155,6 @@ void ScreenSequencer::mainLoopTask() {
             drawHeaderPattern();
         }
     }
-    if (visible() && seqPage_ == SEQ_PAGE_TRACK && *refreshStatusP_ == 0 && tft_->getNumberOfPendingActions() < 100) {
-        int current = synthState_->getCurrentTimbre();
-        if (unlikely(trackState_ == 0 && drawnVolume_ != synthState_->mixerState_.instrumentState_[current].volume)) {
-            drawTrackCells(current);
-        }
-    }
     if (likely(pendingDraw_ == 0)) {
         return;
     }
@@ -222,7 +216,7 @@ bool ScreenSequencer::isRecordArmed() const {
 }
 
 bool ScreenSequencer::isCurrentMuted() const {
-    return sequencer_->isMuted((uint8_t)synthState_->getCurrentTimbre());
+    return !sequencer_->isInstrumentAudible((uint8_t)synthState_->getCurrentTimbre());
 }
 
 void ScreenSequencer::muteChanged() {
@@ -303,20 +297,21 @@ void ScreenSequencer::refreshTrackByStep(int instrument, int& refreshStatus, int
         tft_->fillArea(SEQ_BODY_X, SEQ_TRACK_BODY_Y, SEQ_BODY_W, SEQ_TRACK_BODY_H, SEQ_COLOR_BG);
         break;
     case 15:
-        // Cells of encoders 4 to 6; gray in the Seq and Mute states, where the
-        // encoders act on the rows instead and only one cell names the state.
-        for (int i = 0; i < 3; i++) {
-            tft_->fillArea(cellX(i) + SEQ_EDIT_BOX_DX, SEQ_READOUT_LABEL_Y + SEQ_EDIT_BOX_DY, SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H,
-                           trackState_ == 0 ? COLOR_BLUE_VERY_DARK : COLOR_GRAY_DARK);
-        }
-        if (trackState_ != 0) {
-            const int cell = (trackState_ == 1) ? 0 : 2;
-            const char* label = (trackState_ == 1) ? "Seq" : "Mute";
-            const int length = (trackState_ == 1) ? 3 : 4;
-            tft_->setCharColor(SEQ_COLOR_ACCENT);
-            tft_->setCharBackgroundColor(COLOR_GRAY_DARK);
-            tft_->setCursorInPixel(cellX(cell) + (SEQ_EDIT_VALUE_W - length * Font_Small.stepX) / 2, SEQ_READOUT_LABEL_Y);
-            tft_->printSmallChars(label);
+        // Cells of encoders 4 to 6. In the Solo and Mute states the encoders act
+        // on the rows instead: no cells, only the name of the state.
+        if (trackState_ == 0) {
+            for (int i = 0; i < 3; i++) {
+                tft_->fillArea(cellX(i) + SEQ_EDIT_BOX_DX, SEQ_READOUT_LABEL_Y + SEQ_EDIT_BOX_DY, SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H,
+                               COLOR_BLUE_VERY_DARK);
+            }
+        } else {
+            const int top = SEQ_READOUT_LABEL_Y + SEQ_EDIT_BOX_DY;
+            const int length = 4;
+            tft_->fillArea(cellX(0) + SEQ_EDIT_BOX_DX, top, 2 * SEQ_EDIT_COLUMN_DX + SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H, SEQ_COLOR_BG);
+            // Centred on the middle cell.
+            tft_->setCursorInPixel(cellX(1) + (SEQ_EDIT_VALUE_W - length * Font_Large.stepX) / 2,
+                                   top + (SEQ_EDIT_BOX_H - Font_Large.height) / 2);
+            tft_->print(trackState_ == 1 ? "SOLO" : "MUTE", SEQ_COLOR_ACCENT, SEQ_COLOR_BG);
         }
         break;
     case 14:
@@ -332,26 +327,26 @@ void ScreenSequencer::refreshTrackByStep(int instrument, int& refreshStatus, int
 
 void ScreenSequencer::drawTrackRow(int instrument, int inst) {
     int rowY = SEQ_TRACK_TOP + inst * SEQ_TRACK_ROW_PITCH;
-    bool muted = sequencer_->isMuted(inst);
+    bool muted = !sequencer_->isInstrumentAudible(inst);
     bool current = (inst == instrument);
 
     tft_->fillArea(SEQ_BODY_X, rowY, SEQ_BODY_W, SEQ_TRACK_ROW_PITCH, SEQ_COLOR_BG);
     tft_->setCharBackgroundColor(SEQ_COLOR_BG);
 
-    // Black number on the instrument's colour, gray when muted.
-    const TFT_COLOR numberBackground = muted ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + inst);
+    // Black number on the instrument's colour, gray on dark gray when silenced.
+    const TFT_COLOR numberBackground = muted ? COLOR_GRAY_DARK : (TFT_COLOR)(COLOR_INSTRUMENT_1 + inst);
     tft_->fillArea(SEQ_TRACK_NUM_X - 3, rowY + 1, 16, SEQ_TRACK_ROW_PITCH - 2, numberBackground);
     tft_->setCharBackgroundColor(numberBackground);
-    tft_->setCharColor(COLOR_BLACK);
+    tft_->setCharColor(muted ? COLOR_GRAY : COLOR_BLACK);
     tft_->setCursorInPixel(SEQ_TRACK_NUM_X + 1, rowY + SEQ_TRACK_NUM_DY);
     tft_->print(inst + 1);
     tft_->setCharBackgroundColor(SEQ_COLOR_BG);
 
-    // "S02", or the mute state in the Mute state. Blue behind it when an encoder
+    // "S02", or the solo or mute state in those states. Blue behind it when an encoder
     // changes it from the row.
     int seqNum = sequencer_->getInstrumentStepSeq(inst) + 1;
     char seqText[4] = {'S', (char)('0' + (seqNum / 10) % 10), (char)('0' + seqNum % 10), 0};
-    bool seqEditable = (trackState_ == 1) || (trackState_ == 0 && current);
+    bool seqEditable = (trackState_ == 0 && current);
     int textY = rowY + SEQ_TRACK_SEQNUM_DY;
     if (trackState_ != 0) {
         tft_->fillArea(SEQ_TRACK_SEQNUM_X - 2, textY - 3, 4 * Font_Small.stepX + 1, Font_Small.height + 6, COLOR_BLUE_VERY_DARK);
@@ -360,9 +355,14 @@ void ScreenSequencer::drawTrackRow(int instrument, int inst) {
     tft_->setCharColor(current ? SEQ_COLOR_ACCENT
                                : (muted ? SEQ_COLOR_TEXT_DISABLED : (seqEditable ? SEQ_COLOR_TEXT : SEQ_COLOR_TEXT_FAINT)));
     tft_->setCursorInPixel(SEQ_TRACK_SEQNUM_X, textY);
-    if (trackState_ == 2) {
-        tft_->setCharColor(current ? SEQ_COLOR_ACCENT : (muted ? SEQ_COLOR_ALERT : SEQ_COLOR_TEXT));
-        tft_->printSmallChars(muted ? "On" : "Off");
+    if (trackState_ == 1) {
+        const bool solo = sequencer_->isSoloed(inst);
+        tft_->setCharColor(current ? SEQ_COLOR_ACCENT : (solo ? SEQ_COLOR_ON : SEQ_COLOR_TEXT));
+        tft_->printSmallChars(solo ? "On" : "Off");
+    } else if (trackState_ == 2) {
+        const bool mute = sequencer_->isMuted(inst);
+        tft_->setCharColor(current ? SEQ_COLOR_ACCENT : (mute ? SEQ_COLOR_ALERT : SEQ_COLOR_TEXT));
+        tft_->printSmallChars(mute ? "On" : "Off");
     } else {
         tft_->printSmallChars(seqText);
     }
@@ -386,7 +386,7 @@ void ScreenSequencer::drawTrackStrip(int inst) {
     StepSeqValue* sequence = sequencer_->stepGetSequence(inst);
     int stepsPerColumn = sequencer_->getInstrumentResolution(inst) / 8;
     int length = sequencer_->getInstrumentLength(inst);
-    bool muted = sequencer_->isMuted(inst);
+    bool muted = !sequencer_->isInstrumentAudible(inst);
     int top = SEQ_TRACK_TOP + inst * SEQ_TRACK_ROW_PITCH + SEQ_TRACK_STRIP_DY;
 
     const int frameW = SEQ_TRACK_STRIP_COLS * SEQ_TRACK_STRIP_COL_W + 2;
@@ -579,7 +579,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         // Which instrument is edited: a strip of its colour left of the bars,
         // gray when muted. Same margin to the boxes above and below.
         const TFT_COLOR instrumentColor =
-            sequencer_->isMuted(instrument) ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + instrument);
+            !sequencer_->isInstrumentAudible(instrument) ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + instrument);
         const int barTop = SEQ_STEP_TOP_Y + SEQ_STEP_BOX_H + 4;
         const int barHeight = SEQ_STEP_BOTTOM_Y - 4 - barTop;
         tft_->fillArea(0, barTop, SEQ_STEP_BAR_W, barHeight, instrumentColor);
@@ -711,13 +711,20 @@ static void gateLineRect(const StepSeqValue* sequence, int start, int run, int x
     }
 
     int end = x + (run - 1) * cellW + (runGateLength(sequence, start + run - 1) * cellW) / 100;
-    if (end > x + width) {
+    if (end > x + width || (sequence[start + run - 1].values[7] & STEP_SLIDE_BIT)) {
         end = x + width;
     }
     if (end <= lineX) {
         end = lineX + 1;
     }
     lineW = end - lineX;
+}
+
+// A slide shows as a magenta gate line.
+static void drawSlideLine(TftDisplay* tft, const StepSeqValue* sequence, int end, int lineX, int lineY, int lineW) {
+    if (sequence[end].values[7] & STEP_SLIDE_BIT) {
+        tft->fillArea(lineX, lineY, lineW, 1, COLOR_MAGENTA);
+    }
 }
 
 // The focused block is shown by its backgrounds, not by borders.
@@ -1205,9 +1212,9 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                  "E2     Swing",
                                                  "E3     Pattern",
                                                  "E4     Sequence",
-                                                 "E5     Mixer volume",
+                                                 "E5     Solo",
                                                  "E6     Mute"};
-    static const char* const trackSeqLines[] = {kButtons,
+    static const char* const trackSoloLines[] = {kButtons,
                                                 "Pattern     Next state",
                                                 "- / +       Instrument",
                                                 "Hold - / +  Copy/Paste notes",
@@ -1215,7 +1222,7 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                 "Hold Play   Rewind",
                                                 "",
                                                 kEncoders,
-                                                "E1-E6  Sequence of Inst 1-6",
+                                                "E1-E6  Solo Inst 1-6",
                                                 "Pattern+E3  Pattern"};
     static const char* const trackMuteLines[] = {kButtons,
                                                  "Pattern     Next state",
@@ -1301,7 +1308,7 @@ void ScreenSequencer::drawHelpPage(int step) {
     switch (helpPage_) {
     case SEQ_PAGE_TRACK:
         if (trackState_ == 1) {
-            HELP_PAGE("PATTERN SEQ", trackSeqLines);
+            HELP_PAGE("PATTERN SOLO", trackSoloLines);
         } else if (trackState_ == 2) {
             HELP_PAGE("PATTERN MUTE", trackMuteLines);
         } else {
@@ -1445,7 +1452,7 @@ void ScreenSequencer::drawBottomButton(int index) {
     TFT_COLOR text = SEQ_COLOR_TEXT;
 
     switch (index) {
-    case 0: { // Track (3 states: INST / SEQ / MUTE)
+    case 0: { // Track (3 states: INST / SOLO / MUTE)
         bool active = (seqPage_ == SEQ_PAGE_TRACK);
         bg = active ? SEQ_COLOR_ACCENT : SEQ_COLOR_ACCENT_DARK;
         text = active ? SEQ_COLOR_ACCENT_DARK : SEQ_COLOR_TEXT;
@@ -1542,6 +1549,7 @@ bool ScreenSequencer::refreshSequence(int instrument) {
         int gateLineX, gateLineW;
         gateLineRect(sequence, index, run, x, width, cellW, gateLineX, gateLineW);
         drawStepBlock(x, baseline, width, blockH, chord, mayDrop, gateLineX, gateLineW);
+        drawSlideLine(tft_, sequence, index + run - 1, gateLineX, baseline - blockH - 3, gateLineW);
         numberOfBlocks++;
     }
 
@@ -1787,6 +1795,7 @@ void ScreenSequencer::drawStepBlockAt(int step) {
     int gateLineX, gateLineW;
     gateLineRect(g.sequence, g.start, g.end - g.start + 1, g.x, g.width, g.cellW, gateLineX, gateLineW);
     drawStepBlock(g.x, g.baseline, g.width, blockH, chord, mayDrop, gateLineX, gateLineW);
+    drawSlideLine(tft_, g.sequence, g.end, gateLineX, g.baseline - blockH - 3, gateLineW);
 }
 
 void ScreenSequencer::refreshStepBlock(int firstStep, int lastStep) {
@@ -1960,38 +1969,18 @@ void ScreenSequencer::drawStepPosition() {
     drawStepCell(tft_, 2, SEQ_STEP_TOP_Y, instrumentText, seqText, SEQ_COLOR_TEXT);
 }
 
-// Sequence, mixer volume and mute of the instrument: encoders 4 to 6.
+// Sequence, solo and mute of the instrument: encoders 4 to 6.
 void ScreenSequencer::drawTrackCells(int instrument) {
-    float volume = synthState_->mixerState_.instrumentState_[instrument].volume;
-    drawnVolume_ = volume;
 
     drawReadoutText(tft_, 0, SEQ_READOUT_LABEL_Y, "Seq", SEQ_COLOR_ACCENT);
-    drawReadoutText(tft_, 1, SEQ_READOUT_LABEL_Y, "Volume", SEQ_COLOR_ACCENT);
+    drawReadoutText(tft_, 1, SEQ_READOUT_LABEL_Y, "Solo", SEQ_COLOR_ACCENT);
     drawReadoutText(tft_, 2, SEQ_READOUT_LABEL_Y, "Mute", SEQ_COLOR_ACCENT);
 
     int seq = sequencer_->getInstrumentStepSeq(instrument) + 1;
     char seqText[4] = {'S', (char)('0' + (seq / 10) % 10), (char)('0' + seq % 10), 0};
     drawReadoutText(tft_, 0, SEQ_READOUT_VALUE_Y, seqText, SEQ_COLOR_TEXT);
 
-    int tenths = (int)(volume * 10.0f + (volume < 0.0f ? -0.5f : 0.5f));
-    char text[10];
-    int n = 0;
-    if (tenths < 0) {
-        text[n++] = '-';
-        tenths = -tenths;
-    }
-    if (tenths >= 100) {
-        text[n++] = (char)('0' + (tenths / 100) % 10);
-    }
-    text[n++] = (char)('0' + (tenths / 10) % 10);
-    text[n++] = '.';
-    text[n++] = (char)('0' + tenths % 10);
-    text[n++] = ' ';
-    text[n++] = 'd';
-    text[n++] = 'B';
-    text[n] = 0;
-    drawReadoutText(tft_, 1, SEQ_READOUT_VALUE_Y, text, SEQ_COLOR_TEXT);
-
+    drawReadoutText(tft_, 1, SEQ_READOUT_VALUE_Y, sequencer_->isSoloed(instrument) ? "On" : "Off", SEQ_COLOR_TEXT);
     drawReadoutText(tft_, 2, SEQ_READOUT_VALUE_Y, sequencer_->isMuted(instrument) ? "On" : "Off", SEQ_COLOR_TEXT);
 }
 
@@ -2060,7 +2049,7 @@ void ScreenSequencer::drawStepReadout() {
         formatIntPadded(buf, run.sequence[run.start].values[2], 4);
         drawStepCell(tft_, 1, SEQ_STEP_BOTTOM_Y, names[1], buf, SEQ_COLOR_TEXT);
 
-        int rat = run.sequence[run.start].values[7];
+        int rat = run.sequence[run.start].values[7] & ~STEP_SLIDE_BIT;
         formatIntPadded(buf, rat < 1 ? 1 : rat, 4);
         drawStepCell(tft_, 2, SEQ_STEP_BOTTOM_Y, names[2], buf, SEQ_COLOR_TEXT);
     } else {
@@ -2068,7 +2057,11 @@ void ScreenSequencer::drawStepReadout() {
         formatPercent4(buf, run.sequence[run.start].values[6]);
         drawStepCell(tft_, 0, SEQ_STEP_BOTTOM_Y, names[0], buf, SEQ_COLOR_TEXT);
 
-        formatPercent4(buf, runGateLength(run.sequence, run.end));
+        if (run.sequence[run.end].values[7] & STEP_SLIDE_BIT) {
+            strcpy(buf, "Sld ");
+        } else {
+            formatPercent4(buf, runGateLength(run.sequence, run.end));
+        }
         drawStepCell(tft_, 1, SEQ_STEP_BOTTOM_Y, names[1], buf, SEQ_COLOR_TEXT);
 
         int prob = run.sequence[run.start].values[1];
@@ -2110,6 +2103,7 @@ void ScreenSequencer::redrawRowBlocks(int row) {
         int gateLineX, gateLineW;
         gateLineRect(sequence, start, run, x, width, cellW, gateLineX, gateLineW);
         drawStepBlock(x, baseline, width, blockH, chord, mayDrop, gateLineX, gateLineW);
+        drawSlideLine(tft_, sequence, start + run - 1, gateLineX, baseline - blockH - 3, gateLineW);
     }
 }
 
@@ -2296,17 +2290,10 @@ void ScreenSequencer::applyTrackAction(int encoder, int ticks) {
             refreshInstrument(cur);
             return;
         }
-        case 4: { // E5: mixer volume, redrawn by mainLoopTask()
-            float oldValue = synthState_->mixerState_.instrumentState_[cur].volume;
-            float newValue = oldValue + ticks * 0.5f;
-            newValue = newValue < MIXER_VOLUME_MIN_DB ? MIXER_VOLUME_MIN_DB : newValue;
-            newValue = newValue > MIXER_VOLUME_MAX_DB ? MIXER_VOLUME_MAX_DB : newValue;
-            if (newValue != oldValue) {
-                synthState_->mixerState_.instrumentState_[cur].volume = newValue;
-                synthState_->propagateNewMixerValue(MIXER_VALUE_VOLUME, cur, oldValue, newValue);
-            }
+        case 4: // E5: solo, greys the other rows
+            sequencer_->setSolo(cur, on);
+            refresh(14, 9);
             return;
-        }
         case 5: // E6: mute
             sequencer_->setMuted(cur, on);
             refreshInstrument(cur);
@@ -2314,22 +2301,13 @@ void ScreenSequencer::applyTrackAction(int encoder, int ticks) {
         default:
             return;
         }
-    case 1: { // Seq: sequence of each track
+    case 1: // Solo: solo of each track
         if (encoder >= NUMBER_OF_TIMBRES) {
             return;
         }
-        int seq = (int)sequencer_->getInstrumentStepSeq(encoder) + (ticks > 0 ? 1 : -1);
-        if (seq < 0) {
-            seq = 0;
-        } else if (seq >= NUMBER_OF_STEP_SEQUENCES) {
-            seq = NUMBER_OF_STEP_SEQUENCES - 1;
-        }
-        if (seq != sequencer_->getInstrumentStepSeq(encoder)) {
-            sequencer_->setInstrumentStepSeq(encoder, seq);
-        }
-        refreshInstrument(encoder);
+        sequencer_->setSolo((uint8_t)encoder, on);
+        refresh(14, 9);
         return;
-    }
     case 2: // Mute: mute of each track
         if (encoder >= NUMBER_OF_TIMBRES) {
             return;
@@ -3120,7 +3098,7 @@ const char* ScreenSequencer::getSequenceName() {
 }
 
 bool ScreenSequencer::getMeterGeometry(int timbre, Rect& rect) {
-    if (seqPage_ != SEQ_PAGE_TRACK || sequencer_->isMuted(timbre)) {
+    if (seqPage_ != SEQ_PAGE_TRACK || !sequencer_->isInstrumentAudible(timbre)) {
         return false;
     }
 

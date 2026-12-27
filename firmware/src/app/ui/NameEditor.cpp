@@ -128,7 +128,7 @@ void NameEditor::drawName(TftDisplay* tft) const {
         if (k == cursor_) {
             tft->setCharBackgroundColor(theme_.selectedBackground);
             tft->setCharColor(theme_.selectedText);
-            tft->print(c == ' ' ? '_' : c);
+            tft->print(c == 0 ? ' ' : c);
         } else {
             tft->setCharBackgroundColor(theme_.background);
             tft->setCharColor(theme_.text);

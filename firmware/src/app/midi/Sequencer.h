@@ -113,7 +113,7 @@ enum SEQ_VERSION { SEQ_VERSION1 = 1, SEQ_VERSION2, SEQ_VERSION5 = 5 };
  * values[2] = velocity
  * values[3..5] = 3 notes
  * values[6] = micro-timing 0..99 % of one step
- * values[7] = ratchet      (reserved)
+ * values[7] = ratchet 1..4, bit 7 = slide
  */
 union StepSeqValue {
     uint64_t full;
@@ -123,6 +123,16 @@ union StepSeqValue {
 // Bit 7 of values[0]: this step continues the previous step's note instead of
 // retriggering it. The gate itself uses the low 7 bits.
 #define STEP_TIE_BIT 0x80
+
+// Bit 7 of values[7]: this step slides into the next one.
+#define STEP_SLIDE_BIT 0x80
+
+// True when `step` slides and the next one has notes to slide to: the new note
+// starts before this one is released, so a mono engine does not retrigger.
+static inline bool stepSlidesInto(const StepSeqValue* sequence, int step, int length) {
+    return step >= 0 && step + 1 < length && (sequence[step].values[7] & STEP_SLIDE_BIT) != 0 &&
+           (sequence[step + 1].full & 0xffffff00) != 0;
+}
 
 class Sequencer {
 public:
@@ -216,9 +226,22 @@ public:
     void toggleMuted(uint8_t instrument);
     void setTranspose(uint8_t instrument, int16_t newValue);
 
+    // Solo wins over mute, and is not saved.
     bool isInstrumentAudible(uint8_t instrument) {
-        return !muted_[instrument];
+        return isAnySolo() ? solo_[instrument] : !muted_[instrument];
     }
+    bool isSoloed(uint8_t instrument) {
+        return solo_[instrument];
+    }
+    bool isAnySolo() {
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            if (solo_[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    void setSolo(uint8_t instrument, bool solo);
 
     bool isRecording(uint8_t instrument) {
         return recording_[instrument];
@@ -461,6 +484,7 @@ private:
     uint8_t sequenceResolution_[NUMBER_OF_STEP_SEQUENCES]; // 0 = default 16
     bool recording_[NUMBER_OF_TIMBRES];
     bool muted_[NUMBER_OF_TIMBRES];
+    bool solo_[NUMBER_OF_TIMBRES];
     int8_t transpose_[NUMBER_OF_TIMBRES];
     // uint16_t nextLastActionTimer[NUMBER_OF_TIMBRES];;
     uint16_t instrumentTimerMask_[NUMBER_OF_TIMBRES];
@@ -483,6 +507,8 @@ private:
     uint8_t instrumentRatchet_[NUMBER_OF_TIMBRES];
     uint8_t instrumentHitIndex_[NUMBER_OF_TIMBRES];
     bool instrumentStepPlay_[NUMBER_OF_TIMBRES];
+    // The sounding notes are released after the next note-on, not before.
+    bool instrumentSlide_[NUMBER_OF_TIMBRES];
     // Each instrument points to its own step seq
     uint8_t instrumentStepSeq_[NUMBER_OF_TIMBRES];
 

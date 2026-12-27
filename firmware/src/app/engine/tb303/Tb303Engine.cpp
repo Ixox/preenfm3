@@ -161,7 +161,7 @@ void Tb303Engine::applyAllParams() {
 void Tb303Engine::bindVoice(Voice* voice) {
     carrier_ = voice;
     voice->bindTimbre(timbre_);
-    voice->playing_ = true;
+    voice->playing_ = false;
     voice->released_ = false;
 }
 
@@ -192,18 +192,23 @@ void Tb303Engine::killVoice(Voice* voice) {
     }
     voice->playing_ = false;
     voice->released_ = false;
+    // Not rendered anymore: the last block would be replayed forever.
+    voice->emptyBuffer();
 }
 
 void Tb303Engine::noteOffVoice(Voice* voice) {
-    (void)voice;
+    if (voice == carrier_) {
+        engine_.allNotesOff();
+        voice->released_ = true;
+    }
 }
 
 void Tb303Engine::noteOffVoiceQuick(Voice* voice) {
-    (void)voice;
+    noteOffVoice(voice);
 }
 
 uint8_t Tb303Engine::voicesNextBlock() {
-    if (carrier_ == nullptr) {
+    if (carrier_ == nullptr || !carrier_->isPlaying()) {
         return 0;
     }
 
@@ -222,7 +227,15 @@ uint8_t Tb303Engine::voicesNextBlock() {
         *out++ = buf[i];
     }
 
+    carrier_->isFullOfZero_ = false;
     carrier_->fxAfterBlock(0.0f, 0.0f, 0.0f);
+
+    if (engine_.isIdle()) {
+        carrier_->playing_ = false;
+        carrier_->released_ = false;
+        carrier_->emptyBuffer();
+        return 0;
+    }
     return 1;
 }
 

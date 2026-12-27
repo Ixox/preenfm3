@@ -525,12 +525,16 @@ void SynthState::buttonPressed(int button) {
         // select next instrument as current one
         if (fullState_.synthMode != SYNTH_MODE_MENU) {
             setCurrentInstrument(-1);
+        } else {
+            displayMenu_->changeInstrument(-1);
         }
         break;
     case BUTTON_NEXT_INSTRUMENT:
         // select next instrument as current one
         if (fullState_.synthMode != SYNTH_MODE_MENU) {
             setCurrentInstrument(0);
+        } else {
+            displayMenu_->changeInstrument(0);
         }
         break;
     case BUTTON_ENCODER_1:

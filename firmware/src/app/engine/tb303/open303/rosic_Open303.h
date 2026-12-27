@@ -288,6 +288,11 @@ public:
     /** Turns all possibly running notes off. */
     void allNotesOff();
 
+    /** preenFM3: true when getSample has nothing left to play. */
+    bool isIdle() const {
+        return idle;
+    }
+
     /** Sets the pitchbend value in semitones. */
     void setPitchBend(float newPitchBend);
 

@@ -111,6 +111,7 @@ void Sequencer::reset(bool synthNoteOff) {
         instrumentRatchet_[i] = 0;
         instrumentHitIndex_[i] = 0;
         instrumentStepPlay_[i] = false;
+        instrumentSlide_[i] = false;
     }
 
     liveChordOpen_ = false;
@@ -180,7 +181,8 @@ void Sequencer::stop() {
 
 void Sequencer::setMuted(uint8_t instrument, bool mute) {
     muted_[instrument] = mute;
-    if (mute) {
+    // A soloed instrument keeps playing.
+    if (mute && !isInstrumentAudible(instrument)) {
         releaseSoundingNotes(instrument);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
@@ -188,8 +190,29 @@ void Sequencer::setMuted(uint8_t instrument, bool mute) {
     displaySequencer_->muteChanged();
 }
 
+void Sequencer::setSolo(uint8_t instrument, bool solo) {
+    if (solo_[instrument] == solo) {
+        return;
+    }
+    bool wasAudible[NUMBER_OF_TIMBRES];
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        wasAudible[i] = isInstrumentAudible(i);
+    }
+    solo_[instrument] = solo;
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        if (wasAudible[i] && !isInstrumentAudible(i)) {
+            releaseSoundingNotes(i);
+            synth_->stopArpegiator(i);
+            synth_->allNoteOff(i);
+            instrumentRatchet_[i] = 0;
+            instrumentHitIndex_[i] = 0;
+        }
+    }
+    displaySequencer_->muteChanged();
+}
+
 void Sequencer::toggleMuted(uint8_t instrument) {
-    if (!muted_[instrument]) {
+    if (!muted_[instrument] && !isAnySolo()) {
         releaseSoundingNotes(instrument);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
@@ -264,6 +287,7 @@ void Sequencer::setPosition(uint16_t tick) {
         instrumentRatchet_[i] = 0;
         instrumentHitIndex_[i] = 0;
         instrumentStepPlay_[i] = false;
+        instrumentSlide_[i] = false;
     }
 }
 
@@ -562,7 +586,8 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                 // A tie step can carry the release gate of the held note: arm the
                 // note-off inside this step.
                 uint8_t tieGate = stepNotes[seqNumber][currentIndex].values[0] & ~STEP_TIE_BIT;
-                if (tieGate > 0 && tieGate <= 100 && instrumentStepSounded_[instrument]) {
+                if (tieGate > 0 && tieGate <= 100 && instrumentStepSounded_[instrument] &&
+                    !stepSlidesInto(stepNotes[seqNumber], currentIndex, getInstrumentLength(instrument))) {
                     uint16_t stepStart = (uint16_t)(currentIndex << shift);
                     if ((currentIndex & 1) && swingTicks > 0) {
                         stepStart += swingTicks;
@@ -575,9 +600,6 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                     instrumentGatePending_[instrument] = true;
                 }
             } else {
-                // Release what is still sounding from the previous step
-                releaseSoundingNotes(instrument);
-
                 // Step start tick (with swing bias on odd steps)
                 uint16_t stepStart = (uint16_t)(currentIndex << shift);
                 if ((currentIndex & 1) && swingTicks > 0) {
@@ -585,7 +607,7 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                 }
                 instrumentStepStartTimer_[instrument] = stepStart & mask;
 
-                uint8_t ratchet = stepNotes[seqNumber][currentIndex].values[7];
+                uint8_t ratchet = stepNotes[seqNumber][currentIndex].values[7] & ~STEP_SLIDE_BIT;
                 if (ratchet < 1) {
                     ratchet = 1;
                 } else if (ratchet > 4) {
@@ -595,6 +617,18 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
                 instrumentHitIndex_[instrument] = 0;
                 instrumentStepPlay_[instrument] = ((stepNotes[seqNumber][currentIndex].full & 0xffffff00) != 0l) &&
                                                   probabilityPasses(seqNumber, currentIndex, instrument);
+
+                // Release what is still sounding from the previous step, unless
+                // that step slides into this one.
+                bool slide = !firstStep && currentIndex == previousIndex + 1 && instrumentStepSounded_[instrument] &&
+                             instrumentStepPlay_[instrument] &&
+                             stepSlidesInto(stepNotes[seqNumber], previousIndex, getInstrumentLength(instrument));
+                if (slide) {
+                    instrumentSlide_[instrument] = true;
+                    instrumentGatePending_[instrument] = false;
+                } else {
+                    releaseSoundingNotes(instrument);
+                }
             }
         }
 
@@ -619,21 +653,42 @@ void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_
             instrumentHitIndex_[instrument]++;
 
             if (instrumentStepPlay_[instrument]) {
-                // Stop a still-sounding previous hit before retriggering.
-                releaseSoundingNotes(instrument);
+                // Stop a still-sounding previous hit before retriggering. A
+                // slide releases it after the new note-on.
+                int16_t held[3] = {0, 0, 0};
+                if (instrumentSlide_[instrument]) {
+                    instrumentSlide_[instrument] = false;
+                    for (int n = 0; n < 3; n++) {
+                        held[n] = instrumentSoundingNotes_[instrument][n];
+                        instrumentSoundingNotes_[instrument][n] = 0;
+                    }
+                } else {
+                    releaseSoundingNotes(instrument);
+                }
                 for (int n = 0; n < 3 && stepNotes[seqNumber][idx].values[3 + n] != 0; n++) {
                     int16_t pitch = (int16_t)(stepNotes[seqNumber][idx].values[3 + n] + transpose_[instrument]);
                     instrumentSoundingNotes_[instrument][n] = pitch;
-                    synth_->noteOnFromSequencer(instrument, pitch, stepNotes[seqNumber][idx].values[2]);
+                    // A note slid onto itself is just held: no new attack.
+                    if (pitch != held[0] && pitch != held[1] && pitch != held[2]) {
+                        synth_->noteOnFromSequencer(instrument, pitch, stepNotes[seqNumber][idx].values[2]);
+                    }
                 }
                 instrumentStepSounded_[instrument] = true;
+                for (int n = 0; n < 3; n++) {
+                    if (held[n] != 0 && held[n] != instrumentSoundingNotes_[instrument][0] &&
+                        held[n] != instrumentSoundingNotes_[instrument][1] && held[n] != instrumentSoundingNotes_[instrument][2]) {
+                        synth_->noteOffFromSequencer(instrument, held[n]);
+                    }
+                }
 
                 // Arm the gate within the hit slot (gate = length, 0 = full slot)
                 uint8_t gate = stepNotes[seqNumber][idx].values[0] & ~STEP_TIE_BIT;
                 if (gate > 100) {
                     gate = 100;
                 }
-                if (gate > 0) {
+                bool slidesOn = instrumentHitIndex_[instrument] == ratchet &&
+                                stepSlidesInto(stepNotes[seqNumber], idx, getInstrumentLength(instrument));
+                if (gate > 0 && !slidesOn) {
                     uint16_t hitLen = (uint16_t)((gate * slot) / 100);
                     if (hitLen < 1) {
                         hitLen = 1;
@@ -759,8 +814,8 @@ bool Sequencer::newMidiNote(uint8_t note, uint8_t velocity) {
     }
 
     // We're in Sequencer (see first step above). Play the note on the current
-    // instrument unless the sequencer has it muted (it is still recorded).
-    if (!isMuted(instrument)) {
+    // instrument unless the sequencer has it silenced (it is still recorded).
+    if (isInstrumentAudible(instrument)) {
         synth_->noteOnFromSequencer(instrument, note, velocity);
     }
     return true;
@@ -1056,7 +1111,8 @@ static StepSeqValue sanitizedStep(const uint8_t* data) {
     out.values[1] = in.values[1] > 100 ? 100 : in.values[1];
     out.values[2] = (in.values[2] == 0 || in.values[2] > 127) ? 100 : in.values[2];
     out.values[6] = in.values[6] > 99 ? 99 : in.values[6];
-    out.values[7] = in.values[7] > 4 ? 4 : in.values[7];
+    const uint8_t ratchet = in.values[7] & ~STEP_SLIDE_BIT;
+    out.values[7] = (uint8_t)((in.values[7] & STEP_SLIDE_BIT) | (ratchet > 4 ? 4 : ratchet));
     return out;
 }
 
@@ -1127,6 +1183,7 @@ void Sequencer::releaseSoundingNotes(int instrument) {
     }
     instrumentGatePending_[instrument] = false;
     instrumentStepSounded_[instrument] = false;
+    instrumentSlide_[instrument] = false;
 }
 
 void Sequencer::releaseSequencerNotes(int instrument) {
@@ -1438,6 +1495,9 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t* size) {
 }
 
 void Sequencer::setFullState(uint8_t* buffer) {
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        solo_[i] = false;
+    }
     // v1/v2 states do not carry the note defaults: start from the defaults and
     // let the v5 loader override them.
     noteDefaults_.velocity = 100;
@@ -1788,9 +1848,21 @@ bool Sequencer::changeCurrentGate(int instrument, int start, int end, int ticks)
     // The gate is the sounding length of the run, in percent of one step. It
     // lives on the last step, which is where the release is armed: earlier
     // steps must not cut the held note.
+    // Turned past 100 %, the run slides into the next step, whatever it holds.
+    uint8_t& last = stepNotes[seqNumber][end].values[7];
+    if (last & STEP_SLIDE_BIT) {
+        if (ticks < 0) {
+            last &= ~STEP_SLIDE_BIT;
+        }
+        return false;
+    }
+
     int length = stepNotes[seqNumber][end].values[0] & ~STEP_TIE_BIT;
     if (length < 1) {
         length = 100;
+    }
+    if (ticks > 0 && length >= 100) {
+        last |= STEP_SLIDE_BIT;
     }
     length += ticks;
     if (length > 100) {
@@ -1864,7 +1936,7 @@ bool Sequencer::changeCurrentRatchet(int instrument, int stepCursor, int stepSiz
 
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < MAX_STEPS); s++) {
         if (stepNotes[seqNumber][s].values[3] != 0) {
-            int newValue = stepNotes[seqNumber][s].values[7];
+            int newValue = stepNotes[seqNumber][s].values[7] & ~STEP_SLIDE_BIT;
             if (newValue < 1) {
                 newValue = 1;
             }
@@ -1874,7 +1946,7 @@ bool Sequencer::changeCurrentRatchet(int instrument, int stepCursor, int stepSiz
             } else if (newValue > 4) {
                 newValue = 4;
             }
-            stepNotes[seqNumber][s].values[7] = (uint8_t)newValue;
+            stepNotes[seqNumber][s].values[7] = (uint8_t)((stepNotes[seqNumber][s].values[7] & STEP_SLIDE_BIT) | newValue);
         }
     }
     return false;

@@ -51,6 +51,9 @@ public:
     void pitchBend(uint16_t value14);
     void killAll();
     bool anyVoiceActive() const;
+    bool isIdle() const {
+        return core_.isIdle();
+    }
 
     // Import one 248-byte JP program (see Jp8000Sysex). Resets that layer's
     // Patch scope first, then applies the patch. PatchShared (delay, EQ, mod
