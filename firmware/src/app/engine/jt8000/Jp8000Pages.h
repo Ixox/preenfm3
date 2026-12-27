@@ -347,31 +347,13 @@ static const EditorPageButton jp8000Button_envlfo_11 = {
     { &jp8000State_envlfo_11_0, &jp8000State_envlfo_11_1 }
 };
 
-static const EditorPageState jp8000State_envlfo_12_0 = {
-    "MOD",
-    {
-        BUTTON_SIMPLE_PARAM(JP8000_P95),
-        BUTTON_SIMPLE_PARAM(JP8000_P96),
-        BUTTON_SIMPLE_PARAM(JP8000_P97),
-        BUTTON_SIMPLE_PARAM(JP8000_P98),
-        BUTTON_EMPTY(),
-        BUTTON_EMPTY(),
-    }
-};
-static const EditorPageButton jp8000Button_envlfo_12 = {
-    "MOD",
-    BUTTONID_ONLY_ONE_STATE,
-    1,
-    { &jp8000State_envlfo_12_0 }
-};
-
 static const EditorMenu jp8000Menu_envlfo = {
     "Env/Lfo",
-    6,
-    { &jp8000Button_envlfo_7, &jp8000Button_envlfo_8, &jp8000Button_envlfo_9, &jp8000Button_envlfo_10, &jp8000Button_envlfo_11, &jp8000Button_envlfo_12 }
+    5,
+    { &jp8000Button_envlfo_7, &jp8000Button_envlfo_8, &jp8000Button_envlfo_9, &jp8000Button_envlfo_10, &jp8000Button_envlfo_11 }
 };
 
-static const EditorPageState jp8000State_fx_13_0 = {
+static const EditorPageState jp8000State_fx_12_0 = {
     "TIME",
     {
         BUTTON_SIMPLE_PARAM(JP8000_P99),
@@ -382,7 +364,7 @@ static const EditorPageState jp8000State_fx_13_0 = {
         BUTTON_EMPTY(),
     }
 };
-static const EditorPageState jp8000State_fx_13_1 = {
+static const EditorPageState jp8000State_fx_12_1 = {
     "TAPE",
     {
         BUTTON_SIMPLE_PARAM(JP8000_P106),
@@ -393,11 +375,29 @@ static const EditorPageState jp8000State_fx_13_1 = {
         BUTTON_SIMPLE_PARAM(JP8000_P111),
     }
 };
-static const EditorPageButton jp8000Button_fx_13 = {
+static const EditorPageButton jp8000Button_fx_12 = {
     "DLY",
     BUTTONID_ENGINE_PAGE_8,
     2,
-    { &jp8000State_fx_13_0, &jp8000State_fx_13_1 }
+    { &jp8000State_fx_12_0, &jp8000State_fx_12_1 }
+};
+
+static const EditorPageState jp8000State_fx_13_0 = {
+    "MOD",
+    {
+        BUTTON_SIMPLE_PARAM(JP8000_P95),
+        BUTTON_SIMPLE_PARAM(JP8000_P96),
+        BUTTON_SIMPLE_PARAM(JP8000_P97),
+        BUTTON_SIMPLE_PARAM(JP8000_P98),
+        BUTTON_EMPTY(),
+        BUTTON_EMPTY(),
+    }
+};
+static const EditorPageButton jp8000Button_fx_13 = {
+    "MOD",
+    BUTTONID_ONLY_ONE_STATE,
+    1,
+    { &jp8000State_fx_13_0 }
 };
 
 static const EditorPageState jp8000State_fx_14_0 = {
@@ -438,8 +438,8 @@ static const EditorPageButton jp8000Button_fx_15 = {
 
 static const EditorMenu jp8000Menu_fx = {
     "FX",
-    3,
-    { &jp8000Button_fx_13, &jp8000Button_fx_14, &jp8000Button_fx_15 }
+    4,
+    { &jp8000Button_fx_12, &jp8000Button_fx_13, &jp8000Button_fx_14, &jp8000Button_fx_15 }
 };
 
 static const EditorPageState jp8000State_global_16_0 = {

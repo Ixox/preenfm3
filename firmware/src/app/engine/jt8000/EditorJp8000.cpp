@@ -163,7 +163,7 @@ struct NormScale {
 
 static const NormScale kNormScales[] = {
     {JT::Params::ID::OSC1_FINE_TUNE, 100.0f, 0, "c"},
-    {JT::Params::ID::OSC2_FINE_TUNE, 100.0f, 0, "c"},
+    {JT::Params::ID::OSC2_FINE_TUNE, 50.0f, 0, "c"},
     {JT::Params::ID::OSC1_DETUNE, 12.0f, 1, "st"},
     {JT::Params::ID::OSC2_DETUNE, 12.0f, 1, "st"},
 };

@@ -1500,15 +1500,12 @@ params:
     # hides it on the panels while a division is selected, so the knob never
     # shows a time the engine is not using.
     #
-    # S3/C2: log sweep 10 ms .. 650 ms, mirroring FxChain::kMinDelayMs /
+    # S3/C2: log sweep 10 ms .. 1250 ms, mirroring FxChain::kMinDelayMs /
     # kMaxDelayMs (a static_assert in SynthCore.cpp fails the build if these
-    # drift apart).  preenFM3 port: 650 ms, because the delay lines are 650 ms
-    # long; upstream used 10 s, which no factory program needs (the longest is
-    # 1056 ms and only one exceeds 650 ms).  Replaces a bare 0..1 "norm" whose scale was duplicated as
-    # a hardcoded 1500.0f in SynthCore::applyParam.  preenFM3 port: the default
-    # is 600 ms, which is inside the new 650 ms ceiling (upstream's 750 ms is
-    # not, and would normalise to the very top of the knob).
-    range: {min: 10, max: 650, curve: log}
+    # drift apart).  preenFM3 port: 1250 ms, the JP-8000 maximum; upstream used
+    # 10 s.  Replaces a bare 0..1 "norm" whose scale was duplicated as a
+    # hardcoded 1500.0f in SynthCore::applyParam.
+    range: {min: 10, max: 1250, curve: log}
     unit: "ms"
     default: 600
     smooth_ms: 5

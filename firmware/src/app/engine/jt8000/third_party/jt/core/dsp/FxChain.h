@@ -78,12 +78,8 @@ public:
     // still guards the read pointer — it exists so the table has a min > 0,
     // which Curves::toEngineering requires for a Log curve.
     static constexpr float    kMinDelayMs   = 10.0f;
-    // preenFM3 port: 650 ms, not upstream's 10 s. Of the 15 distinct delay
-    // times the 63 factory programs use, only one exceeds 650 ms (the longest
-    // is 1056 ms). The 10 s ceiling was a Teensy-PSRAM luxury, not a musical
-    // requirement — upstream's own comment calls the earlier 1500 ms limit "a
-    // MEMORY limit, not a musical one".
-    static constexpr float    kMaxDelayMs   = 650.0f;
+    // preenFM3 port: 1250 ms (the JP-8000 maximum), not upstream's 10 s.
+    static constexpr float    kMaxDelayMs   = 1250.0f;
     static constexpr float    kMaxModMs     = 50.0f;        // v1 JPFX_MAX_MOD_MS
     static constexpr float    kMinDelaySamp = 1.0f;         // v1 JPFX_MIN_DELAY_SAMP
     static constexpr uint8_t  kNumModPresets   = 11;        // v1 JPFX_NUM_MOD_VARIATIONS
@@ -99,9 +95,9 @@ public:
     // sample count follows kSampleRate.  +2 is the interpolation guard.
     // Unchanged at 44.1 kHz (441000+2=441002, 2205+2=2207); at 48 kHz these
     // become 480002 / 2402 so 10 s / 50 ms of buffer are still available.
-    // preenFM3 port: the delay LINES are int16 (see the pool note below) and
-    // 650 ms long; the pool also carries the two float modulation buffers.
-    static constexpr uint32_t kDelayLen = msToSamples(kMaxDelayMs) + 2u;
+    // preenFM3 port: the delay LINE is int16 (see the pool note below), 1300 ms
+    // long; the pool also carries the two float modulation buffers.
+    static constexpr uint32_t kDelayLen = 2u * (msToSamples(650.0f) + 2u);
     static constexpr uint32_t kModLen   = msToSamples(kMaxModMs)   + 2u;
 
     // ---- D4 tape engine ----------------------------------------------------
@@ -207,12 +203,12 @@ public:
     // preenFM3 port: the delay lines are int16 (two bytes a sample) and live in
     // their own buffer, so the pool is counted in FLOATS for the modulation
     // pair and separately for the delay:
-    //   delay  2 x 31148 samples x 2 B = 121.7 K
+    //   delay  1 x 62296 samples x 2 B = 121.7 K
     //   mod    2 x  2402 samples x 4 B =  19.2 K
     // kPoolFloats stays the float count of the modulation pair; kDelayBytes is
     // the delay's own budget, and the owner attaches both.
     static constexpr uint32_t kPoolFloats  = 2u * kModLen;
-    static constexpr uint32_t kDelaySamples = 2u * kDelayLen;              // both channels
+    static constexpr uint32_t kDelaySamples = kDelayLen;                   // one line
     static constexpr uint32_t kDelayBytes   = kDelaySamples * sizeof(int16_t);
 
     FxChain() = default;
@@ -253,6 +249,11 @@ public:
 
     // Delay: type -1 = OFF, 0..4 = preset (v1 DelayEffectType).
     void setDelayEffect(int v1Type);
+    // preenFM3 port: empty the line on a preset load. Control plane only:
+    // the memset is too long for the audio interrupt (see flushDelay()).
+    void clearDelayLine();
+    // The next block takes the delay time as it is, without gliding to it.
+    void snapDelayTime() { _dSampLCur = -1.0f; _dSampRCur = -1.0f; }
     void setDelayMix(float mix);        // 0..1 (no phase-invert on this path, D-6)
     void setDelayFeedback(float fb);    // 0..0.99, <0 = use preset feedback
     // Delay time in MILLISECONDS, always an explicit override (preserves the
@@ -522,6 +523,7 @@ private:
     float*   _modBufL   = nullptr;
     float*   _modBufR   = nullptr;
     uint32_t _delayWriteIdx = 0;
+    float _delayDampState  = 0.0f;       // preenFM3 port: low-pass in the loop
     uint32_t _modWriteIdx   = 0;
 
     // -- Drive -- (Amount -> coefficients at block rate, see computeDrive())

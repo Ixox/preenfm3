@@ -256,6 +256,11 @@ public:
     // buffers, which are too big to share that pool. Call once, after
     // construction, before the first render.
     void attachDelayLines(int16_t* lines, uint32_t samplesPerLine);
+    // preenFM3 port: echo lines of the JFBK oscillators, 2 per voice.
+    static constexpr size_t kJfbkPoolSamples =
+        VoiceAllocator::kMaxVoices * 2u * JpFeedbackOsc::kLineSamples;
+    void attachJfbkLines(int16_t* pool);
+    void clearDelayLine();  // preenFM3 port: on preset load
 
     // --- audio plane: render one stereo block (n == kBlockSize) ---
     void renderBlock(float* left, float* right, size_t n);
@@ -358,6 +363,7 @@ public:
         float    decaySlow = 0.0f;                 // smooth_ms 20, per BLOCK
     };
     SlewBank _slew;
+    volatile bool _snapSlews = false;    // preenFM3 port: set by a preset load
     void initSlewBank();
     // Route one drained parameter: glide it, or apply it straight through.
     void routeParam(size_t slot, float target);

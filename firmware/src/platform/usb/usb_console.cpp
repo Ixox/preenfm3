@@ -747,7 +747,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 // Console protocol version, reported by both `help` and `status`. A macro
 // rather than a constant so it can be concatenated into the literal below.
-#define PFM3_CONSOLE_VERSION "10"
+#define PFM3_CONSOLE_VERSION "11"
 
 // Sent directly (not via Writer) so sendStr/drainOutput can stream it across
 // several USB task passes; the text lives in flash, no RAM cost.
@@ -775,6 +775,7 @@ static const char kHelp[] = "preenfm3 console " PFM3_CONSOLE_VERSION "\n"
                             "- firmware dump  send the running firmware as a flashable bin\n"
                             "- firmware flash  reboot to the bootloader and flash 0:/FIRMWARE.BIN\n"
                             "- del <path>  delete a file\n"
+                            "- rename <from> <to>  rename or move a file\n"
                             "- mkdir <path>  create a directory\n"
                             "- rmdir <path>  remove an empty directory\n"
                             "- push <remote> <bytes>  upload a file, then raw bytes\n"
@@ -1188,6 +1189,53 @@ void sendFrError(const char* what, FRESULT fr) {
     writer.u32((uint32_t)fr);
     writer.ch('\n');
     sendWriter();
+}
+
+// Second word of a two-path command, or the end of the string.
+const char* nextToken(const char* p) {
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    while (*p != 0 && *p != ' ' && *p != '\t') {
+        ++p;
+    }
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    return p;
+}
+
+void cmdRename(const char* arg) {
+    char rawFrom[kPathMax];
+    char rawTo[kPathMax];
+    const char* second = nextToken(arg);
+    parsePathToken(arg, rawFrom, sizeof(rawFrom));
+    parsePathToken(second, rawTo, sizeof(rawTo));
+    if (rawFrom[0] == 0 || rawTo[0] == 0 || *nextToken(second) != 0) {
+        sendStr("ERR usage: rename <from> <to>\n");
+        return;
+    }
+    char target[kPathMax];
+    if (!resolvePath(rawFrom, consolePath) || !resolvePath(rawTo, target)) {
+        sendStr("ERR path too long\n");
+        return;
+    }
+    FRESULT fr = f_stat(consolePath, &lsInfo);
+    if (fr == FR_OK && (lsInfo.fattrib & AM_DIR)) {
+        sendStr("ERR not a file\n");
+        return;
+    }
+    // f_rename never overwrites: an existing target gives FR_EXIST.
+    if (fr == FR_OK) {
+        fr = f_rename(consolePath, target);
+    }
+    if (fr != FR_OK) {
+        sendFrError("rename", fr);
+        return;
+    }
+    notifyFileChanged(FileChangeType::Deleted, consolePath);
+    notifyFileChanged(FileChangeType::Added, target);
+    sendStr("OK\n");
 }
 
 // Flush `len` bytes from the staging buffer, then keep any leftover. `len` is
@@ -3007,6 +3055,8 @@ void executeLine() {
         cmdFirmware(arg);
     } else if (strcmp(cmd, "del") == 0) {
         cmdDel(arg);
+    } else if (strcmp(cmd, "rename") == 0) {
+        cmdRename(arg);
     } else if (strcmp(cmd, "mkdir") == 0) {
         cmdMkdir(arg);
     } else if (strcmp(cmd, "rmdir") == 0) {

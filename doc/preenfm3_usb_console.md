@@ -435,6 +435,7 @@ A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 | `cd [path]` | - | change the working directory (`cd` alone: `0:/`) |
 | `pwd` | - | print the working directory |
 | `del <path>` | - | delete a file (use `rmdir` for directories) |
+| `rename <from> <to>` | - | rename or move a file |
 | `mkdir <path>` | - | create a directory |
 | `rmdir <path>` | - | remove an empty directory |
 | `push <remote> <bytes>` | - | upload a file to SD, then send `bytes` raw bytes |
@@ -579,6 +580,9 @@ directory is streamed in batches across several console task passes.
 `cd [path]` changes the cwd (`cd` alone goes to `0:/`); `pwd` prints it.
 `del <path>` removes a **file** (directories are rejected with
 `ERR not a file, use rmdir`); on failure it returns `ERR unlink fr=<n>`.
+`rename <from> <to>` renames or moves a **file** and returns `OK`. It never
+overwrites: an existing target gives `ERR rename fr=8`, a missing source
+`ERR rename fr=4`, a directory `ERR not a file`. Paths cannot contain spaces.
 `mkdir <path>` creates a directory (single level: the parent must exist);
 failure returns `ERR mkdir fr=<n>`. `rmdir <path>` removes an **empty**
 directory; a file returns `ERR not a directory` and a non-empty directory
@@ -1065,7 +1069,7 @@ Example:
 
 ```text
 firmware v1.99
-console version 10
+console version 11
 mode mixer
 timbre 1
 preset Lead Unison
@@ -1145,7 +1149,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 10
+preenfm3 console 11
 - help
 - status
 - stats
@@ -1169,6 +1173,7 @@ preenfm3 console 10
 - firmware dump  send the running firmware as a flashable bin
 - firmware flash  reboot to the bootloader and flash 0:/FIRMWARE.BIN
 - del <path>  delete a file
+- rename <from> <to>  rename or move a file
 - mkdir <path>  create a directory
 - rmdir <path>  remove an empty directory
 - push <remote> <bytes>  upload a file, then raw bytes

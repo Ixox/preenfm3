@@ -79,7 +79,6 @@ void OscSection::noteOn(float noteHz, uint32_t seedBase)
         // Distinct, deterministic randomness per unit and purpose.
         _u[u].core.seedNoise(seedBase * 2654435761u + (uint32_t)u);
         _u[u].ss.seedNoise(seedBase * 40503u + (uint32_t)u + 7u);
-        _u[u].fbo.seedNoise(seedBase * 2246822519u + (uint32_t)u + 13u);
 
         // Random start phases — the OscCore phase mirrors v1's supersaw
         // habit of randomising on trigger (kills 8-voice lockstep), and
@@ -161,6 +160,7 @@ void OscSection::setShapeDc(int unit, float dc)
 void OscSection::setSupersawDetune(int unit, float v01) { _u[unit].ss.setDetune(v01); }
 void OscSection::setSupersawMix(int unit, float v01)    { _u[unit].ss.setMix(v01); }
 void OscSection::attachCombStorage(int unit, float* line) { _u[unit].comb.attachStorage(line); }
+void OscSection::attachJfbkStorage(int unit, int16_t* line) { _u[unit].fbo.attachStorage(line); }
 void OscSection::setFeedbackAmount(int unit, float v01) { _u[unit].comb.setAmount(v01); }
 void OscSection::setFeedbackMix(int unit, float v01)    { _u[unit].comb.setMix(v01); }
 void OscSection::setJfbkFeedback(int unit, float v01)   { _u[unit].fbo.setFeedback(v01); }

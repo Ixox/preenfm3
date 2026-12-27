@@ -17,6 +17,14 @@
 
 namespace JT {
 
+// preenFM3 port: a stored byte cannot hold an exact interval, so a value
+// close to a half semitone (not zero) is that half semitone.
+static inline float snapHalfSemi(float semis, float tolerance)
+{
+    const float h = nearbyintf(semis * 2.0f) * 0.5f;
+    return (h != 0.0f && fabsf(semis - h) < tolerance) ? h : semis;
+}
+
 namespace {
 // v1 LFO_PITCH_MAX_SEMITONES · FM_SEMITONE_SCALE, already folded into v2's
 // direct-semitone convention (spec §4): a unit-amplitude pitch LFO at full
@@ -833,11 +841,12 @@ void SynthCore::applyParam(size_t index, float norm, uint8_t layer)
         case ID::OSC1_PITCH_OFFSET:    oscs(0, [&](OscSection& s, int u){ s.setPitchOffset(u, opt); }); break;
         case ID::OSC2_PITCH_OFFSET:    oscs(1, [&](OscSection& s, int u){ s.setPitchOffset(u, opt); }); break;
         case ID::OSC1_FINE_TUNE:       oscs(0, [&](OscSection& s, int u){ s.setFineTuneCents(u, eng * 100.0f); }); break;
-        case ID::OSC2_FINE_TUNE:       oscs(1, [&](OscSection& s, int u){ s.setFineTuneCents(u, eng * 100.0f); }); break;
+        // preenFM3 port: the JP-8000 OSC2 fine tune spans +/-50 cents.
+        case ID::OSC2_FINE_TUNE:       oscs(1, [&](OscSection& s, int u){ s.setFineTuneCents(u, eng * 50.0f); }); break;
         case ID::OSC1_DETUNE:          oscs(0, [&](OscSection& s, int u){ s.setDetuneSemis(u, eng * 12.0f); }); break;
-        case ID::OSC2_DETUNE:          oscs(1, [&](OscSection& s, int u){ s.setDetuneSemis(u, eng * 12.0f); }); break;
+        case ID::OSC2_DETUNE:          oscs(1, [&](OscSection& s, int u){ s.setDetuneSemis(u, snapHalfSemi(eng * 12.0f, 0.05f)); }); break;
         case ID::OSC1_FREQ_DC:         oscs(0, [&](OscSection& s, int u){ s.setFreqDcSemis(u, eng * 24.0f); }); break;
-        case ID::OSC2_FREQ_DC:         oscs(1, [&](OscSection& s, int u){ s.setFreqDcSemis(u, eng * 24.0f); }); break;
+        case ID::OSC2_FREQ_DC:         oscs(1, [&](OscSection& s, int u){ s.setFreqDcSemis(u, snapHalfSemi(eng * 24.0f, 0.095f)); }); break;
         case ID::OSC1_SHAPE_DC:        oscs(0, [&](OscSection& s, int u){ s.setShapeDc(u, eng); }); break;
         case ID::OSC2_SHAPE_DC:        oscs(1, [&](OscSection& s, int u){ s.setShapeDc(u, eng); }); break;
         case ID::OSC1_SUPERSAW_DETUNE: oscs(0, [&](OscSection& s, int u){ s.setSupersawDetune(u, eng); }); break;
@@ -1547,6 +1556,20 @@ void SynthCore::applyArbTable(int unit, uint8_t layer)
 // which meant a note queued in the same block as a poly-mode change played with
 // the old mode and was then killed by the change.
 // preenFM3 port: the delay lines are int16 and attached separately.
+void SynthCore::clearDelayLine()
+{
+    _fx.clearDelayLine();
+    _snapSlews = true;
+}
+
+void SynthCore::attachJfbkLines(int16_t* pool)
+{
+    for (size_t v = 0; v < VoiceAllocator::kMaxVoices; ++v)
+        for (int u = 0; u < 2; ++u)
+            _voices[v].oscSection().attachJfbkStorage(
+                u, pool + ((v * 2u) + (size_t)u) * JpFeedbackOsc::kLineSamples);
+}
+
 void SynthCore::attachDelayLines(int16_t* lines, uint32_t samplesPerLine)
 {
     _fx.beginDelay(lines, samplesPerLine);
@@ -1587,6 +1610,20 @@ void SynthCore::renderBlock(float* left, float* right, size_t n)
 
     // 2. Changed parameters only (see drainParams()).
     drainParams();
+
+    // preenFM3 port: a preset load lands on its values. Without this they ramp
+    // from the old preset's, and the delay glides (and bends) after them.
+    if (_snapSlews) {
+        _snapSlews = false;
+        const float* snap = _store.acquireSnapshot();
+        for (uint8_t i = 0; i < _slew.nActive; ++i) {
+            const uint16_t slot = _slew.active[i];
+            _slew.cur[slot] = snap[slot];
+            applyParam(Params::paramOfSlot(slot), snap[slot], Params::layerOfSlot(slot));
+        }
+        _slew.nActive = 0;
+        _fx.snapDelayTime();
+    }
 
     // 3. Clear the bus, then add every ACTIVE voice.  Idle voices cost one
     //    branch — the v1 all-voices-always-run drain is designed out.

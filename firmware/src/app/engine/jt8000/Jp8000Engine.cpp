@@ -46,6 +46,12 @@ Jp8000Engine::Jp8000Engine() : timbre_(nullptr), synthState_(nullptr), timbreNum
     params_ = JP8000_DEFAULT_PARAMS;
 }
 
+// A byte has no exact middle: 128 is the stored centre and must read as 0.5,
+// or settings like detune and fine tune are slightly off.
+static inline float byteToNorm(int byte) {
+    return byte == 128 ? 0.5f : (float)byte * (1.0f / 255.0f);
+}
+
 void Jp8000Engine::init(Timbre* timbre, SynthState* synthState) {
     timbre_ = timbre;
     synthState_ = synthState;
@@ -73,7 +79,7 @@ void Jp8000Engine::applyParams() {
         return;
     }
     for (int i = 0; i < JP8000_PARAM_COUNT; i++) {
-        jpCore.setParam(i, (float)params_.value[i] * (1.0f / 255.0f));
+        jpCore.setParam(i, byteToNorm(params_.value[i]));
     }
 }
 
@@ -270,6 +276,7 @@ void Jp8000Engine::handleSysex(const uint8_t* data, uint16_t size) {
     if (!jpCore.importJpPatch(patch.data, 0)) {
         return;
     }
+    jpCore.clearDelayLine();
     syncParamsFromStore();
 
     char presetName[17];
@@ -329,9 +336,9 @@ bool Jp8000Engine::midiData(int timbre, const struct MidiData& data) {
         return false;
     }
 
-    const float oldValue = (float)params_.value[index] * (1.0f / 255.0f);
+    const float oldValue = byteToNorm(params_.value[index]);
     const int byte = (int)(norm * 255.0f + 0.5f);
-    const float newValue = (float)byte * (1.0f / 255.0f);
+    const float newValue = byteToNorm(byte);
     if (newValue == oldValue) {
         return true;
     }
@@ -400,7 +407,7 @@ void Jp8000Engine::engineParamChanged(int paramId, int context, float oldValue, 
     }
     params_.value[paramId] = (uint8_t)(norm * 255.0f + 0.5f);
     if (ownsCore()) {
-        jpCore.setParam(paramId, (float)params_.value[paramId] * (1.0f / 255.0f));
+        jpCore.setParam(paramId, byteToNorm(params_.value[paramId]));
     }
 }
 
@@ -466,5 +473,8 @@ bool Jp8000Engine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t ma
     memcpy(&shared, in + sharedOffset, sizeof(shared));
     timbre_->setSharedParams(shared);
     applyParams();
+    if (ownsCore()) {
+        jpCore.clearDelayLine();
+    }
     return true;
 }

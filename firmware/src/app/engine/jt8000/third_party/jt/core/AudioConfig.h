@@ -139,8 +139,9 @@ inline constexpr float  kModWheelPitchDepth = 0.10f;
 // Per-voice mix contribution.  8 voices at full level sum to 1.0 exactly —
 // headroom staging is finalised in the Phase 4 SignalPath doc; until then
 // this conservative value cannot clip regardless of patch.
-// XH note : The preenfm3 already does that. So let's use 1.0f here.
-inline constexpr float  kVoiceGain    = 1.0f;
+// preenFM3 port: the loudness is made up after the FX, in the engine
+// (Jp8000Engine::voiceSumGain), so they are not overdriven.
+inline constexpr float  kVoiceGain    = 0.125f;
 
 // -----------------------------------------------------------------------------
 // JT_COLD — place a function in FLASH instead of ITCM (Teensy 4.1).

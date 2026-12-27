@@ -200,7 +200,7 @@ void FxChain::beginDelay(int16_t* lines, uint32_t samplesPerLine)
         return;
     }
     _delayBufL = lines;
-    _delayBufR = lines + kDelayLen;
+    _delayBufR = lines;                     // one line, two taps
     memset(_delayBufL, 0, kDelayBytes);
     _delayWriteIdx = 0;
 }
@@ -462,6 +462,16 @@ void FxChain::setDelayEffect(int v1Type)
     }
 }
 
+void FxChain::clearDelayLine()
+{
+    if (!_delayBufL) return;
+    memset(_delayBufL, 0, kDelayBytes);
+    _delayDampState = 0.0f;
+    // Snap to the new time: slewing from the old one sweeps the pitch.
+    _dSampLCur = -1.0f;
+    _dSampRCur = -1.0f;
+}
+
 void FxChain::setDelayMix(float mix)
 {
     // v2 CC path is 0..1 magnitude only — no phase inversion (D-6).
@@ -575,6 +585,15 @@ void FxChain::flushDelay()
     if (_delayType >= 0) _delayMuteCounter = kDelayLen;
 }
 
+// preenFM3 port: the five delay types as measured on JE-8086 (JP-8000). One
+// line: level = 0.81 x^2 with the dry untouched, feedback = 0.97 x^2. The pan
+// types tap the near side half way and feed back the far one.
+// Types: 0/1 Mono, 2 Pan L>R, 3 Pan R>L, 4 Pan Stereo (JP Panning Short).
+constexpr float kJpDelayWetMax = 0.81f;
+constexpr float kJpDelayFbMax  = 0.97f;
+// One-pole low-pass on the line input (about 4 kHz): every repeat gets duller.
+constexpr float kJpDelayDamp   = 0.4f;
+
 // ===========================================================================
 // prepareDelay — block-constant delay cache (v1 :770-838)
 // ===========================================================================
@@ -588,11 +607,12 @@ void FxChain::prepareDelay()
 
     const DelayParams& p = kDelayPresets[_delayType];
 
-    float timeMsL = (_delayTimeOverrideL >= 0.0f) ? _delayTimeOverrideL : p.delayMsL;
-    float timeMsR = (_delayTimeOverrideR >= 0.0f) ? _delayTimeOverrideR : p.delayMsR;
-
     const float msToSamp = 0.001f * kSampleRate;
     const float maxSamp  = (float)(kDelayLen - 2);
+
+    const float full = (_delayTimeOverrideL >= 0.0f) ? _delayTimeOverrideL : p.delayMsR;
+    const float timeMsL = (_delayType == 2) ? 0.5f * full : full;
+    const float timeMsR = (_delayType >= 3) ? 0.5f * full : full;
 
     float dSampL = timeMsL * msToSamp;
     float dSampR = timeMsR * msToSamp;
@@ -631,10 +651,10 @@ void FxChain::prepareDelay()
         if (_delayMuteCounter > needed) _delayMuteCounter = needed;
     }
 
-    _delayFbCached    = (_delayFeedbackOverride >= 0.0f) ? _delayFeedbackOverride
-                                                         : p.feedback;
-    _delayWetCached   = wet;
-    _delayDryCached   = 1.0f - wet;
+    const float fb = (_delayFeedbackOverride >= 0.0f) ? _delayFeedbackOverride / 0.99f : 0.0f;
+    _delayFbCached    = kJpDelayFbMax * fb * fb;
+    _delayWetCached   = kJpDelayWetMax * wet * wet;
+    _delayDryCached   = 1.0f;
 
     // X2: one-pole coefficient for the tap-distance slew.  Block rate — the
     // per-sample loop must not run an expf.
@@ -890,13 +910,13 @@ inline void FxChain::processModulationJp(float inL, float inR,
 
 // ===========================================================================
 // processDelay — mono / panning delay (v1 :840-897), verbatim DSP.
-// preenFM3 port: the lines are int16 (Q15). fxToLine() clamps before the
+// preenFM3 port: the lines are int16 (Q14). fxToLine() clamps before the
 // conversion so a hot feedback loop saturates instead of wrapping.
 // ===========================================================================
-// float -> Q15 int16, clamped (a hot feedback loop saturates, never wraps).
+// float -> Q14 int16, clamped (a hot feedback loop saturates, never wraps).
 static inline int16_t fxToLine(float v)
 {
-    const float s = v * 32768.0f;
+    const float s = v * 16384.0f;          // +/-2.0: headroom for hot patches
     if (s >= 32767.0f) return 32767;
     if (s <= -32768.0f) return -32768;
     return (int16_t)s;
@@ -961,8 +981,8 @@ inline void FxChain::processDelay(float inL, float inR, float& outL, float& outR
     const uint32_t iL0 = (uint32_t)readIdxL;
     const uint32_t iL1 = (iL0 + 1) % kDelayLen;
     const float fracL  = readIdxL - (float)iL0;
-    // int16 lines hold Q15; the chain works in float.
-    constexpr float kLine = 1.0f / 32768.0f;
+    // int16 lines hold Q14; the chain works in float.
+    constexpr float kLine = 1.0f / 16384.0f;
     float delayL = ((float)_delayBufL[iL0] + ((float)_delayBufL[iL1] - (float)_delayBufL[iL0]) * fracL) * kLine;
 
     float readIdxR = (float)_delayWriteIdx - dSampR;
@@ -983,8 +1003,8 @@ inline void FxChain::processDelay(float inL, float inR, float& outL, float& outR
 
     if (_delayMuteCounter > 0) {
         // Building fresh buffer content — write input only, output dry only.
-        _delayBufL[_delayWriteIdx] = fxToLine(inL);
-        _delayBufR[_delayWriteIdx] = fxToLine(inR);
+        _delayDampState += kJpDelayDamp * (0.5f * (inL + inR) - _delayDampState);
+        _delayBufL[_delayWriteIdx] = fxToLine(_delayDampState);
         _delayWriteIdx = (_delayWriteIdx + 1) % kDelayLen;
         --_delayMuteCounter;
         outL = inL; outR = inR;
@@ -1006,8 +1026,9 @@ inline void FxChain::processDelay(float inL, float inR, float& outL, float& outR
         fbR = tapeSoftClip(_fbLpStateR, _satDrive, _satComp);
     }
 
-    _delayBufL[_delayWriteIdx] = fxToLine(inL + fbL * feedback);
-    _delayBufR[_delayWriteIdx] = fxToLine(inR + fbR * feedback);
+    const float far = (_delayType == 2) ? fbR : fbL;
+    _delayDampState += kJpDelayDamp * (0.5f * (inL + inR) + far * feedback - _delayDampState);
+    _delayBufL[_delayWriteIdx] = fxToLine(_delayDampState);
     _delayWriteIdx = (_delayWriteIdx + 1) % kDelayLen;
 
     // No phase inversion on the 0..1 CC path (D-6).

@@ -50,6 +50,7 @@ public:
     void modWheel(uint8_t value7);
     void pitchBend(uint16_t value14);
     void killAll();
+    void clearDelayLine();
     bool anyVoiceActive() const;
     bool isIdle() const {
         return core_.isIdle();

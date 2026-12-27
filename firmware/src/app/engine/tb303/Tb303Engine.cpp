@@ -230,7 +230,13 @@ uint8_t Tb303Engine::voicesNextBlock() {
     carrier_->isFullOfZero_ = false;
     carrier_->fxAfterBlock(0.0f, 0.0f, 0.0f);
 
-    if (engine_.isIdle()) {
+    // The drive rings long after the oscillator has stopped: cutting it there clicks.
+    bool silent = engine_.isIdle();
+    for (int i = 0; silent && i < BLOCK_SIZE; i++) {
+        silent = fabsf(buf[i]) < 0.0001f;
+    }
+
+    if (silent) {
         carrier_->playing_ = false;
         carrier_->released_ = false;
         carrier_->emptyBuffer();

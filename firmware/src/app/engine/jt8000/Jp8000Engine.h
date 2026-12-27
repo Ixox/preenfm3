@@ -29,6 +29,10 @@ public:
 
     void init(Timbre* timbre, SynthState* synthState) override;
     void afterNewParamsLoad() override;
+    // The core's voices are quiet so the FX are not overdriven: x3 here.
+    float voiceSumGain() const override {
+        return 0.6f;
+    }
     void initNewPreset() override;
     void bindVoice(Voice* voice) override;
     void noteOn(char note, char velocity) override;

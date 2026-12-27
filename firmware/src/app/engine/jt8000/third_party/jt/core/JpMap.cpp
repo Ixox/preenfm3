@@ -63,7 +63,8 @@ namespace {
 // Enum remaps — JP byte -> JT option INDEX (importer Delivery 2b tables)
 // -----------------------------------------------------------------------------
 // OSC1: 0 SuperSaw, 1 Tri-mod, 2 Noise, 3 Feedback, 4 Square, 5 Saw, 6 Tri
-const uint8_t kOsc1WaveMap[] JT_FLASH_DATA = { 13, 20, 1, 1, 12, 18, 19 };
+// preenFM3 port: Feedback is JFBK (21), not a saw, so X-MOD leaves it alone.
+const uint8_t kOsc1WaveMap[] JT_FLASH_DATA = { 13, 20, 1, 21, 12, 18, 19 };
 // OSC2: 0 Square, 1 Saw, 2 Triangle, 3 Noise
 const uint8_t kOsc2WaveMap[] JT_FLASH_DATA = { 12, 18, 19, 1 };
 // LFO1: 0 triangle, 1 saw, 2 pulse, 3 S&H  -> TRI, SAW, SQR, S&H
@@ -95,9 +96,8 @@ enum class Xform : uint8_t {
     Signed64ToUni,   // |raw - 64| * 2  (the JP depth's sign is not kept)
     Signed64ToStep,  // raw - 64        (Int -64..+63 params)
     Osc1Wave, Osc2Wave, Lfo1Wave, MfxType, DelayType,
-    DelayLevel,      // JP send level 0..127 -> JT dry/wet crossfade 0..63
     Osc2Fine,        // JP 0..100 -> 0..127
-    MonoMode,        // 0 -> Poly (0), nonzero -> Mono (64)
+    MonoMode,        // 0 -> Poly (0), nonzero -> Mono (1)
 };
 
 struct Slot { uint8_t offset; uint16_t id; Xform xf; };
@@ -140,7 +140,7 @@ const Slot kSlots[] JT_FLASH_DATA = {
     { 0x3E, FX_MOD_MIX,          Xform::Direct },
     { 0x3F, FX_DELAY_EFFECT,     Xform::DelayType },
     { 0x41, FX_DELAY_FEEDBACK,   Xform::Direct },
-    { 0x42, FX_DELAY_MIX,        Xform::DelayLevel },
+    { 0x42, FX_DELAY_MIX,        Xform::Direct },
     { 0x45, GLIDE_ENABLE,        Xform::Bool127 },
     { 0x46, GLIDE_TIME,          Xform::Direct },
     { 0x47, VOICE_POLY_MODE,     Xform::MonoMode },
@@ -173,6 +173,35 @@ const Def kDefaults[] JT_FLASH_DATA = {
 
 int clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+// JP DELAY TIME byte -> ms of the full (long) delay: straight lines between
+// points measured on JE-8086. The short types divide it.
+struct TimePoint { uint8_t byte; uint16_t ms; };
+const TimePoint kJpDelayTime[] JT_FLASH_DATA = {
+    { 0, 0 },     { 40, 80 },   { 80, 280 },  { 90, 360 },  { 100, 460 },
+    { 108, 540 }, { 115, 680 }, { 120, 900 }, { 127, 1250 },
+};
+
+float jpDelayDivisor(int jpType)
+{
+    return jpType == 2 ? 4.0f : jpType == 3 ? 8.0f : 1.0f;    // Pan / Mono Short
+}
+
+float jpDelayMs(int byte)
+{
+    int i = 1;
+    while (i < 8 && byte > kJpDelayTime[i].byte) ++i;
+    const TimePoint a = kJpDelayTime[i - 1], b = kJpDelayTime[i];
+    return a.ms + static_cast<float>(byte - a.byte) * (b.ms - a.ms) / (b.byte - a.byte);
+}
+
+int jpDelayByte(float ms)
+{
+    int i = 1;
+    while (i < 8 && ms > kJpDelayTime[i].ms) ++i;
+    const TimePoint a = kJpDelayTime[i - 1], b = kJpDelayTime[i];
+    return static_cast<int>(a.byte + (ms - a.ms) * (b.byte - a.byte) / (b.ms - a.ms) + 0.5f);
+}
+
 // juce::roundToInt, which the importer used: round to nearest, a tie to the
 // EVEN integer (the FPU's default mode).  0.5 -> 0, 1.5 -> 2, -0.5 -> 0.
 int roundToInt(float x)
@@ -198,14 +227,8 @@ int applyTransform(Xform xf, uint8_t raw)
         case Xform::Lfo1Wave:       return raw < 4  ? kLfo1WaveMap[raw]  : 1;
         case Xform::MfxType:        return raw < 12 ? kMfxTypeMap[raw]   : 11;
         case Xform::DelayType:      return raw < 5  ? kDelayTypeMap[raw] : 3;
-        // The JP's DELAY LEVEL is a SEND: the dry passes at unity and the level
-        // adds wet on top. fx.delay_mix is a CROSSFADE (FxChain: dry = 1 - wet),
-        // so feeding the level straight in deleted the dry signal at maximum —
-        // a JP program at level 127 kept its note, ours vanished. Halving it is
-        // the closest one crossfade can get: the dry never drops below the wet.
-        case Xform::DelayLevel:     return raw / 2;
         case Xform::Osc2Fine:       return clamp((static_cast<int>(raw) * 127 + 50) / 100, 0, 127);
-        case Xform::MonoMode:       return raw == 0 ? 0 : 64;
+        case Xform::MonoMode:       return raw == 0 ? 0 : 1;   // option index
     }
     return raw;
 }
@@ -363,16 +386,31 @@ JT_COLD void applyPatch(ParameterStore& s, const uint8_t* jp, uint8_t layer,
                 layer, origin);
     }
 
-    // J3d: OSC SHIFT (0x49, +/-2 oct) and OSC2 RANGE (0x23, +/-25 st) onto the
-    // 5-option pitch-offset lattice.
+    // J3d: OSC SHIFT (0x49, +/-2 oct) and OSC2 RANGE (0x23).
+    // preenFM3 port, measured on JE-8086: the range is 1 semitone per step
+    // (1..49 = -24..+24).  At 0 (-WIDE) and 50 (+WIDE) the fine knob sets the
+    // interval instead, in half semitones around -/+24, up to 48.  Octaves go
+    // to the lattice, the rest to OSC2 DETUNE (+/-12) then FREQ DC (+/-24).
     {
         const int shiftSemis = (clamp(d(0x49), 0, 4) - 2) * 12;
-        const int rangeSemis = clamp(d(0x23), 0, 50) - 25;
+        const int range = clamp(d(0x23), 0, 50);
+        const int fine  = clamp(d(0x24), 0, 100);
+        const bool wide = (range == 0 || range == 50);
+        float rangeSemis = static_cast<float>(range - 25);
+        if (range == 50) rangeSemis = static_cast<float>(clamp(fine - 2,  0, 96)) * 0.5f;
+        if (range == 0)  rangeSemis = static_cast<float>(clamp(fine - 98, -96, 0)) * 0.5f;
         auto latticeIdx = [](int semis) {
             return clamp(roundToInt(static_cast<float>(semis) / 12.0f) + 2, 0, 4);
         };
         setWire(s, OSC1_PITCH_OFFSET, latticeIdx(shiftSemis), layer, origin);
-        setWire(s, OSC2_PITCH_OFFSET, latticeIdx(shiftSemis + rangeSemis), layer, origin);
+        const float total = static_cast<float>(shiftSemis) + rangeSemis;
+        const int   oct2  = latticeIdx(roundToInt(total));
+        const float rest  = total - static_cast<float>((oct2 - 2) * 12);
+        const float det   = rest < -12.0f ? -12.0f : (rest > 12.0f ? 12.0f : rest);
+        setWire(s, OSC2_PITCH_OFFSET, oct2, layer, origin);
+        setEng(s, OSC2_DETUNE, det / 12.0f, layer, origin);
+        setEng(s, OSC2_FREQ_DC, (rest - det) / 24.0f, layer, origin);
+        if (wide) setEng(s, OSC2_FINE_TUNE, 0.0f, layer, origin);
     }
 
     // Ctrl1 / Ctrl2 by wave.
@@ -398,7 +436,9 @@ JT_COLD void applyPatch(ParameterStore& s, const uint8_t* jp, uint8_t layer,
         setWire(s, MIX_NOISE, 127, layer, origin);
         setWire(s, MIX_OSC1, 0, layer, origin);
     } else if (osc1Wave == 3) {
-        setWire(s, OSC1_FEEDBACK_AMOUNT, d(0x1F), layer, origin);
+        // preenFM3 port: Harmonics and Feedback of JFBK, not the 5 ms comb.
+        setWire(s, OSC1_SHAPE_DC, d(0x1F), layer, origin);
+        setWire(s, OSC1_JFBK_FEEDBACK, d(0x20), layer, origin);
     }
     if (osc2Wave == 3) {
         setWire(s, MIX_NOISE, 127, layer, origin);
@@ -445,13 +485,7 @@ JT_COLD void applyPatch(ParameterStore& s, const uint8_t* jp, uint8_t layer,
     setWire(s, FX_MOD_RATE, 0, layer, origin);
     setEng(s, LFO2_MOD_WHEEL, 1.0f, layer, origin);
     {
-        float typeMaxMs;
-        switch (d(0x3F)) {
-            case 2: case 3: typeMaxMs = 156.0f;  break;   // Panning / Mono Short
-            case 4:         typeMaxMs = 1250.0f; break;   // Mono Long
-            default:        typeMaxMs = 625.0f;  break;   // Pan L>R / R>L
-        }
-        float ms = static_cast<float>(d(0x40)) / 127.0f * typeMaxMs;
+        float ms = jpDelayMs(d(0x40)) / jpDelayDivisor(d(0x3F));
         if (ms < 10.0f) ms = 10.0f;
         setEng(s, FX_DELAY_TIME, ms, layer, origin);
     }
@@ -655,7 +689,13 @@ JT_COLD void exportPatch(const ParameterStore& s, uint8_t layer, const char* nam
     switch (jp1) {
         case 0: out[0x1F] = byte7(s, OSC1_SUPERSAW_DETUNE, L);
                 out[0x20] = byte7(s, OSC1_SUPERSAW_MIX, L); break;
-        case 3: out[0x1F] = byte7(s, OSC1_FEEDBACK_AMOUNT, L); break;
+        case 3: if (w1 == 21) {                                          // JFBK
+                    out[0x1F] = byte7(s, OSC1_SHAPE_DC, L);
+                    out[0x20] = byte7(s, OSC1_JFBK_FEEDBACK, L);
+                } else {
+                    out[0x1F] = byte7(s, OSC1_FEEDBACK_AMOUNT, L);
+                }
+                break;
         case 4: out[0x1F] = pw(OSC1_SHAPE_DC);
                 out[0x20] = pwmOn ? clamp7u(roundToInt(s.getEngineering(OSC1_PWM_LFO1_DEPTH, L) * 127.0f)) : 0;
                 break;
@@ -682,10 +722,24 @@ JT_COLD void exportPatch(const ParameterStore& s, uint8_t layer, const char* nam
         const int i1 = clamp(index(s, OSC1_PITCH_OFFSET, L), 0, 4);
         const int i2 = clamp(index(s, OSC2_PITCH_OFFSET, L), 0, 4);
         out[0x49] = static_cast<uint8_t>(i1);
-        out[0x23] = static_cast<uint8_t>(clamp((i2 - i1) * 12 + 25, 0, 50));
     }
     // OSC2 FINE: the import scaled 0..100 to 0..127
     out[0x24] = static_cast<uint8_t>(clamp(roundToInt(static_cast<float>(byte7(s, OSC2_FINE_TUNE, L)) * 100.0f / 127.0f), 0, 100));
+    // preenFM3 port: OSC2 RANGE, the inverse of the import (half semitones).
+    {
+        const int i1 = clamp(index(s, OSC1_PITCH_OFFSET, L), 0, 4);
+        const int i2 = clamp(index(s, OSC2_PITCH_OFFSET, L), 0, 4);
+        const float semis = static_cast<float>((i2 - i1) * 12)
+                          + s.getEngineering(OSC2_DETUNE, L) * 12.0f
+                          + s.getEngineering(OSC2_FREQ_DC, L) * 24.0f;
+        const int half = roundToInt(semis * 2.0f);
+        if (half % 2 == 0 && half >= -48 && half <= 48) {
+            out[0x23] = static_cast<uint8_t>(half / 2 + 25);
+        } else {
+            out[0x23] = half > 0 ? 50 : 0;
+            out[0x24] = static_cast<uint8_t>(clamp(half > 0 ? half + 2 : half + 98, 0, 100));
+        }
+    }
 
     // LFO1 / LFO2 / pitch env
     out[0x10] = kJtToJpLfo1[clamp(index(s, LFO1_WAVEFORM, L), 0, 5)];
@@ -743,20 +797,13 @@ JT_COLD void exportPatch(const ParameterStore& s, uint8_t layer, const char* nam
     {
         const int dly = clamp(index(s, FX_DELAY_EFFECT, L), 0, 5);
         const uint8_t type = kJtToJpDelay[dly];
-        float typeMaxMs;
-        switch (type) {
-            case 2: case 3: typeMaxMs = 156.0f;  break;
-            case 4:         typeMaxMs = 1250.0f; break;
-            default:        typeMaxMs = 625.0f;  break;
-        }
         out[0x3F] = type;
-        // The import floors the time at 10 ms (bytes 0..2 all give 10 ms at
-        // Pan's 625 ms scale): the floor exports as 0, the JP's own minimum.
+        // The import floors the time at 10 ms: the floor exports as 0, the
+        // JP's own minimum.
         const float ms = s.getEngineering(FX_DELAY_TIME, L);
-        out[0x40] = ms <= 10.0f ? 0u : clamp7u(roundToInt(ms / typeMaxMs * 127.0f));
+        out[0x40] = ms <= 10.0f ? 0u : clamp7u(jpDelayByte(ms * jpDelayDivisor(type)));
         out[0x41] = byte7(s, FX_DELAY_FEEDBACK, L);
-        // Inverse of Xform::DelayLevel (see applyTransform).
-        out[0x42] = dly == 0 ? 0u : clamp7u(byte7(s, FX_DELAY_MIX, L) * 2);
+        out[0x42] = dly == 0 ? 0u : byte7(s, FX_DELAY_MIX, L);
     }
 
     // performance controls

@@ -10,11 +10,11 @@ The engine is registered like any other: a folder under
 [add_new_engine.md](add_new_engine.md) for the general contract.
 
 **Status: phases 0-16 done.** 187 parameters: the voice, EQ/drive/chorus, the
-650 ms tape delay, the arpeggiator, and JP-8000/JP-8080 SysEx import. Reverb
+1250 ms JP delay, the arpeggiator, and JP-8000/JP-8080 SysEx import. Reverb
 comes from the **host's global reverb**, fed by a per-preset send, so the
-engine carries no reverb of its own. Measured on the device: **71.9 % CPU with
-8 voices** (74.6 % with the delay engaged). RAM_D1 79 %, RAM_D2 96 %,
-RAM_D2B 97 %.
+engine carries no reverb of its own. Measured on the device, before the sound
+was matched to the JP (§6b): **71.9 % CPU with 8 voices** (74.6 % with the delay
+engaged).
 
 ## 1. Why this source
 
@@ -130,41 +130,35 @@ its own audio voices internally. `getMaxVoices()` is 8.
 
 ### 3.5 Gain staging
 
-Two attenuations stack here, so the engine has to declare its own level:
+- `SynthCore` scales every voice by
+  [kVoiceGain](../firmware/src/app/engine/jt8000/third_party/jt/core/AudioConfig.h) =
+  **0.125** (upstream's value), so its 8-voice bus peaks at 1.0 and the engine's
+  own FX and limiter are not overdriven.
+- The mixer scales every timbre by
+  [TIMBRE_CHAIN_REF](../firmware/src/app/synth/Timbre.h#L35) = **0.2**, then
+  compensates with `voiceSumGain() / 0.2` after the per-timbre compressor
+  ([getOutputTrim()](../firmware/src/app/synth/Timbre.h#L308)).
 
-- `SynthCore` scales every voice by `kVoiceGain` = **0.125**, so its 8-voice bus
-  peaks at 1.0 (upstream's polyphony normalization).
-- The mixer scales every timbre by `TIMBRE_CHAIN_REF` = **0.2**
-  ([Timbre.h:35](../firmware/src/app/synth/Timbre.h#L35)), then compensates with
-  `voiceSumGain() / 0.2` after the per-timbre compressor
-  ([Timbre.h:306](../firmware/src/app/synth/Timbre.h#L306)).
-
-`Jp8000Engine` therefore overrides `voiceSumGain()` to **1.0**. With the default
-0.2 the mixer assumed a 0.2 bus and applied its own 0.2 with no compensation:
-one note came out 18 dB down, a full chord 14 dB down. The trim is applied
-*after* `instrumentCompressor_`, so the JT's per-timbre compressor sees the
-quiet pre-trim level and stays idle — the engine's own FX chain and limiter do
-the dynamics.
+`Jp8000Engine` overrides
+[voiceSumGain()](../firmware/src/app/engine/jt8000/Jp8000Engine.h#L33) to
+**0.6**, a trim of x3. A loud patch can clip with the mixer volume at 0 dB.
 
 `master.volume` stays at its 0.8 default (it is not exposed, §9); the Mixer's
 per-instrument volume is the level control.
 
 ## 4. Memory
 
-The engine's runtime, `jpCore`, is **160 248 B** in RAM_D1:
+| Piece | Size | Region |
+|---|---|---|
+| `jpCore` (engine state, comb and FX pools) | 58 560 B | RAM_D1 |
+| Echo lines of the Feedback oscillators (16 x 1024, int16) | 32 768 B | RAM_D1 |
+| Delay line | 124 592 B | RAM_D2 |
 
-| Piece | Size |
-|---|---|
-| `SynthCore` + `ParameterStore` + comb pool | 54.5 K |
-| FX pool (drive / tone / mod) | 18.7 K |
-
-Plus **121.7 K in RAM_D2** for the delay lines, and 6 saved patches × 187 B.
-
-Region totals depend on which engines are enabled. With PFM3, DX7 and JT8000
-built: RAM_D1 463 512 B (88 %), RAM_D2 126 128 B (96 %), RAM_D2B 126 964 B
-(97 %). RAM_D2 is the tightest and holds the delay, which is why the delay is
-not longer; RAM_D2B holds the host reverb's buffers, RAM_D1 the engine state
-plus the FX2 delay.
+Both pools are declared in
+[JpCore.cpp](../firmware/src/app/engine/jt8000/JpCore.cpp). Region totals depend
+on which engines are enabled in
+[EngineList.def](../firmware/src/app/engine/EngineList.def), so they are not
+repeated here.
 
 RAM_D2 is arbitrated: PreenSamp keeps its sample buffers (64 KB) in the same
 region, so a build with both engines is refused at compile time
@@ -181,6 +175,15 @@ The blob is the patch, the name and `TimbreSharedParams`:
 | preset name | 16 |
 | `TimbreSharedParams` (carries the reverb send) | 140 |
 | **total** | **347** of 1019 available |
+
+A stored byte has no exact middle, so
+[byteToNorm()](../firmware/src/app/engine/jt8000/Jp8000Engine.cpp#L51) reads 128
+as exactly 0.5. Without it every centred setting (detune, fine tune, frequency
+offset) is slightly off and the oscillators beat.
+
+A preset or SysEx load calls `clearDelayLine()`: the previous sound's echoes are
+dropped, and parameter ramps end at once so the delay does not glide (and bend
+the pitch) to its new time.
 
 A `static_assert` pins it. The header check refuses a blob whose version or
 parameter count does not match, so a preset from the 114-parameter build is a
@@ -265,6 +268,25 @@ program through the same importer on the host and writes a `.bnk` (its header
 has the build line and the slot layout). Feeding it the two Lightfinger volumes
 with `upper` gives 128 slots, one per performance — 64 from each.
 
+### 6b. Matching the JP-8000
+
+These rules were measured on JE-8086 recordings (a JP-8000 emulator) and differ
+from upstream. The
+[port's README](../firmware/src/app/engine/jt8000/third_party/jt/README.md)
+lists every difference.
+
+| Subject | Rule |
+|---|---|
+| Mono (`0x47`) | imports as Mono; upstream's value clamped to Unison |
+| OSC2 fine tune | +/-50 cents |
+| OSC2 range (`0x23`) | 1..49 = -24..+24 semitones; 0 and 50 are -WIDE and +WIDE, where the fine knob sets the interval in half semitones around -/+24, up to 48. -WIDE has one measured point and is assumed to mirror +WIDE |
+| OSC2 pitch storage | octaves in the pitch offset, the rest in detune then frequency offset, snapped to the half semitone by [snapHalfSemi()](../firmware/src/app/engine/jt8000/third_party/jt/core/SynthCore.cpp) |
+| OSC1 Feedback | imports as the JFBK wave, a saw with an echo tuned to the note ([JpFeedbackOsc.cpp](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/JpFeedbackOsc.cpp)); Harmonics sets the echo time, Feedback its strength. The echo starts settled on each note |
+| Delay | see §8 |
+
+A bank stores the converted values, so it must be rebuilt after a change to the
+importer.
+
 ## 7. Reverb: the host's, not the engine's
 
 Neither the JP-8000 nor the JP-8080 has a reverb at all — it is an upstream
@@ -338,50 +360,30 @@ and every algorithm maps a knob to a corner frequency.
 
 ## 8. Delay
 
-**int16 (Q15), 650 ms, stereo — 121.7 KB in RAM_D2.**
+**One int16 (Q14) line of 1300 ms, 124 592 B in RAM_D2.** The longest delay is
+1250 ms, the JP-8000 maximum.
+
+The five types and their laws are the JP's
+([FxChain.cpp](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/FxChain.cpp)):
 
 | | |
 |---|---|
-| `kMaxDelayMs` | 650 ms |
-| `kDelayLen` | `msToSamples(650) + 2` = **31 148 samples per line** |
-| `kDelaySamples` | `2 × kDelayLen` = 62 296 |
-| `kDelayBytes` | **124 592 B** |
+| Echo level | 0.81 x level² |
+| Feedback | 0.97 x knob² |
+| Dry | unity |
+| Pan types | the near side is tapped half way: right first for Pan R>L and Pan Stereo, left first for Pan L>R |
+| Tone | a one-pole low-pass on the line input, so every repeat is duller |
+| Time | the measured JP curve in [JpMap.cpp](../firmware/src/app/engine/jt8000/third_party/jt/core/JpMap.cpp), a quarter for Panning Short, an eighth for Mono Short |
 
-Two independent circular lines in one array, `[left][right]`, each int16 Q15.
-The chain works in float, so the write does `v × 32768` **clamped**
-(`fxToLine()`) and the read does `× (1/32768)` with linear interpolation between
-the two nearest samples. The clamp is the point: a runaway feedback loop
-**saturates instead of wrapping**, the one failure an int16 line has that a
-float line does not. Reads outside ±2.0 or NaN are zeroed *and* scrubbed at the
-source so corruption cannot re-enter the loop. Q15 costs ~96 dB of SNR on the
-repeats, below the 16-bit DAC and below the dry path.
+The write is clamped at +/-2.0 (`fxToLine()`), so a hot feedback loop
+**saturates instead of wrapping**.
 
 The pool is a file-scope array pinned to `.ram_d2` in
-[JpCore.cpp:20](../firmware/src/app/engine/jt8000/JpCore.cpp#L20), **not** a
-`JpCore` member: as a member it landed in `.ram_d1` and overflowed the region by
-63 KB. `FxChain::beginDelay()` attaches the lines; `begin()` still carves only
-the modulation pair from the float pool, so a null delay leaves the delay inert.
+[JpCore.cpp](../firmware/src/app/engine/jt8000/JpCore.cpp), **not** a `JpCore`
+member: as a member it landed in `.ram_d1` and overflowed the region.
 
-**Why 650 ms.** Of the 15 distinct delay times the 63 factory programs use, only
-one exceeds 650 ms (the longest is 1056 ms). Upstream's 10 s ceiling was a
-Teensy-PSRAM luxury. The cost is that a synced 1/2 (1000 ms) or 1/4D (750 ms) at
-120 BPM clamps to 650 ms — irrelevant in practice, since all 63 programs run the
-delay Free and none uses the tape engine.
-
-**The JP's delay level is a send, not a mix.** A JP program's DELAY LEVEL
-(`0x42`) leaves the dry at unity and adds wet on top; `fx.delay_mix` is a
-**crossfade** (`_delayDryCached = 1.0f - wet`). Fed straight in, a JP program at
-level 127 imported with **no dry signal at all** — the note vanished into its
-own echoes. `JpMap` now halves it (`Xform::DelayLevel`, `raw / 2`), which is the
-closest one crossfade can get: at maximum the dry and the wet are about equal.
-The export side doubles it back so a patch still round-trips. This only became
-visible with a bank that carries delay at all: the factory bank has
-`fx.delay_effect = 0` in every slot because it was built from the 114-parameter
-table, which had no delay parameters.
-
-**CPU: 2.6 % of the 480 MHz budget**, the same with 8 voices or none — ~260
-cycles per stereo sample. The Q15 conversion is a small part; the interpolation
-and the block-rate caches are the bulk.
+The factory bank has the delay off in every slot: it was built from the
+114-parameter table, which had no delay parameters.
 
 ## 9. Editor
 
@@ -392,8 +394,8 @@ object it names:
 |---|---|
 | **OSC** | `O1` [WAVE·MOD·ARB] · `O2` [WAVE·MOD·ARB] · `MIX` · `XMOD` |
 | **FILTER** | `CUT` · `VA` · `TONE` |
-| **Env/Lfo** | `AMP` [TIME·SLOPE] · `FLT` [TIME·SLOPE] · `PIT` [TIME·SLOPE] · `LFO1` [RATE·DEPTH] · `LFO2` [RATE·DEPTH] · `MOD` |
-| **FX** | `DLY` [TIME·TAPE] · `REV` [SEND] · `OUT` |
+| **Env/Lfo** | `AMP` [TIME·SLOPE] · `FLT` [TIME·SLOPE] · `PIT` [TIME·SLOPE] · `LFO1` [RATE·DEPTH] · `LFO2` [RATE·DEPTH] |
+| **FX** | `DLY` [TIME·TAPE] · `MOD` · `REV` [SEND] · `OUT` |
 | **GLOBAL** | `VOICE` · `GLIDE` · `BEND` · `VEL` · `TEMPO` · `ARP` [CTRL·FEEL·4 gate rows] |
 
 22 buttons, 9 of them stateful. The display allows six main pages

@@ -123,6 +123,7 @@ public:
     // One kDelaySamples slice of the platform's comb pool per unit —
     // see FeedbackComb::attachStorage for the DTCM/OCRAM rationale.
     void attachCombStorage(int unit, float* line);
+    void attachJfbkStorage(int unit, int16_t* line);    // JpFeedbackOsc echo
     void setRingMix(int unit, float v01);              // gains SUM (see note)
     void setArbTable(int unit, const int16_t* data, uint16_t len);
 
