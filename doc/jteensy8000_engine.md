@@ -151,10 +151,9 @@ per-instrument volume is the level control.
 | Piece | Size | Region |
 |---|---|---|
 | `jpCore` (engine state, comb and FX pools) | 58 560 B | RAM_D1 |
-| Echo lines of the Feedback oscillators (16 x 1024, int16) | 32 768 B | RAM_D1 |
 | Delay line | 124 592 B | RAM_D2 |
 
-Both pools are declared in
+The delay pool is declared in
 [JpCore.cpp](../firmware/src/app/engine/jt8000/JpCore.cpp). Region totals depend
 on which engines are enabled in
 [EngineList.def](../firmware/src/app/engine/EngineList.def), so they are not
@@ -281,7 +280,7 @@ lists every difference.
 | OSC2 fine tune | +/-50 cents |
 | OSC2 range (`0x23`) | 1..49 = -24..+24 semitones; 0 and 50 are -WIDE and +WIDE, where the fine knob sets the interval in half semitones around -/+24, up to 48. -WIDE has one measured point and is assumed to mirror +WIDE |
 | OSC2 pitch storage | octaves in the pitch offset, the rest in detune then frequency offset, snapped to the half semitone by [snapHalfSemi()](../firmware/src/app/engine/jt8000/third_party/jt/core/SynthCore.cpp) |
-| OSC1 Feedback | imports as the JFBK wave, a saw with an echo tuned to the note ([JpFeedbackOsc.cpp](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/JpFeedbackOsc.cpp)); Harmonics sets the echo time, Feedback its strength. The echo starts settled on each note |
+| OSC1 Feedback | imports as the JFBK wave, a plain saw ([JpFeedbackOsc.cpp](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/JpFeedbackOsc.cpp)). The JP adds an echo tuned to the note; its 32 KB did not fit in RAM. Harmonics only changes the level, Feedback does nothing |
 | Delay | see §8 |
 
 A bank stores the converted values, so it must be rebuilt after a change to the

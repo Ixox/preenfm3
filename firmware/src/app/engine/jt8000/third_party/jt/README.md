@@ -53,7 +53,7 @@ the engine is a thin adapter over `SynthCore`.
 | `core/dsp/FxChain.*` | one-pole low-pass (about 4 kHz) on the delay line input | the JP-8000 echoes lose highs at every repeat (measured on JE-8086) |
 | `core/SynthCore.cpp` | OSC2 fine tune spans ±50 cents (upstream ±100) | JE-8086 measured: fine 0 / 50 / 100 = -50 / 0 / +50 cents |
 | `core/JpMap.cpp` | JP OSC1 Feedback imports as JFBK (upstream: saw) | the saw got X-MOD, which turned into noise (Fire Guitar, compared with JE-8086) |
-| `core/dsp/JpFeedbackOsc.*`, `core/JpMap.cpp`, `OscSection.*`, `SynthCore.*` | JFBK is a saw with an echo tuned to the note; JP Harmonics/Feedback import into it | fitted on JE-8086 recordings; the echo starts settled on each note |
+| `core/dsp/JpFeedbackOsc.*` | JFBK is a plain saw: Harmonics only changes its level, Feedback does nothing | the JP adds an echo tuned to the note; its 32 KB of delay lines overflowed RAM_D1 in the JT-8000 firmware |
 | `core/JpMap.cpp`, `core/SynthCore.cpp` | OSC2 RANGE imports to the semitone, WIDE included (upstream: rounded to octaves); half semitones are snapped | JE-8086 measured: 1..49 = -24..+24 st; +WIDE fine 0/25/50/75/100 = 0/11.5/24/36.5/48 st; -WIDE assumed to mirror it |
 | `gen/ParamTable.h`, `jt8000-params/params.yaml` | `fx.delay_time` range 10..10 000 ms → **10..1250 ms**, default 750 → 600 | the JP-8000 maximum; a `static_assert` in `SynthCore.cpp` fails the build if the table and `kMaxDelayMs` disagree |
 | `core/WavetableLib.cpp` | **stub**: the AKWF catalogue (~2.1 MB) and the JP TRI morph table (~304 KB) are not shipped; the API and the bucketing laws are kept | flash budget; OscCore falls back to its naive saw / closed form, exactly as upstream does for a missing table |

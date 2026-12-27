@@ -18,8 +18,6 @@
 // The delay lines are int16 and live in RAM_D2, not with the rest of the engine
 // in RAM_D1: RAM_D2 is the only region with 122 K contiguous left.
 static int16_t jpDelayPool[JT::FxChain::kDelaySamples] __attribute__((section(".ram_d2")));
-// Echo lines of the Feedback oscillators, 32 K in RAM_D1.
-static int16_t jfbkPool[JT::SynthCore::kJfbkPoolSamples] __attribute__((section(".ram_d1")));
 
 JpCore::JpCore() : core_(store_, combPool_, fxPool_), boundTimbre_(-1) {
     // The delay lines are a separate int16 buffer, attached after SynthCore has
@@ -31,7 +29,6 @@ void JpCore::init() {
     memset(fxPool_, 0, sizeof(fxPool_));
     memset(jpDelayPool, 0, sizeof(jpDelayPool));
     core_.attachDelayLines(jpDelayPool, JT::FxChain::kDelayLen);
-    core_.attachJfbkLines(jfbkPool);
     core_.allSoundOff();
     boundTimbre_ = -1;
 }

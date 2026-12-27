@@ -160,7 +160,6 @@ void OscSection::setShapeDc(int unit, float dc)
 void OscSection::setSupersawDetune(int unit, float v01) { _u[unit].ss.setDetune(v01); }
 void OscSection::setSupersawMix(int unit, float v01)    { _u[unit].ss.setMix(v01); }
 void OscSection::attachCombStorage(int unit, float* line) { _u[unit].comb.attachStorage(line); }
-void OscSection::attachJfbkStorage(int unit, int16_t* line) { _u[unit].fbo.attachStorage(line); }
 void OscSection::setFeedbackAmount(int unit, float v01) { _u[unit].comb.setAmount(v01); }
 void OscSection::setFeedbackMix(int unit, float v01)    { _u[unit].comb.setMix(v01); }
 void OscSection::setJfbkFeedback(int unit, float v01)   { _u[unit].fbo.setFeedback(v01); }

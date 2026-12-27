@@ -255,12 +255,7 @@ public:
     // the constructor with its modulation pool only; this gives it the delay
     // buffers, which are too big to share that pool. Call once, after
     // construction, before the first render.
-    void attachDelayLines(int16_t* lines, uint32_t samplesPerLine);
-    // preenFM3 port: echo lines of the JFBK oscillators, 2 per voice.
-    static constexpr size_t kJfbkPoolSamples =
-        VoiceAllocator::kMaxVoices * 2u * JpFeedbackOsc::kLineSamples;
-    void attachJfbkLines(int16_t* pool);
-    void clearDelayLine();  // preenFM3 port: on preset load
+    void attachDelayLines(int16_t* lines, uint32_t samplesPerLine);    void clearDelayLine();  // preenFM3 port: on preset load
 
     // --- audio plane: render one stereo block (n == kBlockSize) ---
     void renderBlock(float* left, float* right, size_t n);

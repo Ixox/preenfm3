@@ -1562,14 +1562,6 @@ void SynthCore::clearDelayLine()
     _snapSlews = true;
 }
 
-void SynthCore::attachJfbkLines(int16_t* pool)
-{
-    for (size_t v = 0; v < VoiceAllocator::kMaxVoices; ++v)
-        for (int u = 0; u < 2; ++u)
-            _voices[v].oscSection().attachJfbkStorage(
-                u, pool + ((v * 2u) + (size_t)u) * JpFeedbackOsc::kLineSamples);
-}
-
 void SynthCore::attachDelayLines(int16_t* lines, uint32_t samplesPerLine)
 {
     _fx.beginDelay(lines, samplesPerLine);
