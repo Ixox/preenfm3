@@ -135,8 +135,8 @@ protected:
 
     void sortFiles(struct PFM3File* bankFiles, int numberOfFiles);
 
-    void convertParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* memory, bool saveArp);
-    void convertFlashToParams(const struct FlashSynthParams* memory, struct Pfm3Preset* params, bool loadArp);
+    void convertParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* memory);
+    void convertFlashToParams(const struct FlashSynthParams* memory, struct Pfm3Preset* params);
 
     int bankBaseLength(const char* bankName);
 

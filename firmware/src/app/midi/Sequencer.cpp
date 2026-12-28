@@ -366,11 +366,13 @@ void Sequencer::onMidiStop() {
 void Sequencer::onMidiClock() {
     if (externalClock_ && running_) {
         // We're called 24 times per beat
+        // The first clock after a start is the first beat: play, then advance.
+        // The margin absorbs the rounding of the sum (a clock is 10.67 ticks).
+        mainSequencerTic((uint16_t)(midiClockTimer_ + 0.01f));
         midiClockTimer_ += (256.0f / 24.0f);
-        if (midiClockTimer_ > 4096.0f) { // 4 (measures) * 4 (beats) * 256
-            midiClockTimer_ -= 4096.0f;
+        if (midiClockTimer_ > 4095.9f) { // 4 (measures) * 4 (beats) * 256
+            midiClockTimer_ = 0.0f;
         }
-        mainSequencerTic(midiClockTimer_);
     }
 }
 
@@ -412,11 +414,16 @@ void Sequencer::ticMillis() {
 }
 
 void Sequencer::midiClockSetSongPosition(int songPosition) {
-    int midiClockTimerInt = songPosition * 4;
-    midiClockTimerInt = midiClockTimerInt % 4096;
-
-    midiClockTimer_ = midiClockTimerInt;
-    boundaryTimer_ = (uint16_t)midiClockTimerInt;
+    if (!externalClock_) {
+        return;
+    }
+    // One song position is a sixteenth note.
+    setPosition((uint16_t)((songPosition << (BITS_PER_BEAT - 2)) % 4096));
+    // The next clock plays the step at this position.
+    previousCurrent16bitTimer_ = 0xffff;
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        instrumentStepFirst_[i] = true;
+    }
 }
 
 void Sequencer::metronomeGateCheck() {

@@ -58,7 +58,8 @@ target_compile_options(jt8000_vendored PRIVATE ${JT_VENDORED_OPT_FLAGS}
 target_link_libraries(preenfm3_firmware PRIVATE jt8000_vendored)
 
 # Source properties are directory scoped, and these sources belong to a target
-# declared in firmware/CMakeLists.txt, so the property is set there.
+# declared elsewhere, so the property is set in that directory.
+get_target_property(PRE_ENFM3_FW_DIR preenfm3_firmware SOURCE_DIR)
 set_source_files_properties(${ENGINE_SOURCES}
-    DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../../..
+    DIRECTORY ${PRE_ENFM3_FW_DIR}
     PROPERTIES COMPILE_FLAGS "-std=gnu++17")

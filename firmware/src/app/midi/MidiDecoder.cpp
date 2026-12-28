@@ -29,9 +29,8 @@ extern UART_HandleTypeDef huart1;
 #define INV127 .00787401574803149606f
 #define INV64  .015625f
 
-// NRPN command domain and UI simulation (v1 transport extensions).
+// NRPN command domain (v1 transport extensions).
 #define NRPN_MSB_CONTROL 127
-#define NRPN_MSB_UI_SIM  120
 
 static inline float ccToPercentFloat(unsigned char ccValue) {
     int percent = ((int)ccValue * 100 + 63) / 127;
@@ -638,21 +637,6 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool ownsChann
                 return;
             }
 
-            if (paramMSB == NRPN_MSB_UI_SIM) {
-                if (paramLSB <= 17) {
-                    // Encoder ticks are signed 14-bit two's complement.
-                    int16_t ticks = (int16_t)((uint16_t)value << 2) >> 2;
-                    AsyncAction asyncAction;
-                    asyncAction.fullBytes = 0l;
-                    asyncAction.action.actionType = SIMULATE_UI;
-                    asyncAction.action.param1 = paramLSB;
-                    asyncAction.action.param2 = (uint8_t)((uint16_t)ticks & 0xFF);
-                    asyncAction.action.param3 = (uint8_t)(((uint16_t)ticks >> 8) & 0xFF);
-                    enqueueAsyncAction(asyncAction);
-                }
-                return;
-            }
-
             if (paramMSB == NRPN_MSB_CONTROL) {
                 AsyncAction asyncAction;
                 asyncAction.fullBytes = 0l;
@@ -941,16 +925,6 @@ void MidiDecoder::processAsyncActions() {
             // Yield: keep the main loop running between chunks.
             return;
         }
-        case SIMULATE_UI: {
-            uint8_t lsb = asyncAction.action.param1;
-            int16_t ticks = (int16_t)((uint16_t)asyncAction.action.param2 | ((uint16_t)asyncAction.action.param3 << 8));
-            if (lsb <= BUTTON_SWITCH_SEQUENCER || lsb == BUTTON_BACK) {
-                synthState_->buttonPressed(lsb);
-            } else if (lsb >= BUTTON_ENCODER_1 && lsb <= BUTTON_ENCODER_6) {
-                synthState_->encoderTurned(lsb - BUTTON_ENCODER_1, ticks);
-            }
-            break;
-    }
         case SEND_MIDI_NRPN: {
             uint8_t channel = asyncAction.action.param1;
             uint16_t param = (uint16_t)((asyncAction.action.param2 << 7) | asyncAction.action.param3);

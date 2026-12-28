@@ -215,7 +215,7 @@ void MixerBank::createMixerBank(const char* name) {
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         FlashSynthParams* toSave = (FlashSynthParams*)(storageBuffer + ALIGNED_PATCH_SIZE * t + ALIGNED_MIXER_SIZE);
-        convertParamsToFlash(&preenMainPreset, toSave, true);
+        convertParamsToFlash(&preenMainPreset, toSave);
     }
 
     UINT byteWritten;

@@ -729,6 +729,12 @@ void Timbre::allNoteOff() {
             engineImpl_->noteOffVoice(voice);
         }
     }
+    // Notes waiting for a voice stolen from another timbre.
+    for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+        if (unlikely(voices_[v]->getPendingTimbre() == this)) {
+            engineImpl_->noteOffVoice(voices_[v]);
+        }
+    }
 }
 
 void Timbre::allNoteOffQuick() {
@@ -743,6 +749,11 @@ void Timbre::allNoteOffQuick() {
 void Timbre::allSoundOff() {
     for (int k = 0; k < (int)numberOfVoices_; k++) {
         engineImpl_->killVoice(voices_[voiceNumber_[k]]);
+    }
+    for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+        if (unlikely(voices_[v]->getPendingTimbre() == this)) {
+            engineImpl_->killVoice(voices_[v]);
+        }
     }
 }
 
@@ -791,6 +802,11 @@ void Timbre::setHoldPedal(int value) {
             int n = voiceNumber_[k];
             if (voices_[n]->isHoldedByPedal()) {
                 engineImpl_->noteOffVoice(voices_[n]);
+            }
+        }
+        for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+            if (unlikely(voices_[v]->getPendingTimbre() == this && voices_[v]->isHoldedByPedal())) {
+                engineImpl_->noteOffVoice(voices_[v]);
             }
         }
         arpeggiatorSetHoldPedal(0);

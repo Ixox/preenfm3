@@ -1,0 +1,415 @@
+#include "doctest.h"
+
+#include <random>
+
+#include "SynthHarness.h"
+
+static const int kPool = MAX_NUMBER_OF_VOICES;
+
+TEST_CASE("voices: a timbre never uses more than its voices") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    for (int i = 0; i < 10; i++) {
+        h.noteOn(48 + i);
+        h.render(20);
+        CHECK(h.heldVoices(0) <= 4);
+    }
+    h.render(50);
+    CHECK(h.heldVoices(0) == 4);
+}
+
+TEST_CASE("voices: stealing keeps the last note") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 3);
+    for (int note = 60; note < 66; note++) {
+        h.noteOn(note);
+        h.render(30);
+        CHECK(h.isNoteHeld(0, note));
+    }
+    // The oldest ones went first.
+    CHECK(!h.isNoteHeld(0, 60));
+    CHECK(!h.isNoteHeld(0, 61));
+    CHECK(!h.isNoteHeld(0, 62));
+    for (int note = 60; note < 66; note++) {
+        h.noteOff(note);
+    }
+    h.render(50);
+    CHECK(h.heldVoices(0) == 0);
+}
+
+TEST_CASE("voices: two timbres share the pool") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, MAX_NUMBER_OF_VOICES);
+    h.setEngine(1, SYNTH_ENGINE_DX7, MAX_NUMBER_OF_VOICES);
+    for (int i = 0; i < MAX_NUMBER_OF_VOICES; i++) {
+        h.noteOn(40 + i, 100, 1);
+    }
+    h.render(50);
+    CHECK(h.heldVoices(0) == MAX_NUMBER_OF_VOICES);
+
+    // The second timbre takes voices from the first one.
+    for (int i = 0; i < 5; i++) {
+        h.noteOn(70 + i, 100, 2);
+        h.render(30);
+    }
+    CHECK(h.heldVoices(1) == 5);
+    CHECK(h.heldVoices(0) + h.heldVoices(1) <= MAX_NUMBER_OF_VOICES);
+    CHECK(h.playingVoices() <= MAX_NUMBER_OF_VOICES);
+
+    for (int i = 0; i < MAX_NUMBER_OF_VOICES; i++) {
+        h.noteOff(40 + i, 1);
+    }
+    for (int i = 0; i < 5; i++) {
+        h.noteOff(70 + i, 2);
+    }
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
+}
+
+TEST_CASE("voices: changing the engine stops its notes") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    h.noteOn(60);
+    h.render(100);
+    h.setEngine(0, SYNTH_ENGINE_DX7);
+    h.render(100);
+    CHECK(h.heldVoices(0) == 0);
+    h.noteOn(64);
+    h.render(100);
+    CHECK(h.isNoteHeld(0, 64));
+}
+
+// ---------------------------------------------------------------------------
+// Stealing from another timbre
+// ---------------------------------------------------------------------------
+
+// Timbre 0 (PFM3) holds the notes 40 to 59: all the voices, 40 is the oldest.
+static void fillPool(SynthHarness& h, SynthEngineType taker) {
+    h.setEngine(0, SYNTH_ENGINE_PFM3, kPool);
+    h.setEngine(1, taker, kPool);
+    for (int i = 0; i < kPool; i++) {
+        h.noteOn(40 + i);
+        h.render(5);
+    }
+    h.render(30);
+    REQUIRE(h.heldVoices(0) == kPool);
+}
+
+static void checkReleasedFirst(SynthEngineType taker) {
+    SynthHarness h;
+    fillPool(h, taker);
+    h.noteOff(50);
+    h.render(2);
+    REQUIRE(h.playingVoices() == kPool);  // still fading
+    h.noteOn(80, 100, 2);
+    h.render(50);
+    CHECK(h.isNoteHeld(1, 80));
+    CHECK(h.heldVoices(0) == kPool - 1);
+}
+
+TEST_CASE("steal: a released voice goes first - DX7 takes from PFM3") {
+    checkReleasedFirst(SYNTH_ENGINE_DX7);
+}
+
+TEST_CASE("steal: a released voice goes first - PFM3 takes from PFM3") {
+    checkReleasedFirst(SYNTH_ENGINE_PFM3);
+}
+
+static void checkOldestFirst(SynthEngineType taker) {
+    SynthHarness h;
+    fillPool(h, taker);
+    for (int i = 0; i < 3; i++) {
+        h.noteOn(80 + i, 100, 2);
+        h.render(50);
+        CHECK(h.isNoteHeld(1, 80 + i));
+        for (int n = 0; n < kPool; n++) {
+            CHECK_MESSAGE(h.isNoteHeld(0, 40 + n) == (n > i), "note " << 40 + n << " after steal " << i + 1);
+        }
+    }
+}
+
+TEST_CASE("steal: then the oldest note - DX7 takes from PFM3") {
+    checkOldestFirst(SYNTH_ENGINE_DX7);
+}
+
+TEST_CASE("steal: then the oldest note - PFM3 takes from PFM3") {
+    checkOldestFirst(SYNTH_ENGINE_PFM3);
+}
+
+// Between two PFM3 notes the old one fades for about 4 ms before the new one
+// starts. The tests below send MIDI during this time.
+
+static void checkEarlyNoteOff(int blocks) {
+    SynthHarness h;
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    h.noteOn(80, 100, 2);
+    for (int b = 0; b < blocks; b++) {
+        h.renderBlock();
+    }
+    h.noteOff(80, 2);
+    h.render(1000);
+    CHECK(h.heldVoices(1) == 0);
+    CHECK(h.heldVoices(0) == kPool - 1);
+}
+
+#define EARLY_NOTE_OFF(blocks)                                     \
+    TEST_CASE("steal: note off " #blocks " blocks after note on") { \
+        checkEarlyNoteOff(blocks);                                 \
+    }
+EARLY_NOTE_OFF(0)
+EARLY_NOTE_OFF(1)
+EARLY_NOTE_OFF(2)
+EARLY_NOTE_OFF(3)
+EARLY_NOTE_OFF(4)
+EARLY_NOTE_OFF(5)
+EARLY_NOTE_OFF(6)
+EARLY_NOTE_OFF(8)
+
+// timbre 0: the note takes a voice of its own timbre. timbre 1: of the other one.
+static void checkPedal(int timbre) {
+    const int channel = timbre + 1;
+    SynthHarness h;
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    h.cc(64, 127, channel);
+    h.noteOn(80, 100, channel);
+    h.renderBlock();
+    h.noteOff(80, channel);
+    h.render(500);
+    CHECK(h.isNoteHeld(timbre, 80));
+    h.cc(64, 0, channel);
+    h.render(50);
+    CHECK(!h.isNoteHeld(timbre, 80));
+    CHECK(h.heldVoices(0) == kPool - 1);
+}
+
+TEST_CASE("steal: pedal holds then releases the note - same timbre") {
+    checkPedal(0);
+}
+
+TEST_CASE("steal: pedal holds then releases the note - other timbre") {
+    checkPedal(1);
+}
+
+TEST_CASE("steal: pedal released before the note starts") {
+    SynthHarness h;
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    h.cc(64, 127, 2);
+    h.noteOn(80, 100, 2);
+    h.renderBlock();
+    h.noteOff(80, 2);
+    h.renderBlock();
+    h.cc(64, 0, 2);
+    h.render(500);
+    CHECK(h.heldVoices(1) == 0);
+}
+
+static void checkPanic(int ccNumber, int timbre) {
+    const int channel = timbre + 1;
+    SynthHarness h;
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    h.noteOn(80, 100, channel);
+    h.renderBlock();
+    h.cc(ccNumber, 0, channel);
+    h.render(500);
+    CHECK(h.heldVoices(timbre) == 0);
+}
+
+TEST_CASE("steal: All Notes Off before the note starts - same timbre") {
+    checkPanic(123, 0);
+}
+
+TEST_CASE("steal: All Notes Off before the note starts - other timbre") {
+    checkPanic(123, 1);
+}
+
+TEST_CASE("steal: All Sound Off before the note starts - same timbre") {
+    checkPanic(120, 0);
+}
+
+TEST_CASE("steal: All Sound Off before the note starts - other timbre") {
+    checkPanic(120, 1);
+}
+
+// 40 is the stolen note.
+static void checkOldTimbreNoteOff(int newNote) {
+    SynthHarness h;
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    h.noteOn(newNote, 100, 2);
+    h.renderBlock();
+    h.noteOff(40, 1);
+    h.render(500);
+    CHECK(h.isNoteHeld(1, newNote));
+    CHECK(h.heldVoices(0) == kPool - 1);
+}
+
+TEST_CASE("steal: the old timbre releases the stolen note") {
+    checkOldTimbreNoteOff(80);
+}
+
+TEST_CASE("steal: the old timbre releases the stolen note - same note number") {
+    checkOldTimbreNoteOff(40);
+}
+
+TEST_CASE("steal: a chord takes several voices at once") {
+    SynthHarness h;
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    for (int i = 0; i < 6; i++) {
+        h.noteOn(80 + i, 100, 2);
+    }
+    h.render(50);
+    CHECK(h.heldVoices(1) == 6);
+    CHECK(h.heldVoices(0) == kPool - 6);
+    for (int i = 0; i < 6; i++) {
+        h.noteOff(80 + i, 2);
+    }
+    h.render(1000);
+    CHECK(h.heldVoices(1) == 0);
+}
+
+TEST_CASE("steal: two timbres take voices at the same time") {
+    SynthHarness h;
+    h.setEngine(2, SYNTH_ENGINE_DX7, kPool);
+    fillPool(h, SYNTH_ENGINE_PFM3);
+    h.noteOn(80, 100, 2);
+    h.noteOn(90, 100, 3);
+    h.render(50);
+    CHECK(h.isNoteHeld(1, 80));
+    CHECK(h.isNoteHeld(2, 90));
+    CHECK(h.heldVoices(0) == kPool - 2);
+}
+
+static void checkTakesFrom(SynthHarness& h, SynthEngineType taker, SynthEngineType victim) {
+    INFO("from " << engineName(victim));
+    // Frees the engines first: some have few instances.
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 1);
+    h.setEngine(1, SYNTH_ENGINE_PFM3, 1);
+    h.setEngine(2, SYNTH_ENGINE_PFM3, kPool);
+    h.render(50);
+    h.setEngine(0, victim);
+    h.setEngine(1, taker);
+    h.render(50);
+    CHECK(h.playingVoices() == 0);
+
+    // The note of the victim is the oldest, timbre 2 takes all the other voices.
+    const int oldNote = victim == SYNTH_ENGINE_DRUM909 ? 36 : 60;
+    const int newNote = taker == SYNTH_ENGINE_DRUM909 ? 36 : 60;
+    h.noteOn(oldNote, 100, 1);
+    h.render(5);
+    CHECK(h.isNoteHeld(0, oldNote));
+    for (int i = 0; i < kPool - 1; i++) {
+        h.noteOn(40 + i, 100, 3);
+        h.render(1);
+    }
+    h.render(5);
+    CHECK(h.playingVoices() == kPool);
+
+    h.noteOn(newNote, 100, 2);
+    h.render(15);
+    CHECK(h.isNoteHeld(1, newNote));
+    CHECK(!h.isNoteHeld(0, oldNote));
+    CHECK(h.heldVoices(2) == kPool - 1);
+
+    for (int i = 0; i < kPool - 1; i++) {
+        h.noteOff(40 + i, 3);
+    }
+    h.noteOff(newNote, 2);
+    h.noteOff(oldNote, 1);
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
+
+    // The victim still works.
+    h.clearAudio();
+    h.noteOn(oldNote, 100, 1);
+    h.render(100);
+    CHECK(h.isNoteHeld(0, oldNote));
+    CHECK(h.peak() > 0.005f);
+    h.noteOff(oldNote, 1);
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
+}
+
+static void checkTakesFromAll(SynthEngineType taker) {
+    SynthHarness h;
+#define X(ENUM, prefix, ClassName, id, folder)                                                   \
+    /* Only one JT-8000 at a time. */                                                            \
+    if (!(taker == SYNTH_ENGINE_JT8000 && SYNTH_ENGINE_##ENUM == SYNTH_ENGINE_JT8000)) {         \
+        checkTakesFrom(h, taker, SYNTH_ENGINE_##ENUM);                                           \
+    }
+#include PFM3_ENGINE_LIST_FILE
+#undef X
+}
+
+#define X(ENUM, prefix, ClassName, id, folder)              \
+    TEST_CASE("steal: from every engine - " #ENUM) {        \
+        checkTakesFromAll(SYNTH_ENGINE_##ENUM);             \
+    }
+#include PFM3_ENGINE_LIST_FILE
+#undef X
+
+static void playRandomly(const SynthEngineType (&engines)[NUMBER_OF_TIMBRES]) {
+    SynthHarness h;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        h.setEngine(t, engines[t], kPool);
+    }
+    std::mt19937 random(99);
+    bool down[NUMBER_OF_TIMBRES][128] = {};
+    int mostVoices = 0;
+    for (int i = 1; i <= 3000; i++) {
+        const int t = random() % NUMBER_OF_TIMBRES;
+        const int note = 36 + random() % 48;
+        if (down[t][note]) {
+            h.noteOff(note, t + 1);
+            down[t][note] = false;
+        } else if (random() % 3 != 0) {
+            h.noteOn(note, 1 + random() % 127, t + 1);
+            down[t][note] = true;
+        }
+        h.render(random() % 6);
+        if (h.playingVoices() > mostVoices) {
+            mostVoices = h.playingVoices();
+        }
+        if (i % 100 != 0) {
+            continue;
+        }
+        // Often, because a later steal can hide a stuck note.
+        for (int u = 0; u < NUMBER_OF_TIMBRES; u++) {
+            for (int n = 0; n < 128; n++) {
+                if (down[u][n]) {
+                    h.noteOff(n, u + 1);
+                    down[u][n] = false;
+                }
+            }
+        }
+        // The drums ignore the note off: leave them time to end.
+        int held = 1;
+        for (int ms = 0; ms < 6000 && held > 0; ms += 10) {
+            h.render(10);
+            held = 0;
+            for (int u = 0; u < NUMBER_OF_TIMBRES; u++) {
+                held += h.heldVoices(u);
+            }
+        }
+        REQUIRE_MESSAGE(held == 0, "stuck note after event " << i);
+        REQUIRE(h.allFinite());
+        h.clearAudio();
+    }
+    // Can be more: a voice that changes timbre is counted twice in that block.
+    CHECK(mostVoices >= kPool);
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
+}
+
+TEST_CASE("steal: random playing on six engines") {
+    playRandomly({SYNTH_ENGINE_PFM3, SYNTH_ENGINE_DX7, SYNTH_ENGINE_TB303, SYNTH_ENGINE_JT8000,
+                  SYNTH_ENGINE_DRUM909, SYNTH_ENGINE_PREENSAMP});
+}
+
+TEST_CASE("steal: random playing with two PFM3 timbres") {
+    playRandomly({SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_FMINI, SYNTH_ENGINE_BYOS,
+                  SYNTH_ENGINE_DX7, SYNTH_ENGINE_TB303});
+}
+
+TEST_CASE("steal: random playing with six PFM3 timbres") {
+    playRandomly({SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3,
+                  SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3});
+}

@@ -56,7 +56,7 @@ struct Nrpn {
 // arrives as one burst and must not be truncated in transit.
 #define SYSEX_BUFFER_SIZE 288
 
-enum ActionType { LOAD_PRESET, SEND_NRPN_RESPONSE, SIMULATE_UI, SEND_MIDI_CC, SEND_MIDI_NRPN, SYSEX_RECEIVED };
+enum ActionType { LOAD_PRESET, SEND_NRPN_RESPONSE, SEND_MIDI_CC, SEND_MIDI_NRPN, SYSEX_RECEIVED };
 
 struct AsyncActionDetail {
     uint8_t actionType;

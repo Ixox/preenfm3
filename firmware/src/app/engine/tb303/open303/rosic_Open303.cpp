@@ -185,6 +185,8 @@ void Open303::noteOn(int noteNumber, int velocity, float detune) {
         currentVel = 64;
 
         // and we need to add the new note to our list, of course:
+        // (once only, or a single note-off would leave it held)
+        noteListRemove(noteNumber);
         MidiNoteEvent newNote(noteNumber, velocity);
         noteListPushFront(newNote);
     }

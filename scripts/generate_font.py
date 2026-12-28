@@ -23,6 +23,12 @@ Examples:
   scripts/generate_font.py -d --font scripts/fonts/RobotoMono-Regular.ttf --threshold 80
   scripts/generate_font.py -m -n --font scripts/fonts/RobotoMono-Light.ttf
   scripts/generate_font.py -m -a --font scripts/fonts/RobotoMono-Light.ttf
+  scripts/generate_font.py -m --font /usr/share/fonts/misc/ter-u18b.otb
+  scripts/generate_font.py -s --font /usr/share/fonts/misc/ter-u14n.otb
+
+Terminus is a bitmap font: "size" in the font-params line must be its real
+height (18 for ter-u18b, 14 for ter-u14n).  In the small font, "~" is a
+preenFM3 dot: restore it after a regeneration.
 
 Requires Pillow (python3 -m pip install Pillow).
 """
@@ -141,6 +147,10 @@ ATTRIBUTIONS = {
         "// Copyright (c) 2020-2023, Reddit, Inc.",
         "// Licensed under the SIL Open Font License 1.1. See LICENSE-RedditMono.",
     ],
+    "ter": [
+        "// Derived from Terminus Font, Copyright (C) 2020 Dimitar Toshkov Zhekov.",
+        "// Licensed under the SIL Open Font License 1.1. See LICENSE-Terminus.",
+    ],
 }
 
 TOKEN_RE = re.compile(r"0[xX][0-9A-Fa-f]+|0[bB][01]+")
@@ -241,6 +251,16 @@ NUMERIC_CHARS = "0123456789.+-*/"
 NUMERIC_CODES = frozenset(ord(c) for c in NUMERIC_CHARS)
 
 
+# Marks moved down when they would be cut by the top of the cell.
+TOP_MARKS = "\"'^`~"
+
+
+def baseline_for(font, cfg, code):
+    if chr(code) not in TOP_MARKS:
+        return cfg["baseline"]
+    return max(cfg["baseline"], -font.getbbox(chr(code), anchor="ls")[1])
+
+
 def rasterize(font, cfg, lut, codes):
     """Rasterise the given ASCII codes. Returns a dict {code: rows}."""
     glyphs = {}
@@ -271,7 +291,7 @@ def rasterize(font, cfg, lut, codes):
     for code in codes:
         img = Image.new("L", (width, height), 0)
         ImageDraw.Draw(img).text(
-            (cfg["xoff"], cfg["baseline"]),
+            (cfg["xoff"], baseline_for(font, cfg, code)),
             chr(code),
             font=font,
             fill=255,

@@ -6,34 +6,35 @@ It covers **DX7** (first detailed pass), **PreenFM3** (PFM3) and **909**.
 
 Source of truth: `EditorDx7.cpp`, `EditorPfm3.cpp`, `EditorDrum909.cpp`,
 `EditorCommon.cpp`, `ScreenEditor.cpp`, `EditorEngine.cpp`,
-`EditorParamPage.cpp`, `scripts/navigationn_press_button.sh`.
+`EditorParamPage.cpp`, `scripts/ui_simulation.sh`.
 
 ---
 
 ## 1. Conventions
 
-The front panel has 12 buttons that can be simulated with NRPN `MSB = 120`
-(`scripts/navigationn_press_button.sh` uses 1..12, and 19 for Back). The script number is the
-physical button; the NRPN `LSB` is `number - 1`.
+The front panel buttons can be simulated with the USB console command
+`ui button <n>`
+([scripts/ui_simulation.sh](../scripts/ui_simulation.sh)
+sends it). The number is 1..12, and 19 for Back.
 
-| Script # | Button | Internal ID | NRPN LSB |
-|---------:|--------|------------:|---------:|
-| 1 | Switch 1 | 0 | 0 |
-| 2 | Switch 2 | 1 | 1 |
-| 3 | Switch 3 | 2 | 2 |
-| 4 | Switch 4 | 3 | 3 |
-| 5 | Switch 5 | 4 | 4 |
-| 6 | Switch 6 | 5 | 5 |
-| 7 | Menu | 6 | 6 |
-| 8 | Previous instrument | 7 | 7 |
-| 9 | Next instrument | 8 | 8 |
-| 10 | Mixer | 9 | 9 |
-| 11 | Edit | 10 | 10 |
-| 12 | Sequencer | 11 | 11 |
-| 19 | Back (control board v2.1) | 18 | 18 |
+| Script # | Button | Internal ID |
+|---------:|--------|------------:|
+| 1 | Switch 1 | 0 |
+| 2 | Switch 2 | 1 |
+| 3 | Switch 3 | 2 |
+| 4 | Switch 4 | 3 |
+| 5 | Switch 5 | 4 |
+| 6 | Switch 6 | 5 |
+| 7 | Menu | 6 |
+| 8 | Previous instrument | 7 |
+| 9 | Next instrument | 8 |
+| 10 | Mixer | 9 |
+| 11 | Edit | 10 |
+| 12 | Sequencer | 11 |
+| 19 | Back (control board v2.1) | 18 |
 
-Encoder push buttons (`internal IDs 12..17`) are **not** exposed by the NRPN UI
-block. The six encoders are turn-only for this interface.
+Encoders are turned with `ui encoder <1-6> <ticks>`. Encoder push buttons
+(`internal IDs 12..17`) are **not** exposed.
 
 ### Button kinds
 
@@ -161,7 +162,7 @@ or 4 changes the selected value, shown in blue.
 | MIDI | Usb Midi, Midi in, Midi out, Program Change |
 | Audio | Usb Audio, Usb route, Reverb params |
 | Control | Encoder Driver, Encoder Push, Back button, Rgb leds |
-| Other | TFT backlight, Cpu Usage, Test Note, Test Velocity, Arp in Preset, Firmware (read only) |
+| Other | TFT backlight, Cpu Usage, Test Note, Test Velocity, Firmware (read only) |
 
 `Back button` (No by default) enables the Back button of control board v2.1. Back
 then goes back one level in a menu and to the main page in an editor, and Menu
@@ -686,13 +687,14 @@ desired state label appears.
 | Sequencer mode | `12` |
 | Previous / next timbre | `8` / `9` |
 
-Example (NRPN via `scripts/navigationn_press_button.sh`):
+Example:
 
 ```sh
-scripts/navigationn_press_button.sh 1   # main page: engine menu 1
-scripts/navigationn_press_button.sh 2   # page button 2
-scripts/navigationn_press_button.sh 2   # cycle its state
-scripts/navigationn_press_button.sh 11  # back to main page
+scripts/ui_simulation.sh 1   # main page: engine menu 1
+scripts/ui_simulation.sh 2   # page button 2
+scripts/ui_simulation.sh 2   # cycle its state
+scripts/ui_simulation.sh 11  # back to main page
+scripts/ui_simulation.sh encoder 1 -3  # encoder 1, 3 ticks back
 ```
 
 ---
@@ -700,12 +702,11 @@ scripts/navigationn_press_button.sh 11  # back to main page
 ## 8. Caveats
 
 - **Long press** actions (copy/paste operator, envelope, matrix row, LFO) are
-  not reachable with the current NRPN UI block; it only calls
+  not reachable with `ui button`; it only calls
   `SynthState::buttonPressed()`. Long press comes from `buttonLongPressed()` in
   the physical encoder path.
-- **Encoder turns** are simulated with NRPN LSB 12..17 (signed tick count); the
-  button script only presses buttons. The slot tables above describe what each
-  encoder edits once you are on the page.
+- **Encoder turns** use `ui encoder <1-6> <ticks>`. The slot tables above
+  describe what each encoder edits once you are on the page.
 - `Menu` (7) from an engine page opens the system MENU and also resets
   `mainPage` to `-1`; `Edit` (11) is the plain "back to engine main page".
 - `editPageSelected[]` and page states are RAM-only; a power cycle resets them.
@@ -731,6 +732,5 @@ scripts/navigationn_press_button.sh 11  # back to main page
 | Generic page button behaviour | `firmware/src/app/ui/EditorParamPage.cpp:850-885` |
 | Operator selector | `firmware/src/app/ui/EditorEngine.cpp:85-118` |
 | Shared Arp/Fx menu | `firmware/src/app/ui/EditorCommon.cpp:20-120` |
-| NRPN UI simulation | `firmware/src/app/midi/MidiDecoder.cpp:624-645,895-905` |
-| NRPN UI block spec | `doc/nrpn_spec_v2.md` §10.3 |
-| Button script | `scripts/navigationn_press_button.sh` |
+| UI simulation | [cmdUi()](../firmware/src/platform/usb/usb_console.cpp#L2875) |
+| Button script | `scripts/ui_simulation.sh` |

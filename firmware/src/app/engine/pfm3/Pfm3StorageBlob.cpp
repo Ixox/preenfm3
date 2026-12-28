@@ -22,7 +22,7 @@ uint32_t pfm3BuildStorageBlob(const Pfm3TimbreParams& params, const TimbreShared
     }
     Pfm3Preset preset{};
     pfm3SerializePreset(params, shared, preset);
-    pfm3ParamsToFlash(&preset, (FlashSynthParams*)out, true);
+    pfm3ParamsToFlash(&preset, (FlashSynthParams*)out);
     return (uint32_t)sizeof(FlashSynthParams);
 }
 
@@ -33,7 +33,7 @@ bool pfm3LoadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic, Pfm3P
         memcpy(&out, in, PFM3_LEGACY_PRESET_SIZE);
         arpAdvancedDefaults(out.arpAdvanced);
     } else {
-        pfm3FlashToParams((const FlashSynthParams*)in, &out, true);
+        pfm3FlashToParams((const FlashSynthParams*)in, &out);
     }
     return true;
 }

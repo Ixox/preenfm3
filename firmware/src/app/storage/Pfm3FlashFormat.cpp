@@ -24,7 +24,7 @@ static inline void copyFloat(float* source, float* dest, int n) {
  *    engine1.monoPoly has a new value : 2 for unison
  *
  *********************************************************/
-void pfm3ParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* flashMemory, bool saveArp) {
+void pfm3ParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* flashMemory) {
     // Engines line
     copyFloat((float*)&params->engine1, (float*)&flashMemory->engine1, 4);
     copyFloat((float*)&params->engine2, (float*)&flashMemory->engine2, 4);
@@ -36,24 +36,11 @@ void pfm3ParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams*
     // flash: the live value is a 0..1 float in 0.01 steps, so percent is exact.
     flashMemory->reverbSend = (uint8_t)(params->reverbSend * 100.0f + 0.5f);
 
-    if (saveArp) {
-        copyFloat((float*)&params->engineArp1, (float*)&flashMemory->engineArp1, 4 * 2);
-        flashMemory->engineArpUserPatterns = params->engineArpUserPatterns;
-        flashMemory->arpAdvanced = params->arpAdvanced;
-        if (!arpAdvancedIsValid(flashMemory->arpAdvanced)) {
-            arpAdvancedDefaults(flashMemory->arpAdvanced);
-        }
-    } else {
-        flashMemory->engineArp1.clock = 0;
-        flashMemory->engineArp1.BPM = 90;
-        flashMemory->engineArp1.octave = 1;
-        flashMemory->engineArp2.pattern = 2;
-        flashMemory->engineArp2.division = 12;
-        flashMemory->engineArp2.duration = 14;
-        flashMemory->engineArp2.latche = 0;
-        for (int p = 0; p < (int)ARRAY_SIZE(flashMemory->engineArpUserPatterns.patterns); ++p)
-            flashMemory->engineArpUserPatterns.patterns[p] = 0;
-        flashMemory->arpAdvanced = ArpAdvancedParams{};
+    copyFloat((float*)&params->engineArp1, (float*)&flashMemory->engineArp1, 4 * 2);
+    flashMemory->engineArpUserPatterns = params->engineArpUserPatterns;
+    flashMemory->arpAdvanced = params->arpAdvanced;
+    if (!arpAdvancedIsValid(flashMemory->arpAdvanced)) {
+        arpAdvancedDefaults(flashMemory->arpAdvanced);
     }
 
     flashMemory->flashEngineIm1.modulationIndex1 = params->engineIm1.modulationIndex1;
@@ -134,21 +121,17 @@ inline int iszero(void* ptr, int bytes) {
     return 1;
 }
 
-void pfm3FlashToParams(const struct FlashSynthParams* flashMemory, struct Pfm3Preset* params, bool loadArp) {
+void pfm3FlashToParams(const struct FlashSynthParams* flashMemory, struct Pfm3Preset* params) {
     // First engine line
     copyFloat((float*)&flashMemory->engine1, (float*)&params->engine1, 4);
     copyFloat((float*)&flashMemory->engine2, (float*)&params->engine2, 4);
 
     params->reverbSend = flashMemory->reverbSend * 0.01f;
 
-    if (loadArp) {
-        copyFloat((float*)&flashMemory->engineArp1, (float*)&params->engineArp1, 4 * 2);
-        params->engineArpUserPatterns = flashMemory->engineArpUserPatterns;
-        params->arpAdvanced = flashMemory->arpAdvanced;
-        if (!arpAdvancedIsValid(params->arpAdvanced)) {
-            arpAdvancedDefaults(params->arpAdvanced);
-        }
-    } else {
+    copyFloat((float*)&flashMemory->engineArp1, (float*)&params->engineArp1, 4 * 2);
+    params->engineArpUserPatterns = flashMemory->engineArpUserPatterns;
+    params->arpAdvanced = flashMemory->arpAdvanced;
+    if (!arpAdvancedIsValid(params->arpAdvanced)) {
         arpAdvancedDefaults(params->arpAdvanced);
     }
 

@@ -580,7 +580,7 @@ void pfm3InitTables() {
 bool pfm3ValidateTables() {
     pfm3InitTables();
 
-    if (sizeof(Pfm3Preset) != 1048) {
+    if (sizeof(Pfm3Preset) != PFM3_PRESET_SIZE) {
         return false;
     }
 

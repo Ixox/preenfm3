@@ -32,9 +32,6 @@ public:
 
     void createPatchBank(const char* name);
     void savePatch(const struct PFM3File* bank, int patchNumber, Timbre* timbre);
-    void setArpeggiatorPartOfThePreset(uint8_t* pointer) {
-        arpeggiatorPartOfThePreset_ = pointer;
-    }
     void setTimbre(Timbre* timbre) {
         timbre_ = timbre;
     }
@@ -50,7 +47,6 @@ protected:
     bool isCorrectFile(char* name, int size);
 
 private:
-    uint8_t* arpeggiatorPartOfThePreset_;
     Timbre* timbre_;
     char presetName_[13];
     uint32_t lastPatchMagic_;

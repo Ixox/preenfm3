@@ -56,7 +56,6 @@ SynthState::SynthState() {
     fullState_.midiConfigValue[MIDICONFIG_TEST_NOTE] = 60;
     fullState_.midiConfigValue[MIDICONFIG_TEST_VELOCITY] = 120;
     fullState_.midiConfigValue[MIDICONFIG_ENCODER] = 1;
-    fullState_.midiConfigValue[MIDICONFIG_ARPEGGIATOR_IN_PRESET] = 1;
     fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE] = 0;
     fullState_.midiConfigValue[MIDICONFIG_TFT_BACKLIGHT] = 100;
     fullState_.midiConfigValue[MIDICONFIG_ENCODER_PUSH] = 0;

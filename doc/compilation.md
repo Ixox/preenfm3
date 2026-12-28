@@ -473,6 +473,8 @@ Own build tree (`-DPRE_ENFM3_FLASH_1MB=ON -DPRE_ENFM3_SMALL=ON`): `-Os`, `PFM3_N
 cmake --build build --target prod   # or, in build/: make -j14 prod
 ```
 
+The [host tests](../tests/README.md) run first. If one fails, the build stops there and `build/prod/` has no file of this version, so an old one cannot be published by mistake.
+
 The files are collected in `build/prod/`. Each firmware has its own build tree and engine list, so [EngineList.def](../firmware/src/app/engine/EngineList.def) is not used.
 
 | File | Engine list |

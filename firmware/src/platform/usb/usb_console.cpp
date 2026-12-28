@@ -747,7 +747,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 // Console protocol version, reported by both `help` and `status`. A macro
 // rather than a constant so it can be concatenated into the literal below.
-#define PFM3_CONSOLE_VERSION "11"
+#define PFM3_CONSOLE_VERSION "12"
 
 // Sent directly (not via Writer) so sendStr/drainOutput can stream it across
 // several USB task passes; the text lives in flash, no RAM cost.
@@ -785,6 +785,8 @@ static const char kHelp[] = "preenfm3 console " PFM3_CONSOLE_VERSION "\n"
                             "- sdsize  card size, used and free space\n"
                             "- usbbench rx|tx <kb>  USB console throughput test\n"
                             "- usbdrops [reset]  frames lost in the USB audio paths\n"
+                            "- ui button <1-12|19>  press a front-panel button\n"
+                            "- ui encoder <1-6> <ticks>  turn an encoder\n"
                             "- ps / shot  raw screenshot\n"
                             "- pc  compressed screenshot\n"
                             "- send 0x18 (CAN) to cancel a pull/dump/ls/shot\n"
@@ -2869,6 +2871,39 @@ void cmdSeq(char* arg) {
     }
 }
 
+// Front-panel simulation. Buttons are numbered from 1, 19 is Back.
+void cmdUi(char* arg) {
+    char* p = arg;
+    const char* sub = nextWord(p);
+    uint32_t n = 0;
+
+    if (equalIgnoreCase(sub, "button")) {
+        if (nextNumber(p, 1, BUTTON_BACK + 1, &n) && endOfLine(p)) {
+            const int button = (int)n - 1;
+            if (button <= BUTTON_SWITCH_SEQUENCER || button == BUTTON_BACK) {
+                synthState.buttonPressed(button);
+                sendStr("OK\n");
+                return;
+            }
+        }
+    } else if (equalIgnoreCase(sub, "encoder")) {
+        if (nextNumber(p, 1, BUTTON_ENCODER_6 - BUTTON_ENCODER_1 + 1, &n)) {
+            const char* word = nextWord(p);
+            const bool negative = *word == '-';
+            if (negative) {
+                ++word;
+            }
+            uint32_t ticks = 0;
+            if (*word != 0 && parseUintToken(word, &ticks) && *word == 0 && ticks <= 8191 && endOfLine(p)) {
+                synthState.encoderTurned((int)n - 1, negative ? -(int)ticks : (int)ticks);
+                sendStr("OK\n");
+                return;
+            }
+        }
+    }
+    sendStr("ERR usage: ui button <1-12|19> | ui encoder <1-6> <ticks>\n");
+}
+
 void startShot(uint32_t now, bool rle) {
     if (!tud_cdc_connected()) {
         return;
@@ -3189,6 +3224,8 @@ void executeLine() {
         cmdSdSize(arg);
     } else if (strcmp(cmd, "usbbench") == 0) {
         cmdUsbBench(arg);
+    } else if (strcmp(cmd, "ui") == 0) {
+        cmdUi(arg);
     } else if (strcmp(cmd, "param") == 0) {
         if (*arg == 0) {
             sendStr("ERR usage: param set|get ...\n");

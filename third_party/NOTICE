@@ -46,6 +46,14 @@ Hexter -- vendored under firmware/src/app/engine/pfm3/hexter
   Xavier Hosxe. It keeps its GPL-2.0-or-later headers.
 - It is used by the PFM3 engine to convert DX7 patches into PFM3 parameters.
 
+Terminus Font -- glyphs in third_party/fonts
+--------------------------------------------
+- The ASCII glyphs of font_large.c and font_small.c are derived from Terminus
+  Font (ter-u18b and ter-u14n), Copyright (C) 2020 Dimitar Toshkov Zhekov.
+- Both files are under the SIL Open Font License 1.1. The text is in
+  third_party/fonts/LICENSE-Terminus and must come with every copy of the font,
+  including a firmware binary.
+
 Other components
 ----------------
 Other directories under third_party/ retain their own license headers. Refer

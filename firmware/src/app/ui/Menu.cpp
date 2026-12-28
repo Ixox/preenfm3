@@ -450,12 +450,6 @@ const struct MidiConfig midiConfig[]  = {
                 0
         },
         {
-                "Arp in Preset",
-                "arpinpreset2",
-                2,
-                noYes
-        },
-        {
                 "Firmware",
                 "",
                 1,

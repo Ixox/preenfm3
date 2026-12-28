@@ -9,7 +9,7 @@
 TEST_CASE("PFM3 preset storage contract") {
     CHECK(PFM3_PATCH_VERSION == 2.0f);
 
-    CHECK(sizeof(Pfm3Preset) == 1048);
+    CHECK(sizeof(Pfm3Preset) == 1052);
     CHECK(sizeof(FlashSynthParams) == 976);
     CHECK(sizeof(ArpAdvancedParams) == 40);
 

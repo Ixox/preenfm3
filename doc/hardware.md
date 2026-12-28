@@ -307,8 +307,8 @@ Text uses a **composite approach**: background blocks are pre-filled in RGB565, 
 
 | Font | Size | Usage |
 |------|------|-------|
-| `Font_Large` | 11×18 px | Main text; cursor cell is 11×20 |
-| `Font_Small` | 8×12 px | Status bar / labels |
+| `Font_Large` | 10×16 px | Main text, Terminus Bold 18 ([font_large.c](../third_party/fonts/font_large.c)) |
+| `Font_Small` | 8×12 px | Status bar / labels, Terminus 14 ([font_small.c](../third_party/fonts/font_small.c)) |
 
 Rendering pipeline:
 1. UI code calls `print()` / `printSmallChar()`, which enqueue one `TFTAction` per character.

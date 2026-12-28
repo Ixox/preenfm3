@@ -278,12 +278,12 @@ void PreenFMFileType::sortFiles(struct PFM3File* bankFiles, int numberOfFiles) {
                   [this](const struct PFM3File& a, const struct PFM3File& b) { return fsu_->strcmp(a.name, b.name) < 0; });
 }
 
-void PreenFMFileType::convertParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* flashMemory, bool saveArp) {
-    pfm3ParamsToFlash(params, flashMemory, saveArp);
+void PreenFMFileType::convertParamsToFlash(const struct Pfm3Preset* params, struct FlashSynthParams* flashMemory) {
+    pfm3ParamsToFlash(params, flashMemory);
 }
 
-void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams* flashMemory, struct Pfm3Preset* params, bool loadArp) {
-    pfm3FlashToParams(flashMemory, params, loadArp);
+void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams* flashMemory, struct Pfm3Preset* params) {
+    pfm3FlashToParams(flashMemory, params);
 }
 
 int PreenFMFileType::bankBaseLength(const char* bankName) {

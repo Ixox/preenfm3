@@ -30,14 +30,45 @@ find_program(CTEST_EXECUTABLE ctest REQUIRED)
 set(HOST_TESTS_DIR "${CMAKE_BINARY_DIR}/host-tests")
 set(HOST_TESTS_ASAN_DIR "${CMAKE_BINARY_DIR}/host-tests-asan")
 
-add_custom_target(test
+# Shared with the prod target.
+set(RUN_HOST_TESTS
     COMMAND ${CMAKE_COMMAND}
         -S "${CMAKE_SOURCE_DIR}/tests"
         -B "${HOST_TESTS_DIR}"
         -DCMAKE_BUILD_TYPE=Debug
     COMMAND ${CMAKE_COMMAND} --build "${HOST_TESTS_DIR}" --parallel
-    COMMAND "${CTEST_EXECUTABLE}" --test-dir "${HOST_TESTS_DIR}" --output-on-failure
+    COMMAND "${CTEST_EXECUTABLE}" --test-dir "${HOST_TESTS_DIR}" --output-on-failure --parallel 8
+)
+
+add_custom_target(test
+    ${RUN_HOST_TESTS}
     COMMENT "Building and running host tests"
+    USES_TERMINAL
+)
+
+# The synth in a window of the PC, see simulator/README.md.
+add_custom_target(simulator
+    COMMAND ${CMAKE_COMMAND}
+        -S "${CMAKE_SOURCE_DIR}/tests"
+        -B "${CMAKE_BINARY_DIR}/host-simulator"
+        -DCMAKE_BUILD_TYPE=Debug
+        -DBUILD_SIMULATOR=ON
+    COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}/host-simulator" --parallel --target preenfm3_simulator
+    COMMAND "${CMAKE_BINARY_DIR}/host-simulator/simulator/preenfm3_simulator"
+    COMMENT "Building and starting the simulator"
+    USES_TERMINAL
+)
+
+# Rewrites tests/sound/golden with the sound of the current code.
+add_custom_target(test-update-golden
+    COMMAND ${CMAKE_COMMAND}
+        -S "${CMAKE_SOURCE_DIR}/tests"
+        -B "${HOST_TESTS_DIR}"
+        -DCMAKE_BUILD_TYPE=Debug
+    COMMAND ${CMAKE_COMMAND} --build "${HOST_TESTS_DIR}" --parallel
+    COMMAND ${CMAKE_COMMAND} -E env PFM3_UPDATE_GOLDEN=1
+        "${CTEST_EXECUTABLE}" --test-dir "${HOST_TESTS_DIR}" --output-on-failure -R "^sound "
+    COMMENT "Rewriting the sound references"
     USES_TERMINAL
 )
 
@@ -48,7 +79,7 @@ add_custom_target(test-asan
         -DCMAKE_BUILD_TYPE=Debug
         -DENABLE_SANITIZERS=ON
     COMMAND ${CMAKE_COMMAND} --build "${HOST_TESTS_ASAN_DIR}" --parallel
-    COMMAND "${CTEST_EXECUTABLE}" --test-dir "${HOST_TESTS_ASAN_DIR}" --output-on-failure
+    COMMAND "${CTEST_EXECUTABLE}" --test-dir "${HOST_TESTS_ASAN_DIR}" --output-on-failure --parallel 8
     COMMENT "Building and running host tests with ASan/UBSan"
     USES_TERMINAL
 )
@@ -179,7 +210,8 @@ add_custom_target(v3
 
 # ---------------------------------------------------------------------------
 # Production files, each firmware in its own build tree with a fixed engine
-# list, so EngineList.def is not used.
+# list, so EngineList.def is not used. The host tests run first: if one fails,
+# nothing is built and no .bin of this version is left in build/prod.
 #   cmake --build build --target prod
 #   -> build/prod/p3_<version>.bin, _small.bin, _jt8000.bin, p3_boot_<version>.bin
 # ---------------------------------------------------------------------------
@@ -195,6 +227,12 @@ set(PROD_FW "p3_${FIRMWARE_VERSION_FILE}")
 set(PROD_BL "p3_boot_${BOOTLOADER_VERSION_FILE}.bin")
 
 add_custom_target(prod
+    COMMAND ${CMAKE_COMMAND} -E rm -f
+        "${PROD_DIR}/${PROD_FW}.bin"
+        "${PROD_DIR}/${PROD_FW}_small.bin"
+        "${PROD_DIR}/${PROD_FW}_jt8000.bin"
+        "${PROD_DIR}/${PROD_BL}"
+    ${RUN_HOST_TESTS}
     COMMAND ${PROD_CONFIGURE} -B "${PROD_DIR}/full"
         -DPRE_ENFM3_ENGINE_LIST=EngineList_prod.def
     COMMAND ${CMAKE_COMMAND} --build "${PROD_DIR}/full" ${PROD_BUILD}

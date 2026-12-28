@@ -15,6 +15,7 @@ for hardware see [hardware.md](hardware.md).
 | `hardware/` | PCB, control board and 3D case design files |
 | `doc/` | Documentation (hardware, build, design notes) |
 | `cmake/` | CMake toolchain file |
+| `simulator/` | The preenFM3 in a window of the PC, see [its README](../simulator/README.md) |
 | `scripts/` | Helper shell scripts (CubeIDE artefacts, rebuilds) |
 | `build/` | CMake build output (generated, not committed) |
 

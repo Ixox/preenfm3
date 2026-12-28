@@ -431,6 +431,8 @@ A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 | `dump <target>` | - | dump engine params, text blocks or user tables |
 | `param set [timbre] <ord> <step>` | `s` | set one engine or common parameter |
 | `param get [timbre] <ord>` | `g` | get one engine or common parameter |
+| `ui button <1-12\|19>` | - | press a front-panel button (1..6 bottom row, 7 Menu, 8/9 previous/next instrument, 10 Mixer, 11 Edit, 12 Sequencer, 19 Back) |
+| `ui encoder <1-6> <ticks>` | - | turn an encoder by a signed number of ticks |
 | `ls [path]` | `sdls` | list a directory (default: cwd; `sdls` defaults to `0:/samples`) |
 | `cd [path]` | - | change the working directory (`cd` alone: `0:/`) |
 | `pwd` | - | print the working directory |
@@ -1069,7 +1071,7 @@ Example:
 
 ```text
 firmware v1.99
-console version 11
+console version 12
 mode mixer
 timbre 1
 preset Lead Unison
@@ -1149,7 +1151,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 11
+preenfm3 console 12
 - help
 - status
 - stats
@@ -1183,6 +1185,8 @@ preenfm3 console 11
 - sdsize  card size, used and free space
 - usbbench rx|tx <kb>  USB console throughput test
 - usbdrops [reset]  frames lost in the USB audio paths
+- ui button <1-12|19>  press a front-panel button
+- ui encoder <1-6> <ticks>  turn an encoder
 - ps / shot  raw screenshot
 - pc  compressed screenshot
 - send 0x18 (CAN) to cancel a pull/dump/ls/shot

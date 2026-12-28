@@ -26,12 +26,14 @@ extern volatile bool gPfm3ParamTablesValid;
 extern RNG_HandleTypeDef hrng;
 
 /* Unsigned saturation, used by the PFM3 oscillator mix code. */
+#if defined(__arm__)
 #define __USAT(ARG1, ARG2)                                                                                                                 \
     ({                                                                                                                                     \
         uint32_t __RES, __ARG1 = (ARG1);                                                                                                   \
         asm("usat %0, %1, %2" : "=r"(__RES) : "I"(ARG2), "r"(__ARG1));                                                                     \
         __RES;                                                                                                                             \
     })
+#endif
 
 static Pfm3TimbreContext pfm3Contexts[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
 Pfm3TimbreParams Preenfm3Engine::pfm3Params_[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
@@ -267,6 +269,19 @@ void Preenfm3Engine::noteOff(char note) {
         timbre_->lowerNoteReleased_ = true;
     }
 
+    // Notes waiting for a voice stolen from another timbre.
+    for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+        Voice* voice = timbre_->voices_[v];
+        if (unlikely(voice->getPendingTimbre() == timbre_ && pfm3State(voice).pendingNote == note)) {
+            if (timbre_->holdPedal_) {
+                voice->setHoldedByPedal(true);
+            } else {
+                noteOffVoice(voice);
+            }
+            return;
+        }
+    }
+
     // Unison we must check all voices.... (different from noteOn)
     int iNov = pfm3Params().engine1.playMode == PLAY_MODE_MONO ? 1 : (int)timbre_->numberOfVoices_;
     for (int k = 0; k < iNov; k++) {
@@ -274,7 +289,7 @@ void Preenfm3Engine::noteOff(char note) {
         int n = timbre_->voiceNumber_[k];
 
         // Not playing = free CPU
-        if (unlikely(!timbre_->voices_[n]->isPlaying())) {
+        if (unlikely(!timbre_->voices_[n]->isPlaying() || timbre_->voices_[n]->isTransferPending())) {
             continue;
         }
 
@@ -435,6 +450,7 @@ void Preenfm3Engine::noteOnVoiceWithoutPop(Voice* voice, short newNote, float ne
         pfm3State(voice).pendingNoteFrequency = newNoteFrequency;
         pfm3State(voice).phase_ = phase;
         voice->released_ = false;
+        voice->holdedByPedal_ = false;
 
         Pfm3VoiceState& state = pfm3State(voice);
         env_[0].noteOffQuick(&state.envState1_);
@@ -508,6 +524,8 @@ void Preenfm3Engine::noteOnVoice(Voice* voice, short newNote, float newNoteFrequ
 }
 
 void Preenfm3Engine::endNoteOrBeginNextOne(Voice* voice) {
+    // The pedal may already hold the note that starts now: noteOnVoice() clears it.
+    const bool holdedByPedal = voice->holdedByPedal_;
     if (pfm3State(voice).newNotePending) {
         if (voice->pendingTimbre_ != nullptr) {
             pfm3State(voice).newNotePending = false;
@@ -520,6 +538,7 @@ void Preenfm3Engine::endNoteOrBeginNextOne(Voice* voice) {
                         pfm3State(voice).pendingNoteVelocity, voice->index_, pfm3State(voice).phase_);
             pfm3State(voice).noteAlreadyFinished = 1;
         }
+        voice->holdedByPedal_ = holdedByPedal;
     } else {
         voice->playing_ = false;
         voice->released_ = false;
@@ -627,7 +646,11 @@ void Preenfm3Engine::noteOffVoice(Voice* voice) {
     if (unlikely(!voice->playing_)) {
         return;
     }
-    if (likely(!pfm3State(voice).newNotePending)) {
+    // Stolen by another timbre: only that timbre can release the coming note.
+    if (unlikely(voice->pendingTimbre_ != nullptr && voice->pendingTimbre_ != timbre_)) {
+        return;
+    }
+    if (likely(!pfm3State(voice).newNotePending && voice->pendingTimbre_ == nullptr)) {
         if (pfm3State(voice).newNotePlayed) {
             pfm3State(voice).noteAlreadyFinished = 1;
             return;
@@ -646,7 +669,7 @@ void Preenfm3Engine::noteOffVoice(Voice* voice) {
 
         lfoNoteOff(voice);
     } else {
-        pfm3State(voice).pendingNote += 128;
+        pfm3State(voice).pendingNote |= 128;
     }
 }
 
@@ -704,6 +727,7 @@ void Preenfm3Engine::completeVoiceTransfer(Voice* voice, int poolIndex, VoicePoo
     uint8_t velocity = (uint8_t)state.pendingNoteVelocity;
     float noteFrequency = state.pendingNoteFrequency;
     float phase = state.phase_;
+    const bool holdedByPedal = voice->holdedByPedal_;
 
     timbre_->dropVoiceToPool(poolIndex);
     if (!target->adoptVoiceFromPool(voice, poolIndex)) {
@@ -717,6 +741,7 @@ void Preenfm3Engine::completeVoiceTransfer(Voice* voice, int poolIndex, VoicePoo
     voice->pendingTimbre_ = nullptr;
     voice->transferReady_ = false;
     target->startVoiceAfterTransfer(voice, note, noteFrequency, velocity, phase, alreadyOff);
+    voice->holdedByPedal_ = holdedByPedal;
 }
 
 void Preenfm3Engine::resetPfm3VoiceState(Voice* voice) {

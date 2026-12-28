@@ -31,6 +31,9 @@ cmake --build build -j"$(nproc)"
   because the ARM include paths are not configured: `stm32h7xx_hal.h` /
   `Common.h` not found, unknown `uint8_t`, `fatfs/integer.h` typedef
   redefinition, incomplete types. Ignore them.
+- After a change in `firmware/`, run `cmake --build build --target test`: it runs
+  the synth on the PC. See `tests/README.md`. Do not run `test-update-golden`
+  unless the change of sound is wanted by the user.
 - After a successful build, check the memory report; DTCMRAM and RAM_D1 are
   tight (both > 85% used).
 - Don't flash except if the user tells you too. In this case use : 
@@ -43,9 +46,12 @@ cmake --build build -j"$(nproc)"
 instead of a screenshot when you only need position/state (`--json`, `--raw`
 also available).
 
+To see a screen without the device, use the simulator with `--headless` and
+`--screenshot`, always with `--sd` and a temporary folder. See `simulator/README.md`.
+
 To navigate the UI, use `doc/navigation_page_tree.md`: it maps every page,
 button, state and encoder slot for DX7/PFM3/909, with quick button recipes. Drive
-it with `scripts/navigationn_press_button.sh <1-12>` — no need to read the
+it with `scripts/ui_simulation.sh <1-12>` — no need to read the
 editor code to find a page or reach a given state.
 
 Typical output:
@@ -146,6 +152,8 @@ visual debugging.
 - `doc/improvements.md` — known issues and planned work.
 - `doc/usb_audio.md` — USB audio capture (UAC2) design and wiring.
 - `doc/tiny_usb_port.md` — TinyUSB port record (firmware + bootloader).
+- `tests/README.md` — host tests: how to run them, add one, update the sound
+  references.
 - `doc/navigation_page_tree.md` — UI navigation map (pages, buttons, states,
   recipes); use it instead of reading the editor code to drive the device.
 - Keep `doc/dx7_engine.md` up to date when changing DX7 behaviour.

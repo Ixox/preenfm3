@@ -601,7 +601,6 @@ void dependencyInjection() {
     synthState.propagateAfterNewMixerLoad();
 
     // To call after config loaded
-    sdCard.getPatchBank()->setArpeggiatorPartOfThePreset(&synthState.fullState_.midiConfigValue[MIDICONFIG_ARPEGGIATOR_IN_PRESET]);
     displayMixer.setReverbParamVisible(synthState.fullState_.midiConfigValue[MIDICONFIG_REVERB_PARAMS] > 0);
 }
 
