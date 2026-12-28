@@ -386,7 +386,7 @@ the engine). Names already exist as `sampParamName()`
 — move or mirror that switch into `consoleParamName()`, do not duplicate the
 strings. `consoleParamValue()` reads `params_`; the generic write path is
 `PreenSampEngine::engineParamChanged`
-([PreenSampEngine.cpp:478](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L478)).
+([PreenSampEngine.cpp:912](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L912)).
 
 ### DX7 — 150 parameters
 

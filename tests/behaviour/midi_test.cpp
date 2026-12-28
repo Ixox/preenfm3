@@ -4,6 +4,7 @@
 
 #include "AudioAnalysis.h"
 #include "Menu.h"
+#include "SynthEngineFactory.h"
 #include "SynthHarness.h"
 
 TEST_CASE("midi: a note only reaches the timbre of its channel") {
@@ -52,6 +53,41 @@ TEST_CASE("midi: sustain pedal") {
     h.cc(64, 0);
     h.render(50);
     CHECK(h.heldVoices(0) == 0);
+}
+
+TEST_CASE("midi: sustain pedal on PreenSamp") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    h.cc(64, 127);
+    h.noteOn(69);
+    h.render(50);
+    h.noteOff(69);
+    h.render(500);
+    CHECK(h.isNoteHeld(0, 69));
+    h.cc(64, 0);
+    h.render(50);
+    CHECK(h.heldVoices(0) == 0);
+}
+
+TEST_CASE("midi: pitch bend on PreenSamp") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    // A very short loop is a steady tone.
+    SynthEngine* engine = SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, 0);
+    engine->engineParamChanged(6, 0, 0, 56);
+    h.noteOn(69);
+    h.render(200);
+    h.clearAudio();
+    h.render(300);
+    // 16 kHz sample, 56 frames.
+    const double plain = measurePitch(h.mono(), kSampleRate, 16000.0 / 56.0);
+    CHECK(std::fabs(cents(plain, 16000.0 / 56.0)) < 5.0);
+
+    h.midi({0xE0, 0x7F, 0x7F});
+    h.render(200);
+    h.clearAudio();
+    h.render(300);
+    CHECK(std::fabs(cents(measurePitch(h.mono(), kSampleRate, plain * 1.1225), plain) - 200.0) < 5.0);
 }
 
 TEST_CASE("midi: pitch bend moves the pitch and comes back") {

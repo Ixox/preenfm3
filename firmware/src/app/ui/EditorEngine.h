@@ -154,6 +154,11 @@ public:
     virtual int getCommonPage(int page) const {
         return COMMON_PAGE_NONE;
     }
+    // Page shown when leaving `page`: -1 is the engine main page.
+    virtual int getParentPage(int page) const {
+        (void)page;
+        return -1;
+    }
     // Type of bottom-row selector for `button`, if any.
     virtual EditorSelectorKind selectorKind(int button) const {
         (void)button;

@@ -2,6 +2,7 @@
 // EngineList_host.def is enough to run these on a new engine.
 #include "doctest.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -10,8 +11,18 @@
 #include "FminiParams.h"
 #include "Jp8000ParamTable.h"
 #include "Pfm3Param.h"
+#include "Synth.h"
 #include "SynthEngineFactory.h"
 #include "SynthHarness.h"
+#include "engine/preensamp/PreenSampAnalysis.h"
+#include "engine/preensamp/PreenSampDefaultSample.h"
+#include "engine/preensamp/PreenSampParams.h"
+#include "engine/preensamp/PreenSampRecorder.h"
+#include "engine/preensamp/PreenSampSample.h"
+#include "usb_audio.h"
+#include "record_input.h"
+
+extern Synth synth;
 
 // The bass drum of the 909, a plain note for the others.
 static int testNote(SynthEngineType engine) {
@@ -263,4 +274,1714 @@ TEST_CASE("pitch: BYOS") {
 TEST_CASE("engine PFM3: the parameter tables are valid") {
     SynthHarness h;
     CHECK(pfm3ValidateTables());
+}
+
+// ---------------------------------------------------------------------------
+// PreenSamp: velocity and FX1 modulation
+// ---------------------------------------------------------------------------
+
+static SynthEngine* preenSamp() {
+    return SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, 0);
+}
+
+static const PreenSampModParams& preenSampMod() {
+    return ((const PreenSampPatch*)preenSamp()->getPatchMemory())->mod;
+}
+
+static void setSamp(int id, int value) {
+    preenSamp()->engineParamChanged(id, 0, 0, (float)value);
+}
+
+// A steady tone: a very short loop.
+static void steadyTone(SynthHarness& h) {
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    setSamp(5, 4507); // start, in a loud part
+    setSamp(6, 4564); // end
+    h.render(500);    // the new start is loaded 300 ms later
+}
+
+// Without the constant part: a closed low-pass keeps its last value.
+static double rms(const std::vector<float>& audio) {
+    double sum = 0.0;
+    double square = 0.0;
+    for (float s : audio) {
+        sum += s;
+        square += (double)s * s;
+    }
+    const double mean = sum / (double)audio.size();
+    return std::sqrt(square / (double)audio.size() - mean * mean);
+}
+
+static double levelOver(SynthHarness& h, double ms) {
+    h.clearAudio();
+    h.render(ms);
+    return rms(h.mono());
+}
+
+static double levelAtVelocity(SynthHarness& h, int velocity) {
+    h.noteOn(69, velocity);
+    h.render(50);
+    const double level = levelOver(h, 200);
+    h.noteOff(69);
+    h.render(500);
+    return level;
+}
+
+TEST_CASE("PreenSamp: velocity") {
+    SynthHarness h;
+    steadyTone(h);
+    CHECK(levelAtVelocity(h, 32) == doctest::Approx(levelAtVelocity(h, 127)).epsilon(0.01));
+    setSamp(PREENSAMP_PARAM_VELO, 127);
+    CHECK(levelAtVelocity(h, 32) / levelAtVelocity(h, 127) == doctest::Approx(32.0 / 127.0).epsilon(0.03));
+}
+
+// A closed low-pass lets the tone through only when a modulation opens it.
+static void closedFilter(float cutoff) {
+    EffectRowParams& fx1 = synth.getTimbre(0)->sharedParams().effect1;
+    fx1.type = FILTER_LP;
+    fx1.param1 = cutoff;
+    fx1.param2 = 0.0f;
+    fx1.param3 = 1.0f;
+}
+
+TEST_CASE("PreenSamp: env 2 opens and closes the filter") {
+    SynthHarness h;
+    steadyTone(h);
+    closedFilter(0.0f);
+    h.noteOn(69);
+    h.render(100);
+    const double closed = levelOver(h, 100);
+
+    // Attack about 1.6 s, then full sustain.
+    setSamp(PREENSAMP_PARAM_ENV2_ATTACK, 50);
+    setSamp(PREENSAMP_PARAM_ENV2_SUSTAIN, 127);
+    setSamp(PREENSAMP_PARAM_ENV2_AMOUNT, 100);
+    h.noteOff(69);
+    h.render(500);
+    h.noteOn(69);
+    h.render(100);
+    const double early = levelOver(h, 100);
+    h.render(1700);
+    const double open = levelOver(h, 100);
+    CHECK(open > 0.01);
+    CHECK(early < open * 0.5);
+    CHECK(closed < open * 0.05);
+    CHECK(h.allFinite());
+
+    // A negative amount closes an open filter and keeps it closed.
+    closedFilter(0.5f);
+    setSamp(PREENSAMP_PARAM_ENV2_AMOUNT, -100);
+    h.render(200);
+    CHECK(levelOver(h, 100) < open * 0.05);
+}
+
+TEST_CASE("PreenSamp: LFO moves the filter at its speed") {
+    SynthHarness h;
+    steadyTone(h);
+    closedFilter(0.1f);
+    setSamp(PREENSAMP_PARAM_LFO_SHAPE, PREENSAMP_LFO_SQUARE);
+    setSamp(PREENSAMP_PARAM_LFO_SYNC, 1);
+    setSamp(PREENSAMP_PARAM_LFO_SPEED, sampLfoSpeedForDivision(4)); // a quarter note
+    setSamp(PREENSAMP_PARAM_LFO_RESTART, 1);
+    setSamp(PREENSAMP_PARAM_LFO_AMOUNT, 80);
+    // No clock received: 120 BPM, so 250 ms open then 250 ms closed.
+    h.noteOn(69);
+    h.render(100);
+    for (int cycle = 0; cycle < 4; cycle++) {
+        const double open = levelOver(h, 50);
+        h.render(200);
+        const double closed = levelOver(h, 50);
+        h.render(200);
+        CHECK(open > 0.01);
+        CHECK(closed < open * 0.1);
+    }
+
+    // With a clock at 60 BPM a quarter note lasts one second.
+    h.noteOff(69);
+    h.midi({0xFA});
+    for (int tick = 0; tick < 96; tick++) {
+        h.midi({0xF8});
+        h.render(1000.0 / 24.0);
+    }
+    h.noteOn(69);
+    h.render(350);
+    CHECK(levelOver(h, 50) > 0.01); // would be closed at 120 BPM
+    h.render(300);
+    CHECK(levelOver(h, 50) < 0.005);
+}
+
+TEST_CASE("PreenSamp: the modulation is saved, and absent from older presets") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    for (int id = PREENSAMP_PARAM_VELO; id < PREENSAMP_PARAM_LAST; id++) {
+        setSamp(id, sampModMax(id));
+    }
+    setSamp(PREENSAMP_PARAM_LFO_AMOUNT, -42);
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0, sizeof(blob));
+    const uint32_t magic = preenSamp()->getStorageMagic();
+    const uint32_t size = preenSamp()->getStorageBlob(blob, sizeof(blob), shared);
+    REQUIRE(size > sizeof(PreenSampModParams));
+
+    preenSamp()->initNewPreset();
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(preenSampMod().lfoAmount == -42);
+    CHECK(preenSampMod().env2Amount == 100);
+    CHECK(preenSampMod().velo == 127);
+    CHECK(preenSampMod().lfoShape == PREENSAMP_LFO_RANDOM);
+
+    // An older preset ends before the block; the slot holds anything after it.
+    memset(blob + size - sizeof(PreenSampTuning) - sizeof(PreenSampPositions) - sizeof(PreenSampModParams), 0x5A, sizeof(PreenSampModParams));
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(preenSampMod().lfoAmount == 0);
+    CHECK(preenSampMod().env2Amount == 0);
+    CHECK(preenSampMod().velo == 0);
+}
+
+TEST_CASE("PreenSamp: the loop crossfade is saved") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    const uint32_t magic = preenSamp()->getStorageMagic();
+    const PreenSampParams* params = (const PreenSampParams*)preenSamp()->getPatchMemory();
+
+    setSamp(7, 0);
+    memset(blob, 0, sizeof(blob));
+    const uint32_t size = preenSamp()->getStorageBlob(blob, sizeof(blob), shared);
+    preenSamp()->initNewPreset();
+    CHECK(params->xfade == 1);
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(params->xfade == 0);
+
+    // Every length is saved. The older firmwares only knew 0 and 1.
+    for (int xfade = 0; xfade < PREENSAMP_XFADE_COUNT; xfade++) {
+        setSamp(7, xfade);
+        REQUIRE(preenSamp()->getStorageBlob(blob, sizeof(blob), shared) == size);
+        preenSamp()->initNewPreset();
+        REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+        CHECK(params->xfade == xfade);
+    }
+    CHECK(sampXfadeFrames(1) == 256);
+
+    // An older preset did not save it: always on.
+    memset(blob + size - sizeof(PreenSampTuning) - sizeof(PreenSampPositions) - sizeof(PreenSampModParams), 0, sizeof(PreenSampModParams));
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(params->xfade == 1);
+}
+
+// Plays one voice from `start` to `end` then from `loopStart`, and reads the card
+// every `framesPerPass`. Returns the frames that were not there when needed. With
+// `edits`, the loop is moved now and then, and has 6000 frames to recover.
+static int missingFrames(uint32_t start, uint32_t loopStart, uint32_t end, uint32_t framesPerPass,
+                         std::mt19937* edits = nullptr, int xfade = PREENSAMP_XFADE_256) {
+    uint32_t applied = 0;
+    sampMarkPreloadDirty(0, start, 0);
+    sampMaintenanceTask(0, 1000, applied);
+    const int v = sampVoiceAcquire(0);
+    REQUIRE(v >= 0);
+    sampVoiceReset(v, start);
+    PreenSampVoiceState& voice = sampVoice(v);
+
+    const uint32_t frames = preensampDefaultSample_Frames;
+    const uint32_t first = sampData(0).streaming ? 0 : sampData(0).preloadStart;
+    PreenSampLoop loop = sampPlayedLoop(loopStart, end, first, frames, xfade, PREENSAMP_STREAM_HALF);
+    int missing = 0;
+    uint32_t recovering = 0;
+    auto read = [&](uint32_t frame) {
+        int16_t value = 0;
+        int16_t right = 0;
+        if (!sampReadFrame(v, frame, value, right) || right != value ||
+            value != preensampDefaultSample_Table[preensampDefaultSample_Data[frame]]) {
+            missing += recovering == 0 ? 1 : 0;
+        }
+    };
+    uint32_t head = start;
+    for (uint32_t n = 0; n < 60000; n++) {
+        read(head);
+        if (head >= loop.end - loop.fade) {
+            // The other side of the crossfade. What is before the start is not there
+            // until the first read of the card.
+            const uint32_t frame = loop.start + head - (loop.end - loop.fade);
+            if (frame >= start || n >= framesPerPass) {
+                read(frame);
+            }
+        }
+        head++;
+        recovering -= recovering > 0 ? 1 : 0;
+        if (edits != nullptr && n % 14000 == 13999) {
+            loopStart = start + (*edits)() % (preensampDefaultSample_Frames - 1 - start);
+            end = loopStart + 1 + (*edits)() % (preensampDefaultSample_Frames - 1 - loopStart);
+            loop = sampPlayedLoop(loopStart, end, first, frames, xfade, PREENSAMP_STREAM_HALF);
+            recovering = 6000;
+            if (head >= loop.end) {
+                head = loopStart;
+            }
+        } else if (head >= loop.end) {
+            head -= loop.end - loop.start - loop.fade;
+        }
+        voice.playFrame = head;
+        voice.loopStart = loop.start;
+        voice.loopEnd = loop.end;
+        voice.loopActive = true;
+        if (n % framesPerPass == framesPerPass - 1) {
+            sampStreamTask();
+        }
+    }
+    sampVoiceRelease(v);
+    return missing;
+}
+
+TEST_CASE("PreenSamp: the loop start is always read in time") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    const uint32_t frames = preensampDefaultSample_Frames;
+
+    // Around the sizes of the buffers.
+    const uint32_t sizes[] = {1, 2, 255, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 4100, 6145, 8193};
+    for (uint32_t attack : sizes) {
+        for (uint32_t loop : sizes) {
+            CAPTURE(attack);
+            CAPTURE(loop);
+            for (int xfade = 0; xfade < PREENSAMP_XFADE_COUNT; xfade++) {
+                CAPTURE(xfade);
+                CHECK(missingFrames(100, 100 + attack, 100 + attack + loop, 400, nullptr, xfade) == 0);
+            }
+        }
+    }
+    std::mt19937 random(1);
+    for (int i = 0; i < 200; i++) {
+        const uint32_t start = random() % (frames - 2);
+        const uint32_t loopStart = start + random() % (frames - 1 - start);
+        const uint32_t end = loopStart + 1 + random() % (frames - 1 - loopStart);
+        CAPTURE(start);
+        CAPTURE(loopStart);
+        CAPTURE(end);
+        CHECK(missingFrames(start, loopStart, end, 32 + random() % 400, nullptr, i % PREENSAMP_XFADE_COUNT) == 0);
+        CHECK(missingFrames(start, loopStart, end, 32 + random() % 400, &random, i % PREENSAMP_XFADE_COUNT) == 0);
+    }
+}
+
+TEST_CASE("PreenSamp: the loop repeats from the loop start") {
+    const uint32_t loopStart = 9000;
+    const uint32_t loopLen = 112;
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    setSamp(3, 0);
+    setSamp(6, loopStart + loopLen);
+    setSamp(PREENSAMP_PARAM_LOOP_START, loopStart);
+    h.noteOn(69, 100);
+    h.render(20);
+    CHECK(levelOver(h, 300) > 0.01); // the attack
+    h.render(500);
+
+    // The crossfade does not make the loop shorter.
+    const double period = loopLen * 47916.0 / preensampDefaultSample_Rate;
+    h.clearAudio();
+    h.render(300);
+    const std::vector<float> audio = h.mono();
+    double difference = 0.0;
+    double sum = 0.0;
+    for (size_t i = 0; i + 1 + (size_t)period < audio.size(); i++) {
+        const size_t j = i + (size_t)period;
+        const double f = period - (double)(size_t)period;
+        difference += std::fabs(audio[j] * (1.0 - f) + audio[j + 1] * f - audio[i]);
+        sum += std::fabs(audio[i]);
+    }
+    CHECK(sum > 0.0);
+    CHECK(difference < 0.05 * sum);
+}
+
+TEST_CASE("PreenSamp: the crossfade keeps the length of the loop") {
+    const uint32_t frames = 20000;
+    std::mt19937 random(3);
+    for (int i = 0; i < 20000; i++) {
+        const uint32_t start = random() % (i % 2 ? frames - 1 : 1500);
+        const uint32_t end = i % 3 ? start + 1 + random() % (frames - start) : frames;
+        const int xfade = (int)(random() % PREENSAMP_XFADE_COUNT);
+        const PreenSampLoop loop = sampPlayedLoop(start, end, 0, frames, xfade, PREENSAMP_STREAM_HALF);
+        CAPTURE(start);
+        CAPTURE(end);
+        CAPTURE(xfade);
+        REQUIRE(loop.end <= frames);
+        REQUIRE(loop.start <= start);
+        REQUIRE(loop.end >= end);
+        REQUIRE(loop.fade <= sampXfadeFrames(xfade));
+        REQUIRE(2 * loop.fade <= loop.end - loop.start);
+        // Only a loop of almost the whole file has nothing to take the fade from.
+        if (start + (frames - end) >= PREENSAMP_XFADE_MIN_FRAMES) {
+            REQUIRE(loop.end - loop.start - loop.fade == end - start);
+        }
+    }
+    const PreenSampLoop whole = sampPlayedLoop(0, frames, 0, frames, PREENSAMP_XFADE_256, PREENSAMP_STREAM_HALF);
+    CHECK(whole.start == 0);
+    CHECK(whole.end == frames);
+    CHECK(whole.fade == 256);
+    const PreenSampLoop longest = sampPlayedLoop(5000, 5000 + 4 * 2048 - 1024, 0, frames, PREENSAMP_XFADE_1024,
+                                                  PREENSAMP_STREAM_HALF);
+    CHECK(longest.fade == 1024);
+}
+
+// Lowest and highest level, over 5 ms, of a note held for a second.
+static void levelRange(SynthHarness& h, double& low, double& high) {
+    h.noteOn(69, 100);
+    h.render(700);
+    h.clearAudio();
+    h.render(1500);
+    const std::vector<float> audio = h.mono();
+    low = 1e9;
+    high = 0.0;
+    const size_t window = 240;
+    for (size_t i = 0; i + window <= audio.size(); i += window) {
+        double sum = 0.0;
+        for (size_t k = 0; k < window; k++) {
+            sum += audio[i + k] * audio[i + k];
+        }
+        low = std::min(low, std::sqrt(sum / window));
+        high = std::max(high, std::sqrt(sum / window));
+    }
+    h.noteOff(69);
+}
+
+TEST_CASE("PreenSamp: the crossfade does not change the level of a steady sound") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    setSamp(3, 0);
+    // The loop whose sides are the most alike.
+    uint32_t loopStart = 0;
+    uint32_t end = 0;
+    float best = 0.0f;
+    for (uint32_t e = 3000; e < 18000; e += 100) {
+        uint32_t found = 0;
+        if (sampFindLoopStart(0, 0, e - 800, e, found)) {
+            const float correlation = sampFadeCorrelation(0, e - 256, found - 256, 256);
+            if (correlation > best) {
+                best = correlation;
+                loopStart = found;
+                end = e;
+            }
+        }
+    }
+    CHECK(best > 0.6f);
+    CHECK_FALSE(sampInSamplerMode());
+    setSamp(6, end);
+    setSamp(PREENSAMP_PARAM_LOOP_START, loopStart);
+
+    double low = 0.0;
+    double high = 0.0;
+    setSamp(7, PREENSAMP_XFADE_OFF);
+    levelRange(h, low, high);
+    const double plain = high;
+    for (int xfade = 1; xfade < PREENSAMP_XFADE_COUNT; xfade++) {
+        CAPTURE(xfade);
+        setSamp(7, xfade);
+        levelRange(h, low, high);
+        CHECK(low > 0.01);
+        MESSAGE("correlation " << best << ", dB above the loop without crossfade: " << 20.0 * std::log10(high / plain));
+        CHECK(20.0 * std::log10(high / plain) < 0.5);
+    }
+}
+
+TEST_CASE("PreenSamp: Snap finds the place in phase") {
+    int16_t target[1024];
+    int16_t data[3072];
+    auto wave = [](double frame) {
+        const double x = 2.0 * 3.14159265358979 * frame / 100.0;
+        return (int16_t)(8000.0 * std::sin(x) + 4000.0 * std::sin(2.0 * x + 1.0));
+    };
+    for (int i = 0; i < 1024; i++) {
+        target[i] = wave(i + 20);
+    }
+    for (int i = 0; i < 3072; i++) {
+        data[i] = wave(i);
+    }
+    CHECK(sampFindMatch(target, data, 1024, 2049, 1024) == 1020); // the nearest
+    CHECK(sampFindMatch(target, data, 1024, 2049, 1020) == 1020);
+    CHECK(sampFindMatch(target, data, 1024, 2049, 0) == 20);
+    CHECK(sampFindMatch(target, data + 65, 128, 10, 5) == -1); // out of reach
+
+    std::mt19937 random(5);
+    for (int i = 0; i < 3072; i++) {
+        data[i] = (int16_t)(random() % 16000) - 8000;
+    }
+    CHECK(sampFindMatch(target, data, 1024, 2049, 1024) == -1);
+    memset(target, 0, sizeof(target));
+    memset(data, 0, sizeof(data));
+    CHECK(sampFindMatch(target, data, 1024, 2049, 1024) == -1); // silence
+}
+
+TEST_CASE("PreenSamp: Snap stays between the markers") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    const uint32_t frames = preensampDefaultSample_Frames;
+    std::mt19937 random(6);
+    int matches = 0;
+    for (int i = 0; i < 300; i++) {
+        const uint32_t start = random() % (frames - 2);
+        const uint32_t loopStart = start + random() % (frames - 1 - start);
+        const uint32_t end = i % 4 ? loopStart + 1 + random() % (frames - loopStart) : frames;
+        uint32_t found = 0;
+        if (sampFindLoopStart(0, start, loopStart, end, found)) {
+            matches++;
+            REQUIRE(found >= start);
+            REQUIRE(found < end);
+            REQUIRE(std::abs((int)found - (int)loopStart) <= 1024);
+        }
+        REQUIRE_FALSE(sampInSamplerMode());
+    }
+    CHECK(matches > 0);
+}
+
+static PreenSampPatch& sampPatch(int timbre) {
+    return *(PreenSampPatch*)SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, timbre)->getPatchMemory();
+}
+
+// Every timbre that can play has its preload buffers, two in stereo, and shares none.
+static void checkPreloads() {
+    std::vector<const int16_t*> used;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CAPTURE(t);
+        if (!sampHasPlace(t)) {
+            continue;
+        }
+        const PreenSampSample& sample = sampData(t);
+        if (sampTimbreUsesEngine(t)) {
+            const bool canPlay = synthState.mixerState_.instrumentState_[t].numberOfVoices > 0;
+            const bool stereo = SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, t)->placesPerVoice() == 2;
+            REQUIRE((sample.preload != nullptr) == canPlay);
+            REQUIRE((sample.preloadRight != nullptr) == (canPlay && stereo));
+            REQUIRE((sample.preloadFrames > 0) == canPlay);
+        }
+        for (const int16_t* buffer : {sample.preload, sample.preloadRight}) {
+            if (buffer != nullptr) {
+                REQUIRE(std::find(used.begin(), used.end(), buffer) == used.end());
+                used.push_back(buffer);
+            }
+        }
+        for (uint32_t i = 0; sample.preload != nullptr && i < sample.preloadFrames; i++) {
+            int16_t left = 0;
+            int16_t right = 0;
+            const uint32_t frame = sample.preloadStart + i;
+            const bool stereo = sample.preloadRight != nullptr;
+            // A few places only: each read is a seek.
+            if (i % 97 == 0 && sampReadBlock(t, frame, &left, 1, stereo ? &right : nullptr) == 1) {
+                REQUIRE(sample.preload[i] == left);
+                REQUIRE((!stereo || sample.preloadRight[i] == right));
+            }
+        }
+    }
+    REQUIRE(used.size() <= PREENSAMP_MAX_VOICES);
+}
+
+// Every timbre that uses PreenSamp holds its own loaded sample, ready at its start marker.
+static void checkPlaces() {
+    int places = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CAPTURE(t);
+        places += sampHasPlace(t) ? 1 : 0;
+        if (!sampTimbreUsesEngine(t)) {
+            continue;
+        }
+        const PreenSampSample& sample = sampData(t);
+        REQUIRE(sampHasPlace(t));
+        REQUIRE(sample.loaded);
+        REQUIRE(sample.preloadStart == sampPatch(t).pos.start);
+    }
+    REQUIRE(places <= PREENSAMP_PLACES);
+    checkPreloads();
+}
+
+static double levelOfNote(SynthHarness& h, int timbre) {
+    h.noteOn(69, 100, timbre + 1);
+    h.render(50);
+    const double level = levelOver(h, 200);
+    h.noteOff(69, timbre + 1);
+    h.render(500);
+    return level;
+}
+
+TEST_CASE("PreenSamp: the samples follow the engines") {
+    SynthHarness h;
+    // No more PreenSamp than places.
+    CHECK(SynthEngineFactory::maxInstances(SYNTH_ENGINE_PREENSAMP) == PREENSAMP_PLACES);
+
+    // The two last timbres, which had no place at boot, with two others.
+    const int first[] = {0, 1, 4, 5};
+    for (int t : first) {
+        h.setEngine(t, SYNTH_ENGINE_PREENSAMP);
+        SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, t)->engineParamChanged(5, 0, 0, 4000.0f + 100.0f * t);
+    }
+    h.render(500);
+    checkPlaces();
+    for (int t : first) {
+        CAPTURE(t);
+        CHECK(levelOfNote(h, t) > 0.01);
+    }
+
+    // One goes to another engine, and its place to another timbre.
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    h.render(20);
+    CHECK(sampHasPlace(0)); // not needed yet
+    h.setEngine(2, SYNTH_ENGINE_PREENSAMP);
+    h.render(500);
+    checkPlaces();
+    CHECK_FALSE(sampHasPlace(0));
+    CHECK(levelOfNote(h, 2) > 0.01);
+
+    h.setEngine(2, SYNTH_ENGINE_PFM3);
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    h.render(500);
+    checkPlaces();
+    CHECK(levelOfNote(h, 0) > 0.01);
+
+    // A timbre without a voice keeps its place.
+    h.setMixerValue(5, MIXER_VALUE_NUMBER_OF_VOICES, 0);
+    h.render(500);
+    checkPlaces();
+    CHECK(sampPatch(5).pos.start == 4500);
+}
+
+TEST_CASE("PreenSamp: a timbre without a place keeps the name of its sample") {
+    SynthHarness h;
+    for (int t = 0; t < 4; t++) {
+        h.setEngine(t, SYNTH_ENGINE_PREENSAMP);
+    }
+    h.render(500);
+    REQUIRE_FALSE(sampHasPlace(5));
+    CHECK(sampLoadWav(5, "0:/samples/KICK.WAV"));
+    CHECK(std::string(sampLoadedSampleName(5)) == "KICK.WAV");
+    CHECK_FALSE(sampData(5).loaded);
+
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0, sizeof(blob));
+    const uint32_t size = SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, 5)->getStorageBlob(blob, sizeof(blob), shared);
+    CHECK(std::string((const char*)blob, size).find("KICK.WAV") != std::string::npos);
+
+    // There is no such file on the card: the built-in sample instead.
+    synthState.mixerState_.instrumentState_[0].engine = SYNTH_ENGINE_PFM3;
+    synth.getTimbre(0)->setEngine(SYNTH_ENGINE_PFM3);
+    synthState.mixerState_.instrumentState_[5].engine = SYNTH_ENGINE_PREENSAMP;
+    synth.getTimbre(5)->setEngine(SYNTH_ENGINE_PREENSAMP);
+    h.setMixerValue(5, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    h.render(500);
+    checkPlaces();
+    CHECK(levelOfNote(h, 5) > 0.01);
+}
+
+TEST_CASE("PreenSamp: voices and engines changed at random") {
+    SynthHarness h;
+    std::mt19937 random(7);
+    for (int i = 0; i < 400; i++) {
+        const int t = random() % NUMBER_OF_TIMBRES;
+        CAPTURE(i);
+        int users = 0;
+        for (int k = 0; k < NUMBER_OF_TIMBRES; k++) {
+            users += sampTimbreUsesEngine(k) ? 1 : 0;
+        }
+        switch (random() % 5) {
+        case 0:
+            h.setEngine(t, SYNTH_ENGINE_PFM3);
+            break;
+        case 1:
+        case 2:
+            if (users < PREENSAMP_PLACES) {
+                h.setEngine(t, SYNTH_ENGINE_PREENSAMP);
+            }
+            break;
+        case 3:
+            SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, t)->engineParamChanged(5, 0, 0, (float)(random() % 15000));
+            break;
+        default:
+            h.setMixerValue(t, MIXER_VALUE_NUMBER_OF_VOICES,
+                            (float)(random() % (synth.getTimbre(t)->getEngineMaxVoices() + 1)));
+            break;
+        }
+        // Notes during the changes.
+        for (int n = 0; n < 4; n++) {
+            h.noteOn(60 + random() % 20, 100, 1 + random() % NUMBER_OF_TIMBRES);
+        }
+        h.render(random() % 30);
+        if (i % 5 == 0) {
+            h.render(400);
+            checkPlaces();
+        }
+        REQUIRE(h.allFinite());
+        h.clearAudio();
+    }
+}
+
+// In fake_fatfs.cpp.
+void fakeCardSetSample(const std::string& name, const std::vector<uint8_t>& data);
+extern "C" volatile uint32_t audioStreamMissCount;
+
+// A 16-bit 32 kHz file. `value` gives the sample of a channel at a frame.
+template <typename Value>
+static std::vector<uint8_t> wavFile(int channels, uint32_t frames, Value value) {
+    std::vector<uint8_t> wav;
+    auto put = [&](uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; i++) {
+            wav.push_back((uint8_t)(v >> (8 * i)));
+        }
+    };
+    const uint32_t size = frames * channels * 2;
+    put(0x46464952, 4); // RIFF
+    put(36 + size, 4);
+    put(0x45564157, 4); // WAVE
+    put(0x20746D66, 4); // fmt
+    put(16, 4);
+    put(1, 2);
+    put(channels, 2);
+    put(32000, 4);
+    put(32000 * channels * 2, 4);
+    put(channels * 2, 2);
+    put(16, 2);
+    put(0x61746164, 4); // data
+    put(size, 4);
+    for (uint32_t i = 0; i < frames; i++) {
+        for (int c = 0; c < channels; c++) {
+            put((uint16_t)(int16_t)value(i, c), 2);
+        }
+    }
+    return wav;
+}
+
+static SynthEngine* sampEngine(int timbre) {
+    return SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, timbre);
+}
+
+static void setStereo(int timbre, bool on) {
+    sampEngine(timbre)->engineParamChanged(PREENSAMP_PARAM_STEREO, 0, 0.0f, on ? 1.0f : 0.0f);
+}
+
+static int voicesOf(int timbre) {
+    return synthState.mixerState_.instrumentState_[timbre].numberOfVoices;
+}
+
+// Loads the file of the card, as the browser does.
+static void loadCardSample(int timbre) {
+    REQUIRE(sampLoadSample(timbre, 1));
+    sampEngine(timbre)->afterNewParamsLoad();
+}
+
+static double toneLevel(const std::vector<float>& audio, double frequency) {
+    double re = 0.0;
+    double im = 0.0;
+    for (size_t i = 0; i < audio.size(); i++) {
+        const double x = 2.0 * 3.14159265358979 * frequency * (double)i / kSampleRate;
+        re += audio[i] * std::cos(x);
+        im += audio[i] * std::sin(x);
+    }
+    return 2.0 * std::sqrt(re * re + im * im) / (double)audio.size();
+}
+
+// 400 Hz on the left, 800 Hz and louder on the right.
+static double twoTones(uint32_t frame, int channel) {
+    const double x = 2.0 * 3.14159265358979 * (double)frame / 32000.0;
+    return channel == 0 ? 8000.0 * std::sin(400.0 * x) : 16000.0 * std::sin(800.0 * x);
+}
+
+TEST_CASE("PreenSamp: a stereo file is played in stereo or mixed") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    loadCardSample(0);
+    setSamp(PREENSAMP_PARAM_LOOP_START, 4000);
+    h.render(500);
+    CHECK(sampPatch(0).tuning.stereo == 0);
+
+    for (int stereo = 0; stereo < 2; stereo++) {
+        CAPTURE(stereo);
+        setStereo(0, stereo != 0);
+        h.render(50);
+        h.noteOn(69, 100);
+        h.render(200);
+        h.clearAudio();
+        const uint32_t missing = audioStreamMissCount;
+        h.render(3000); // several turns of the loop
+        CHECK(audioStreamMissCount == missing);
+        // In the DAC buffers, the right channel is first.
+        const std::vector<float> left = h.output(1);
+        const std::vector<float> right = h.output(0);
+        const double left400 = toneLevel(left, 400.0);
+        const double left800 = toneLevel(left, 800.0);
+        const double right400 = toneLevel(right, 400.0);
+        const double right800 = toneLevel(right, 800.0);
+        CHECK(left400 > 0.001);
+        if (stereo) {
+            CHECK(right800 > 0.001);
+            CHECK(left800 < 0.02 * right800);
+            CHECK(right400 < 0.02 * right800);
+        } else {
+            CHECK(left400 == doctest::Approx(right400).epsilon(0.001));
+            CHECK(left800 == doctest::Approx(right800).epsilon(0.001));
+            CHECK(left800 == doctest::Approx(2.0 * left400).epsilon(0.05));
+        }
+
+        // Changed under the note.
+        setStereo(0, stereo == 0);
+        h.render(200);
+        h.clearAudio();
+        h.render(500);
+        const double other = toneLevel(h.output(1), 800.0) / toneLevel(h.output(0), 800.0);
+        CHECK((stereo ? other > 0.99 : other < 0.02));
+        h.noteOff(69);
+        h.render(500);
+    }
+}
+
+// The two channels of every frame, with the loop and a start in the middle.
+TEST_CASE("PreenSamp: the two channels are read in time") {
+    auto value = [](uint32_t frame, int channel) {
+        return (double)(int16_t)(channel == 0 ? frame * 7 : frame * 13 + 5);
+    };
+    const uint32_t frames = 30000;
+    fakeCardSetSample("STEREO.WAV", wavFile(2, frames, value));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    loadCardSample(0);
+    std::mt19937 random(8);
+    for (int i = 0; i < 100; i++) {
+        const bool stereo = i % 3 != 0;
+        const uint32_t start = random() % (frames - 2);
+        const uint32_t end = start + 1 + random() % (frames - start - 1);
+        CAPTURE(start);
+        CAPTURE(end);
+        CAPTURE(stereo);
+        uint32_t applied = 0;
+        sampMarkPreloadDirty(0, start, 0);
+        sampMaintenanceTask(0, 1000, applied);
+        sampSetPreloads(0, stereo ? 2 : 1); // as the engine does
+        const int v = sampVoiceAcquire(0, stereo);
+        REQUIRE(v >= 0);
+        REQUIRE((sampVoice(v).rightSlot >= 0) == stereo);
+        sampVoiceReset(v, start);
+        sampVoice(v).loopStart = start;
+        sampVoice(v).loopEnd = end;
+        sampVoice(v).loopActive = true;
+        uint32_t head = start;
+        for (int n = 0; n < 20000; n++) {
+            int16_t left = 0;
+            int16_t right = 0;
+            REQUIRE(sampReadFrame(v, head, left, right));
+            const int16_t l = (int16_t)value(head, 0);
+            const int16_t r = (int16_t)value(head, 1);
+            REQUIRE(left == (stereo ? l : (int16_t)((l + r) / 2)));
+            REQUIRE(right == (stereo ? r : left));
+            head = head + 1 < end ? head + 1 : start;
+            sampVoice(v).playFrame = head;
+            if (n % 300 == 299) {
+                sampStreamTask();
+            }
+        }
+        sampVoiceRelease(v);
+        for (int k = 0; k < PREENSAMP_MAX_VOICES; k++) {
+            REQUIRE_FALSE(sampVoice(k).active);
+        }
+    }
+}
+
+TEST_CASE("PreenSamp: a stereo voice counts for two") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 4);
+    CHECK(voicesOf(0) == 4);
+    setStereo(0, true);
+    CHECK(sampPatch(0).tuning.stereo == 0); // the built-in sample is mono
+
+    loadCardSample(0);
+    setStereo(0, true);
+    h.render(50);
+    CHECK(voicesOf(0) == 2);
+    CHECK(synth.getTimbre(0)->getEngineMaxVoices() == 2);
+    setStereo(0, false);
+    h.render(50);
+    CHECK(voicesOf(0) == 2); // the user raises it
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 3);
+
+    // One place left: the other timbres do not lose anything.
+    h.setEngine(1, SYNTH_ENGINE_PREENSAMP);
+    h.setMixerValue(1, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    loadCardSample(1);
+    setStereo(1, true);
+    h.render(50);
+    CHECK(sampPatch(1).tuning.stereo == 0);
+
+    // The same with a preset: in mono until there is some place.
+    sampPatch(1).tuning.stereo = 1;
+    h.render(50);
+    CHECK(voicesOf(0) == 3);
+    CHECK(voicesOf(1) == 1);
+    CHECK(sampEngine(1)->placesPerVoice() == 1);
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 2);
+    h.render(50);
+    CHECK(sampEngine(1)->placesPerVoice() == 2);
+    CHECK(synth.getTimbre(0)->getEngineMaxVoices() == 2);
+    CHECK(voicesOf(0) == 2);
+}
+
+TEST_CASE("PreenSamp: loading a sample under a held note") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP, 2);
+    h.setEngine(1, SYNTH_ENGINE_PREENSAMP, 1);
+    auto activeSlots = [] {
+        int count = 0;
+        for (int v = 0; v < PREENSAMP_MAX_VOICES; v++) {
+            count += sampVoice(v).active ? 1 : 0;
+        }
+        return count;
+    };
+
+    for (int other = 0; other < 2; other++) {
+        CAPTURE(other); // timbre of the second note
+        loadCardSample(0);
+        h.render(300);
+        h.noteOn(60, 100);
+        h.render(100);
+        REQUIRE(activeSlots() == 1);
+
+        // Loaded so fast that no audio block sees it. The second note may take the slot
+        // before the engine knows that the first one lost it.
+        REQUIRE(sampLoadDefault(0));
+        sampEngine(0)->afterNewParamsLoad();
+        h.noteOn(64, 100, other + 1);
+        h.render(200);
+        CHECK(activeSlots() == 1);
+
+        h.noteOff(60);
+        h.render(1000);
+        CHECK(activeSlots() == 1); // still held
+        h.noteOff(64, other + 1);
+        h.render(1000);
+        CHECK(activeSlots() == 0);
+    }
+}
+
+TEST_CASE("PreenSamp: a preload buffer for each voice of the pool") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    for (int t = 0; t < 4; t++) {
+        h.setEngine(t, SYNTH_ENGINE_PREENSAMP);
+        h.setMixerValue(t, MIXER_VALUE_NUMBER_OF_VOICES, t < 2 ? 1 : 0);
+        loadCardSample(t);
+        sampEngine(t)->engineParamChanged(5, 0, 0.0f, 5000.0f + 1000.0f * t);
+    }
+    // Two in stereo use them all, then four in mono.
+    setStereo(0, true);
+    setStereo(1, true);
+    h.render(500);
+    checkPreloads();
+    CHECK(sampData(0).preloadRight != nullptr);
+    CHECK(sampData(1).preloadRight != nullptr);
+    CHECK(sampData(2).preload == nullptr);
+    setStereo(0, false);
+    setStereo(1, false);
+    h.render(50);
+    h.setMixerValue(2, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    h.setMixerValue(3, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    h.render(50);
+    checkPreloads();
+    for (int t = 0; t < 4; t++) {
+        CAPTURE(t);
+        CHECK(sampData(t).preload != nullptr);
+        CHECK(sampData(t).preloadStart == 5000u + 1000u * t);
+        CHECK(levelOfNote(h, t) > 0.005);
+    }
+    // A timbre that has another engine gives its own back.
+    h.setMixerValue(3, MIXER_VALUE_NUMBER_OF_VOICES, 0);
+    h.setEngine(2, SYNTH_ENGINE_PFM3);
+    h.render(50);
+    setStereo(0, true);
+    setStereo(1, true);
+    h.render(50);
+    checkPreloads();
+    CHECK(sampEngine(0)->placesPerVoice() == 2);
+    CHECK(sampEngine(1)->placesPerVoice() == 2);
+}
+
+TEST_CASE("PreenSamp: the stereo setting is saved") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    loadCardSample(0);
+    setStereo(0, true);
+    h.render(20);
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    const uint32_t magic = preenSamp()->getStorageMagic();
+    for (int stereo = 1; stereo >= 0; stereo--) {
+        setStereo(0, stereo != 0);
+        memset(blob, 0, sizeof(blob));
+        REQUIRE(preenSamp()->getStorageBlob(blob, sizeof(blob), shared) > 0);
+        preenSamp()->initNewPreset();
+        CHECK(sampPatch(0).tuning.stereo == 0);
+        REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+        h.render(20);
+        CHECK(std::string(sampLoadedSampleName(0)) == "STEREO.WAV");
+        CHECK(sampPatch(0).tuning.stereo == stereo);
+        CHECK(preenSamp()->placesPerVoice() == 1 + stereo);
+    }
+}
+
+TEST_CASE("PreenSamp: Norm uses the louder side in stereo") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 20000, [](uint32_t frame, int channel) {
+        return channel == 0 ? 1000.0 : (frame == 15000 ? -20000.0 : 0.0);
+    }));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    loadCardSample(0);
+    for (int stereo = 0; stereo < 2; stereo++) {
+        PreenSampPeakSearch search;
+        sampPeakSearchStart(search, 0, 0, 20000, stereo != 0);
+        while (search.running) {
+            sampPeakSearchTask(search);
+        }
+        CHECK_FALSE(search.failed);
+        CHECK(search.peak == (stereo ? 20000 : 9500));
+    }
+}
+
+TEST_CASE("PreenSamp: stereo and voices changed at random") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    for (int t = 0; t < 4; t++) {
+        h.setEngine(t, SYNTH_ENGINE_PREENSAMP);
+    }
+    std::mt19937 random(9);
+    for (int i = 0; i < 600; i++) {
+        CAPTURE(i);
+        const int t = random() % 4;
+        int before[4];
+        for (int k = 0; k < 4; k++) {
+            before[k] = voicesOf(k);
+        }
+        switch (random() % 5) {
+        case 0:
+            loadCardSample(t);
+            break;
+        case 1:
+            REQUIRE(sampLoadSample(t, 0));
+            sampEngine(t)->afterNewParamsLoad();
+            break;
+        case 2:
+            setStereo(t, random() % 2 != 0);
+            break;
+        case 3:
+            sampPatch(t).tuning.stereo = 1;
+            break;
+        default:
+            h.setMixerValue(t, MIXER_VALUE_NUMBER_OF_VOICES,
+                            (float)(random() % (synth.getTimbre(t)->getEngineMaxVoices() + 1)));
+            break;
+        }
+        for (int n = 0; n < 4; n++) {
+            h.noteOn(60 + random() % 20, 100, 1 + random() % 4);
+        }
+        h.render(5 + random() % 30);
+        int places = 0;
+        for (int k = 0; k < 4; k++) {
+            CAPTURE(k);
+            places += voicesOf(k) * sampEngine(k)->placesPerVoice();
+            if (k != t) {
+                REQUIRE(voicesOf(k) == before[k]);
+            }
+        }
+        REQUIRE(places <= PREENSAMP_MAX_VOICES);
+        checkPreloads();
+        REQUIRE(h.allFinite());
+        h.clearAudio();
+    }
+    // No slot is lost.
+    for (int t = 0; t < 4; t++) {
+        for (int note = 0; note < 128; note++) {
+            h.noteOff(note, t + 1);
+        }
+    }
+    h.render(6000);
+    for (int k = 0; k < PREENSAMP_MAX_VOICES; k++) {
+        CHECK_FALSE(sampVoice(k).active);
+    }
+}
+
+TEST_CASE("PreenSamp: loop start setting") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    const PreenSampPatch& patch = *(const PreenSampPatch*)preenSamp()->getPatchMemory();
+    CHECK(sampLoopStart(patch) == 0);
+    setSamp(5, 1000);
+    CHECK(sampLoopStart(patch) == 1000); // follows start
+
+    setSamp(PREENSAMP_PARAM_LOOP_START, 5000);
+    CHECK(sampLoopStart(patch) == 5000);
+    setSamp(5, 6000);
+    CHECK(sampLoopStart(patch) == 6000);
+    setSamp(5, 1000);
+    CHECK(sampLoopStart(patch) == 5000);
+
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0, sizeof(blob));
+    REQUIRE(preenSamp()->getStorageBlob(blob, sizeof(blob), shared) > 0);
+    preenSamp()->initNewPreset();
+    CHECK(sampLoopStart(patch) == 0);
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), preenSamp()->getStorageMagic()));
+    CHECK(sampLoopStart(patch) == 5000);
+
+    setSamp(6, 3000);
+    CHECK(sampLoopStart(patch) == 2999); // before the end
+    setSamp(PREENSAMP_PARAM_LOOP_START, 9000);
+    CHECK(sampLoopStart(patch) == 2999);
+    setSamp(PREENSAMP_PARAM_LOOP_START, 1000);
+    CHECK(patch.pos.loopStart == 0); // on start: follows it again
+}
+
+TEST_CASE("PreenSamp: the frames after the start are in memory") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    const PreenSampSample& sample = sampData(0);
+
+    // Away and back before the reload.
+    setSamp(5, 4000);
+    h.render(20);
+    setSamp(5, 1000);
+    h.render(20);
+    setSamp(5, 0);
+    h.render(500);
+    CHECK(sample.preloadStart == 0);
+
+    // A small move: the whole window follows.
+    setSamp(5, 1500);
+    h.render(500);
+    CHECK(sample.preloadStart == 1500);
+
+    // The end pushes the start.
+    setSamp(5, 9000);
+    h.render(500);
+    setSamp(6, 5000);
+    h.render(500);
+    CHECK(sample.preloadStart == 4999);
+}
+
+static double pitchOf(SynthHarness& h) {
+    h.clearAudio();
+    h.render(300);
+    return measurePitch(h.mono(), kSampleRate, 16000.0 / 56.0);
+}
+
+TEST_CASE("PreenSamp: pitch detection") {
+    const float rate = 32000.0f;
+    int16_t data[4096];
+    std::mt19937 random(1);
+    std::uniform_real_distribution<float> noise(-1.0f, 1.0f);
+
+    // Notes from A0 to C8 minus some cents, with several spectrums, a noise at -40 dB
+    // and a slow decay.
+    for (int note = 21; note <= 105; note += 3) {
+        // A weak fundamental above 2.5 kHz can be found one octave too high.
+        for (int spectrum = 0; spectrum < (note < 100 ? 4 : 3); spectrum++) {
+            const double cents = (note * 7) % 90 - 45;
+            const double f = 440.0 * std::pow(2.0, (note - 69 + cents / 100.0) / 12.0);
+            for (int i = 0; i < 4096; i++) {
+                double v = 0.0;
+                for (int h = 1; h <= 12 && h * f < 15000.0; h++) {
+                    // Sine, saw, odd harmonics, weak fundamental
+                    const double a = spectrum == 0   ? (h == 1)
+                                     : spectrum == 1 ? 1.0 / h
+                                     : spectrum == 2 ? (h % 2) / (double)h
+                                                     : (h == 1 ? 0.2 : 1.0 / h);
+                    v += a * std::sin(2.0 * 3.14159265358979 * h * f * i / rate + h);
+                }
+                data[i] = (int16_t)(5000.0 * v * std::exp(-i / 8000.0) + 50.0 * noise(random));
+            }
+            CAPTURE(note);
+            CAPTURE(spectrum);
+            const float found = sampDetectPitch(data, 4096, rate);
+            REQUIRE(found > 0.0f);
+            CHECK(std::fabs(1200.0 * std::log2(found / f)) < 5.0);
+        }
+    }
+
+    for (int i = 0; i < 4096; i++) {
+        data[i] = (int16_t)(8000.0f * noise(random));
+    }
+    CHECK(sampDetectPitch(data, 4096, rate) == 0.0f); // noise
+    memset(data, 0, sizeof(data));
+    CHECK(sampDetectPitch(data, 4096, rate) == 0.0f);
+}
+
+TEST_CASE("PreenSamp: fine tuning") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    const PreenSampPatch& patch = *(const PreenSampPatch*)preenSamp()->getPatchMemory();
+    CHECK(patch.tuning.fine == 0);
+    setSamp(6, 56); // a steady tone, see the pitch bend test
+    h.noteOn(69);
+    h.render(200);
+    const double plain = pitchOf(h);
+    setSamp(PREENSAMP_PARAM_FINE, -40);
+    CHECK(std::fabs(1200.0 * std::log2(pitchOf(h) / plain) + 40.0) < 3.0);
+
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0, sizeof(blob));
+    REQUIRE(preenSamp()->getStorageBlob(blob, sizeof(blob), shared) > 0);
+    preenSamp()->initNewPreset();
+    CHECK(patch.tuning.fine == 0);
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), preenSamp()->getStorageMagic()));
+    CHECK(patch.tuning.fine == -40);
+}
+
+TEST_CASE("PreenSamp: gain and normalize") {
+    SynthHarness h;
+    steadyTone(h);
+    const PreenSampPatch& patch = *(const PreenSampPatch*)preenSamp()->getPatchMemory();
+    const double plain = levelAtVelocity(h, 100);
+    setSamp(PREENSAMP_PARAM_GAIN, -60);
+    CHECK(levelAtVelocity(h, 100) / plain == doctest::Approx(0.501).epsilon(0.01));
+    setSamp(PREENSAMP_PARAM_GAIN, PREENSAMP_GAIN_OFF);
+    CHECK(levelAtVelocity(h, 100) == doctest::Approx(0.0));
+
+    // The level of an older preset
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0, sizeof(blob));
+    const uint32_t magic = preenSamp()->getStorageMagic();
+    setSamp(PREENSAMP_PARAM_GAIN, 142);
+    const uint32_t size = preenSamp()->getStorageBlob(blob, sizeof(blob), shared);
+    preenSamp()->initNewPreset();
+    CHECK(patch.tuning.gain == 0);
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(patch.tuning.gain == 142);
+    memset(blob + size - sizeof(PreenSampTuning), 0, sizeof(PreenSampTuning));
+    int wrong = 0;
+    for (int level = 1; level <= 200; level++) {
+        PreenSampParams params;
+        memcpy(&params, blob, sizeof(params));
+        params.oldLevel = (uint8_t)level;
+        memcpy(blob, &params, sizeof(params));
+        REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+        const double error = 20.0 * std::log10(sampGainFactor(patch.tuning.gain) / (level / 100.0));
+        wrong += std::fabs(error) > 0.051;
+        wrong += std::abs(sampOldLevel(patch.tuning.gain) - level) > 1;
+    }
+    CHECK(wrong == 0);
+
+    // The loudest point between two frames
+    int peak = 0;
+    for (int i = 3000; i < 12001; i++) {
+        peak = std::max(peak, std::abs((int)preensampDefaultSample_Table[preensampDefaultSample_Data[i]]));
+    }
+    PreenSampPeakSearch search;
+    sampPeakSearchStart(search, 0, 3000, 12001);
+    int calls = 0;
+    while (search.running && calls++ < 1000) {
+        sampPeakSearchTask(search);
+    }
+    CHECK_FALSE(search.failed);
+    CHECK(search.peak == peak);
+    for (int p : {40, 1000, 12345, 32767, 32768}) {
+        const double out = p * sampGainFactor(sampGainForPeak(p));
+        CHECK(out <= 32768.5);
+        CHECK((out > 32300 || sampGainForPeak(p) == PREENSAMP_GAIN_MAX));
+    }
+}
+
+TEST_CASE("PreenSamp: markers on the exact frame") {
+    const int frames = (int)preensampDefaultSample_Frames;
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    const PreenSampPositions& pos = ((const PreenSampPatch*)preenSamp()->getPatchMemory())->pos;
+    CHECK(pos.start == 0);
+    CHECK(pos.end == frames);
+
+    int wrong = 0;
+    for (int frame = 1; frame < frames; frame++) {
+        setSamp(6, frame);
+        wrong += pos.end != (uint32_t)frame;
+    }
+    CHECK(wrong == 0);
+    setSamp(6, frames + 1000);
+    CHECK(pos.end == frames);
+    setSamp(5, frames + 1000);
+    CHECK(pos.start == frames - 1);
+    CHECK(pos.end == frames);
+
+    // Saved and loaded
+    setSamp(5, 1235);
+    setSamp(6, 15677);
+    setSamp(PREENSAMP_PARAM_LOOP_START, 8001);
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0, sizeof(blob));
+    const uint32_t magic = preenSamp()->getStorageMagic();
+    const uint32_t size = preenSamp()->getStorageBlob(blob, sizeof(blob), shared);
+    uint8_t* stored = blob + size - sizeof(PreenSampTuning) - sizeof(PreenSampPositions);
+    preenSamp()->initNewPreset();
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(pos.start == 1235);
+    CHECK(pos.end == 15677);
+    CHECK(pos.loopStart == 8001);
+
+    // An older preset: the fractions of the file, as the older firmware computed them.
+    uint8_t old[1019];
+    memcpy(old, blob, sizeof(old));
+    memset(old + size - sizeof(PreenSampTuning) - sizeof(PreenSampPositions), 0, sizeof(PreenSampPositions));
+    PreenSampParams params;
+    memcpy(&params, old, sizeof(params));
+    CHECK(std::abs((int)((uint64_t)params.oldStart * frames / 16384) - 1235) <= 1);
+    params.oldStart = 5000;
+    params.oldEnd = 12345;
+    memcpy(old, &params, sizeof(params));
+    REQUIRE(preenSamp()->loadStorageBlob(old, sizeof(old), magic));
+    CHECK(pos.start == (uint64_t)5000 * frames / 16384);
+    CHECK(pos.end == (uint64_t)12345 * frames / 16384);
+    params.oldEnd = PREENSAMP_POS_MAX;
+    memcpy(old, &params, sizeof(params));
+    REQUIRE(preenSamp()->loadStorageBlob(old, sizeof(old), magic));
+    CHECK(pos.end == frames);
+
+    // Saved again by an older firmware, which left the exact markers behind.
+    memcpy(old + size - sizeof(PreenSampTuning) - sizeof(PreenSampPositions), stored, sizeof(PreenSampPositions));
+    REQUIRE(preenSamp()->loadStorageBlob(old, sizeof(old), magic));
+    CHECK(pos.start == (uint64_t)5000 * frames / 16384);
+
+    // The file is twice as long as when the preset was saved.
+    PreenSampPositions half = {PREENSAMP_POSITIONS_TAG, 1000, (uint32_t)frames / 2, 3000, (uint32_t)frames / 2};
+    memcpy(&params, blob, sizeof(params));
+    params.oldStart = sampOldPosition(half.start, half.frames);
+    params.oldEnd = sampOldPosition(half.end, half.frames);
+    memcpy(blob, &params, sizeof(params));
+    PreenSampModParams mod;
+    memcpy(&mod, stored - sizeof(mod), sizeof(mod));
+    mod.oldLoopStart = sampOldPosition(half.loopStart, half.frames);
+    memcpy(stored - sizeof(mod), &mod, sizeof(mod));
+    memcpy(stored, &half, sizeof(half));
+    REQUIRE(preenSamp()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(pos.start == 2000);
+    CHECK(pos.loopStart == 6000);
+    CHECK(pos.end == frames);
+}
+
+// ---------------------------------------------------------------------------
+// The tap that the recorder of PreenSamp reads
+// ---------------------------------------------------------------------------
+
+// Bars marked by the sequencer: when they start, and which ones.
+TEST_CASE("audio tap: the sequencer marks its bars") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP); // its descriptor gives the ring
+    recordInputAttach(RECORD_INPUT_CONSUMER_RECORDER);
+    recordInputSetSource(RECORD_INPUT_SOURCE_MIX);
+    sequencer.setExternalClock(false);
+    static int16_t frames[2 * 4096];
+
+    const int tempos[] = {60, 97, 120, 133, 240};
+    for (int precount = 0; precount < 2; precount++) {
+        for (int tempo : tempos) {
+            CAPTURE(tempo);
+            CAPTURE(precount);
+            sequencer.setPrecountBars((uint8_t)precount);
+            sequencer.setTempo((float)tempo);
+            sequencer.rewind();
+            const RecordInputBar before = recordInputLastBar();
+            while (recordInputRead(RECORD_INPUT_CONSUMER_RECORDER, frames, 4096) > 0) {
+            }
+            const uint32_t start = recordInputReadPosition(RECORD_INPUT_CONSUMER_RECORDER);
+            sequencer.start();
+            const double barFrames = sequencer.getBarMillis() * kSampleRate / 1000.0;
+            CHECK(std::fabs(sequencer.getBarMillis() - 240000.0 / tempo) < 1.0);
+            uint32_t count = before.count;
+            uint32_t first = 0;
+            for (int bar = 0; bar < 6;) {
+                h.renderBlock();
+                const RecordInputBar last = recordInputLastBar();
+                if (last.count == count) {
+                    REQUIRE(h.output(0).size() < 40 * kSampleRate);
+                    continue;
+                }
+                CHECK(last.count == count + 1);
+                count = last.count;
+                CHECK(last.bar == (uint32_t)(bar % 4));
+                if (bar == 0) {
+                    first = last.position;
+                    CHECK(std::fabs((double)(first - start) - precount * 240.0 / tempo * kSampleRate) < 300.0);
+                } else {
+                    CHECK(std::fabs((double)(last.position - first) - bar * barFrames) < 2.0 * BLOCK_SIZE + 48.0);
+                }
+                bar++;
+            }
+            sequencer.stop();
+            h.clearAudio();
+        }
+    }
+    sequencer.rewind();
+
+    // MIDI clock: 24 per beat, a bar is 96.
+    sequencer.setExternalClock(true);
+    sequencer.start();
+    const uint32_t count = recordInputLastBar().count;
+    h.midi({0xFA});
+    for (int clock = 0; clock < 96 * 2 + 1; clock++) {
+        CAPTURE(clock);
+        h.midi({0xF8});
+        h.render(20);
+        CHECK(recordInputLastBar().count == count + 1 + clock / 96);
+    }
+    CHECK(recordInputLastBar().bar == 2);
+    sequencer.stop();
+    sequencer.setExternalClock(false);
+    recordInputSetSource(RECORD_INPUT_SOURCE_USB);
+    recordInputDetach(RECORD_INPUT_CONSUMER_RECORDER);
+}
+
+// ---------------------------------------------------------------------------
+// Recordings in bars
+// ---------------------------------------------------------------------------
+
+// In fake_fatfs.cpp.
+void fakeCardSetWritable(bool writable);
+const std::string& fakeCardFile();
+const std::vector<uint8_t>& fakeCardData();
+
+// PreenSamp on the timbre 0 records a note on each beat of the timbre 1.
+static void setupBarTakes(SynthHarness& h) {
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    h.setEngine(1, SYNTH_ENGINE_PFM3);
+    static uint8_t steps[MAX_STEPS][8];
+    memset(steps, 0, sizeof(steps));
+    for (int s = 0; s < 64; s += 4) {
+        steps[s][0] = 50; // gate %
+        steps[s][2] = 100;
+        steps[s][3] = 60;
+    }
+    const uint8_t assignment[NUMBER_OF_TIMBRES] = {0, 1, 2, 3, 4, 5};
+    sequencer.setPatternAssignment(0, assignment);
+    sequencer.selectPattern(0);
+    sequencer.setExternalClock(false);
+    sequencer.setPrecountBars(0);
+    sequencer.setTempo(120);
+    sequencer.writeSequence(1, &steps[0][0]);
+    fakeCardSetWritable(true);
+}
+
+static void openRecordPage(int bars, bool stereo) {
+    sampEnterSamplerMode();
+    sampRecorderSetSource(RECORD_INPUT_SOURCE_MIX);
+    sampRecorderSetStereo(stereo);
+    sampRecorderSetBars(bars);
+    sampRecorderMonitor(true);
+}
+
+static void closeRecordPage() {
+    sampRecorderShutdown();
+    sampRecorderMonitor(false);
+    sampExitSamplerMode();
+}
+
+// Until the take ends by itself. A MIDI clock comes every `clockMs`, if not 0.
+static double waitTake(SynthHarness& h, double clockMs = 0.0) {
+    double nextClock = 0.0;
+    for (int ms = 1; ms < 30000; ms++) {
+        if (clockMs > 0.0 && ms > nextClock) {
+            h.midi({0xF8});
+            nextClock += clockMs;
+        }
+        h.render(1);
+        if (ms > 5 && sampRecorderState() == PREENSAMP_REC_IDLE) {
+            return ms;
+        }
+    }
+    FAIL("the take does not end");
+    return 0;
+}
+
+static uint32_t takeFrames(int channels) {
+    const size_t size = fakeCardData().size();
+    return size < 512 ? 0 : (uint32_t)((size - 512) / (2 * channels));
+}
+
+static int takePeak(int channels, uint32_t from, uint32_t to) {
+    const int16_t* data = (const int16_t*)(fakeCardData().data() + 512);
+    int peak = 0;
+    for (uint32_t i = from * channels; i < to * channels; i++) {
+        peak = std::max(peak, std::abs((int)data[i]));
+    }
+    return peak;
+}
+
+// A note at the beginning, and nothing of the next bar at the end.
+static void checkTake(int channels, uint32_t length) {
+    REQUIRE(takeFrames(channels) == length);
+    CHECK(takePeak(channels, 0, 640) > 300);
+    CHECK(takePeak(channels, length - 200, length) < 60);
+}
+
+TEST_CASE("PreenSamp: a take in bars has the length of the bars") {
+    SynthHarness h;
+    setupBarTakes(h);
+    const int tempos[] = {90, 120, 133};
+    for (int tempo : tempos) {
+        for (int bars = 1; bars <= 8; bars *= 2) {
+            CAPTURE(tempo);
+            CAPTURE(bars);
+            const bool stereo = bars == 2;
+            const int precount = bars == 1 ? 1 : 0;
+            sequencer.setTempo((float)tempo);
+            sequencer.setPrecountBars((uint8_t)precount);
+            openRecordPage(bars, stereo);
+            REQUIRE(sampRecorderStart(0));
+            const double ms = waitTake(h);
+            CHECK(std::fabs(ms - (bars + precount) * 240000.0 / tempo) < 20.0);
+            CHECK_FALSE(sequencer.isRunning());
+            checkTake(stereo ? 2 : 1, (uint32_t)std::lround(bars * sequencer.getBarMillis() * 32.0));
+            CHECK(sampRecorderTakeKept());
+            CHECK(sampRecorderIsLoop(0));
+            CHECK_FALSE(sampRecorderIsLoop(1));
+
+            sampPatch(0).loopMode = PREENSAMP_LOOP_ONESHOT;
+            sampPatch(0).xfade = PREENSAMP_XFADE_512;
+            closeRecordPage();
+            h.render(1000);
+            CHECK(sampPatch(0).loopMode == PREENSAMP_LOOP_FORWARD);
+            CHECK(sampPatch(0).xfade == PREENSAMP_XFADE_OFF);
+            CHECK(sampPatch(0).pos.loopStart == 0);
+            CHECK(sampPatch(0).pos.end == takeFrames(stereo ? 2 : 1));
+        }
+    }
+}
+
+TEST_CASE("PreenSamp: a take in bars waits for its bar") {
+    SynthHarness h;
+    setupBarTakes(h);
+    for (int bars = 1; bars <= 4; bars *= 2) {
+        CAPTURE(bars);
+        openRecordPage(bars, false);
+        sequencer.rewind();
+        sequencer.start();
+        h.render(2300); // in the bar 2, the bars last 2 s
+        REQUIRE(sampRecorderStart(0));
+        const double ms = waitTake(h);
+        const double wait = bars == 4 ? 5700.0 : 1700.0; // the bar 1 or 3
+        CHECK(std::fabs(ms - wait - bars * 2000.0) < 20.0);
+        CHECK(sequencer.isRunning());
+        checkTake(1, (uint32_t)bars * 64000);
+        sequencer.stop();
+        closeRecordPage();
+        h.render(1000);
+    }
+}
+
+// The sequencer was stopped on its first tick by the take before.
+TEST_CASE("PreenSamp: the same take in bars again and again") {
+    SynthHarness h;
+    setupBarTakes(h);
+    openRecordPage(4, false);
+    for (int i = 0; i < 12; i++) {
+        CAPTURE(i);
+        sequencer.setTempo((float)(100 + 13 * (i / 3)));
+        REQUIRE(sampRecorderStart(0));
+        waitTake(h);
+        checkTake(1, (uint32_t)std::lround(4 * sequencer.getBarMillis() * 32.0));
+        h.render(1000);
+    }
+    closeRecordPage();
+}
+
+TEST_CASE("PreenSamp: a take in bars follows the MIDI clock") {
+    SynthHarness h;
+    setupBarTakes(h);
+    sequencer.setExternalClock(true);
+    for (int bars = 1; bars <= 4; bars *= 2) {
+        CAPTURE(bars);
+        openRecordPage(bars, false);
+        REQUIRE(sampRecorderStart(0));
+        h.render(500);
+        CHECK(sampRecorderState() == PREENSAMP_REC_WAITING);
+        h.midi({0xFA});
+        waitTake(h, 500.0 / 24.0);
+        CHECK(std::abs((int)takeFrames(1) - bars * 64000) < 80);
+        CHECK(sampRecorderIsLoop(0));
+        h.midi({0xFC});
+        closeRecordPage();
+        h.render(1000);
+    }
+    sequencer.setExternalClock(false);
+}
+
+TEST_CASE("PreenSamp: a take in bars is cancelled or stopped by hand") {
+    SynthHarness h;
+    setupBarTakes(h);
+    openRecordPage(2, false);
+    sequencer.setPrecountBars(2);
+    REQUIRE(sampRecorderStart(0));
+    h.render(300);
+    CHECK(sampRecorderState() == PREENSAMP_REC_WAITING);
+    CHECK(sequencer.isRunning());
+    sampRecorderSetBars(8); // ignored
+    CHECK(sampRecorderBars() == 2);
+    sampRecorderCancel();
+    sampRecorderShutdown();
+    CHECK(sampRecorderState() == PREENSAMP_REC_IDLE);
+    CHECK_FALSE(sequencer.isRunning());
+    CHECK(fakeCardFile().empty());
+
+    // The count-in that was cancelled is forgotten.
+    sequencer.setPrecountBars(0);
+    REQUIRE(sampRecorderStart(0));
+    h.render(1000);
+    CHECK(sampRecorderState() == PREENSAMP_REC_RECORDING);
+    sampRecorderShutdown();
+    CHECK_FALSE(sequencer.isRunning());
+    CHECK(sampRecorderTakeKept());
+    CHECK_FALSE(sampRecorderIsLoop(0));
+    CHECK(std::abs((int)takeFrames(1) - 32000) < 500);
+    closeRecordPage();
+}
+
+TEST_CASE("audio tap: records the mix of the three outputs") {
+    CHECK(RECORD_INPUT_SOURCE_MIX == NUMBER_OF_TIMBRES + 1);
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP); // its descriptor gives the ring
+    h.setEngine(1, SYNTH_ENGINE_PFM3);
+    h.setEngine(2, SYNTH_ENGINE_PFM3);
+    h.setMixerValue(1, MIXER_VALUE_OUT, 1); // outputs 1-2
+    h.setMixerValue(2, MIXER_VALUE_OUT, 7); // outputs 5-6
+    synthState.mixerState_.instrumentState_[1].pan = -63;
+    synthState.mixerState_.instrumentState_[2].pan = 63;
+    const int reader = RECORD_INPUT_CONSUMER_RECORDER;
+    static int16_t frames[2 * 4096];
+    recordInputAttach(reader);
+    h.noteOn(60, 100, 2);
+    h.noteOn(67, 100, 3);
+    h.render(200);
+    CHECK(recordInputAvailable(reader) == 0); // the source is still USB
+
+    recordInputSetSource(RECORD_INPUT_SOURCE_MIX);
+    CHECK_FALSE(recordInputWantsUsb());
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CHECK_FALSE(recordInputWantsInstrument(t));
+    }
+    h.clearAudio();
+    h.render(50);
+    REQUIRE(h.peak() < 0.5f); // the output limiter does nothing
+    const uint32_t count = recordInputRead(reader, frames, 4096);
+    REQUIRE(count == h.output(0).size());
+    int peak[2] = {0, 0};
+    for (uint32_t i = 0; i < count; i++) {
+        for (int side = 0; side < 2; side++) { // left is output 1
+            const int o = 1 - side;
+            const float sum = h.output(o)[i] + h.output(o + 2)[i] + h.output(o + 4)[i];
+            REQUIRE(std::fabs((float)frames[2 * i + side] - sum * 32768.0f) < 2.0f);
+            peak[side] = std::max(peak[side], std::abs((int)frames[2 * i + side]));
+        }
+    }
+    CHECK(peak[0] > 1000);
+    CHECK(peak[1] > 1000);
+    CHECK(recordInputPeak(true) == std::max(peak[0], peak[1]));
+
+    // Too loud together: clipped, not wrapped.
+    const int32_t loud[4] = {-0x7FFFFF00, 0x7FFFFF00, 0x100000, -0x200000};
+    const int32_t quiet[4] = {0, 0, 0, 0};
+    recordInputPushMix(loud, loud, loud, 1);
+    recordInputPushMix(loud + 2, quiet, quiet, 1);
+    CHECK(recordInputRead(reader, frames, 4096) == 2);
+    CHECK(frames[0] == 32767);
+    CHECK(frames[1] == -32767);
+    CHECK(frames[2] == -0x20);
+    CHECK(frames[3] == 0x10);
+    recordInputSetSource(RECORD_INPUT_SOURCE_USB);
+    recordInputDetach(reader);
+}
+
+TEST_CASE("audio tap: records the selected instrument only") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP); // its descriptor gives the ring
+    h.setEngine(1, SYNTH_ENGINE_PFM3);
+    const int reader = RECORD_INPUT_CONSUMER_RECORDER;
+    static int16_t frames[2 * 4096];
+    const int16_t usb[8] = {1000, -200, 1000, -200, 1000, -200, 1000, -200};
+
+    recordInputAttach(reader);
+    CHECK(recordInputWantsUsb());
+    h.noteOn(69, 100, 2);
+    h.render(50);
+    CHECK(recordInputAvailable(reader) == 0); // the source is still USB
+
+    recordInputSetSource(2);
+    CHECK_FALSE(recordInputWantsUsb());
+    recordInputPushUsb(usb, 4); // ignored
+    CHECK(recordInputAvailable(reader) == 0);
+    h.clearAudio();
+    h.render(50);
+    const uint32_t count = recordInputRead(reader, frames, 4096);
+    CHECK(count == h.output(0).size());
+    int peak = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        peak = std::max(peak, std::max(std::abs((int)frames[2 * i]), std::abs((int)frames[2 * i + 1])));
+    }
+    CHECK(peak > 1000);
+    CHECK(recordInputPeak(true) == peak);
+    CHECK(recordInputPeak(true) == 0);
+    h.render(50);
+    const uint32_t more = recordInputRead(reader, frames, 4096);
+    int peakMono = 0;
+    for (uint32_t i = 0; i < more; i++) {
+        peakMono = std::max(peakMono, std::abs((frames[2 * i] + frames[2 * i + 1]) / 2));
+    }
+    CHECK(recordInputPeak(false) == peakMono);
+
+    recordInputSetSource(3); // silent
+    h.render(50);
+    CHECK(recordInputPeak(true) == 0);
+
+    recordInputSetSource(RECORD_INPUT_SOURCE_USB);
+    recordInputPushUsb(usb, 4);
+    recordInputRead(reader, frames, 4096);
+    recordInputPeak(true);
+    recordInputPushUsb(usb, 4);
+    CHECK(recordInputPeak(false) == 400);
+    recordInputPushUsb(usb, 4);
+    CHECK(recordInputPeak(true) == 1000);
+    CHECK(recordInputRead(reader, frames, 4096) == 8);
+    for (int i = 0; i < 16; i++) {
+        CHECK(frames[i] == usb[i % 8]);
+    }
+
+    // The packets of the USB host, in 24 bits.
+    usbAudioSetMode(1);
+    const uint8_t packet[12] = {0, 0x34, 0x12, 0xFF, 0xFE, 0xFF, 0, 0x35, 0x12, 0, 0, 0x80};
+    usbAudioPlaybackPush(packet, 2);
+    CHECK(recordInputRead(reader, frames, 4096) == 2);
+    CHECK(frames[0] == 0x1234);
+    CHECK(frames[1] == -2);
+    CHECK(frames[2] == 0x1235);
+    CHECK(frames[3] == -32768);
+
+    // More than the ring holds: the last frames stay, left and right in order.
+    for (int i = 0; i < 1100; i++) {
+        int16_t numbered[8];
+        for (int k = 0; k < 4; k++) {
+            numbered[2 * k] = (int16_t)(4 * i + k);
+            numbered[2 * k + 1] = (int16_t)-(4 * i + k);
+        }
+        recordInputPushUsb(numbered, 4);
+    }
+    REQUIRE(recordInputRead(reader, frames, 4096) == 4096);
+    CHECK(recordInputDropped(reader) == 4400 - 4096);
+    for (int i = 0; i < 4096; i++) {
+        REQUIRE(frames[2 * i] == 4400 - 4096 + i);
+        REQUIRE(frames[2 * i + 1] == -(4400 - 4096 + i));
+    }
+    recordInputDetach(reader);
 }

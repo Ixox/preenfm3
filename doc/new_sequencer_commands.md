@@ -63,7 +63,7 @@ Keep work files in the session scratchpad.
   places needs two patterns. They can share sequences.
 - To reorder a song, change the `next` values. No need to move patterns.
 
-See [checkPatternChange()](../firmware/src/app/midi/Sequencer.cpp#L1127).
+See [checkPatternChange()](../firmware/src/app/midi/Sequencer.cpp#L1133).
 
 ## Commands
 
@@ -153,7 +153,7 @@ steps:
 Swing delays the even-numbered steps (2, 4, 6, ...). At `res 16`, a part using
 only odd steps (8th notes) stays straight. `micro=66` on steps 3, 7, 11 and 15
 gives triplet-swung 8ths. See
-[processStepsBetween()](../firmware/src/app/midi/Sequencer.cpp#L489).
+[processStepsBetween()](../firmware/src/app/midi/Sequencer.cpp#L490).
 
 ## Instruments
 

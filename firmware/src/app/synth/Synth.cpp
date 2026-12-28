@@ -20,6 +20,7 @@
 #include "Sequencer.h"
 #include "SynthEngineFactory.h"
 #include "engine/EngineDescriptor.h"
+#include "record_input.h"
 #include "stm32h7xx_hal.h"
 #include "waves.h"
 
@@ -353,6 +354,11 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
             }
         }
 
+        // Recorder of PreenSamp: before the pan and the reverb.
+        if (unlikely(recordInputWantsInstrument(timbre))) {
+            recordInputPushInstrument(sampleFromTimbre, BLOCK_SIZE);
+        }
+
         // Send to bus fx, to mix with other timbres
         // The send is preset data (TimbreSharedParams), not a mixer setting:
         // every engine carries one, edited from the shared "Reverb" page.
@@ -503,6 +509,11 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
         cb3++;
     }
 
+    // Recorder of PreenSamp: after the pan and the reverb, before the USB sound.
+    if (unlikely(recordInputWantsMix())) {
+        recordInputPushMix(buffer1, buffer2, buffer3, BLOCK_SIZE);
+    }
+
     CYCLE_MEASURE_END();
 
     // Take 100 of them to have a 0-100 percent value
@@ -591,12 +602,15 @@ void Synth::reclampSharedVoices(int changedTimbre) {
                 continue;
             }
             const int left = pool - used;
-            const int capped = (int)inst.numberOfVoices > left ? left : (int)inst.numberOfVoices;
+            const int places = SynthEngineFactory::get(type, t)->placesPerVoice();
+            // With one place left, one voice: the engine makes it fit.
+            const int maxVoices = left >= places ? left / places : left;
+            const int capped = (int)inst.numberOfVoices > maxVoices ? maxVoices : (int)inst.numberOfVoices;
             if (capped != (int)inst.numberOfVoices) {
                 inst.numberOfVoices = (uint8_t)capped;
                 timbres_[t].numberOfVoicesChanged((uint8_t)capped);
             }
-            used += capped;
+            used += capped * places < left ? capped * places : left;
         }
     }
 }

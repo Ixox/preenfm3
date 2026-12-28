@@ -66,7 +66,7 @@ static void moveMainParameter(SynthHarness& h, SynthEngineType engine, float pos
         impl->engineParamChanged(0, 0, 0, (float)ccValue); // First pot of the bass drum
         break;
     case SYNTH_ENGINE_PREENSAMP:
-        impl->engineParamChanged(5, 0, 0, position * 3000.0f); // Start of the sample
+        impl->engineParamChanged(5, 0, 0, (float)(int)(position * 3380.5f)); // Start of the sample
         break;
     default:
         FAIL("choose a parameter to move for this engine");

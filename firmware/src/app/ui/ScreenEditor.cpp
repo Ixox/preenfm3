@@ -198,7 +198,6 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
         synthState_->fullState_.mainPage = -1;
         refreshStatus = 20;
         endRefreshStatus = 0;
-        return;
     }
 
     if (synthState_->fullState_.mainPage == -1) {
@@ -520,7 +519,16 @@ void ScreenEditor::buttonPressed(int button) {
     } else {
         EditorEngine* editor = activeEditor();
         if (editor != nullptr) {
+            const int page = synthState_->fullState_.mainPage;
             editor->buttonPressed(button);
+            EditorEngine* engineEditor = editorForEngine();
+            if (synthState_->fullState_.mainPage == -1 && engineEditor != nullptr) {
+                const int parentPage = engineEditor->getParentPage(page);
+                if (parentPage != -1) {
+                    synthState_->fullState_.mainPage = parentPage;
+                    engineEditor->setEditPage(engineEditor->editPageSelected(parentPage));
+                }
+            }
         } else {
             // No editor for this page (e.g. engine switched while on a page
             // that the new engine does not provide): go back to the menu.

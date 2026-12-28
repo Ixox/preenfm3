@@ -9,6 +9,7 @@
 
 #include "EditorPreenSamp.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "PreenSampLogo.h"
@@ -19,6 +20,8 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "fatfs.h"
+#include "preenfm3.h"
+#include "record_input.h"
 
 static int appendLiteral(char* buf, int n, const char* text);
 static int appendDec(char* buf, int n, uint32_t value);
@@ -28,18 +31,20 @@ static void padStatus(char* buf, int& n, int width);
 #define PREENSAMP_GLYPH_RECORD 130
 
 // Action slot ids (EditorSlotKind::Action). Scoped by kind, so they cannot
-// collide with the PreenSampParams ids or with the MIXER_VALUE_* id above.
+// collide with the PreenSampParams ids or with the MIXER_VALUE_* ids.
 enum PreenSampAction : uint8_t {
-    PREENSAMP_ACTION_BROWSER = 0, // E1 on Play -> Sample
-    PREENSAMP_ACTION_ZOOM = 1,    // E4 on Play -> Edit
+    PREENSAMP_ACTION_BROWSER = 0, // E1 on Sound -> Sample
+    PREENSAMP_ACTION_ZOOM = 1,    // E6 on Sound -> Trim
+    PREENSAMP_ACTION_SOURCE = 2,  // E1 on Record
+    PREENSAMP_ACTION_BARS = 3,    // E2 on Record
+    PREENSAMP_ACTION_CHANNELS = 4, // E3 on Record
 };
 
-// Name field: the Name page draws the take name here (large font, 10 px per
-// char), and the Record page shows the next take name at the same spot.
+// Name field: the Name page draws the take name here (large font, 10 px per char).
 #define NAME_FIELD_X 8
 #define NAME_FIELD_Y 56
 static const char* const sampInfoLines[] = {
-    "4 voices polyphony",
+    "4 voices, 2 in stereo",
     "",
     "Stream your samples direct",
     "from the SD card, monitor",
@@ -67,27 +72,67 @@ static void printFixed(FirmwareTftDisplay* tft, const char* text, int width) {
     }
 }
 
+// Record page: level meter and incoming waveform.
+#define REC_METER_X 8
+#define REC_METER_Y 124
+#define REC_METER_W 224
+#define REC_METER_H 12
+#define REC_FILE_X  148
+#define REC_SCOPE_X 20
+#define REC_SCOPE_W 200
+// Values of lastPeakText_ that are not dB.
+#define PEAK_TEXT_CLIP    1
+#define PEAK_TEXT_SILENCE -100
+#define PEAK_TEXT_NONE    -1000
+
+// Above the six buttons of the main page, so it is only reached from Sound.
+static const int PREENSAMP_PAGE_ARP_FX = 6;
+
 // clang-format off
-// "Sample": sample browser (E1), Root note (E3) and the mixer voice count (E4).
+// "Sample": sample browser (E1), Root note (E3), the mixer voice count (E4), stereo
+// (E5) and the fine tuning, below the root (E6).
 // The browser gets the whole first row so the full sample name can be shown.
 static const struct EditorPageState sampLoadState = {
     "Sample",
     { { EditorSlotKind::Action, PREENSAMP_ACTION_BROWSER, 0 }, BUTTON_EMPTY(), BUTTON_SIMPLE_PARAM(0, 0),
-        { EditorSlotKind::MixerValue, MIXER_VALUE_NUMBER_OF_VOICES, 0 }, BUTTON_EMPTY(), BUTTON_EMPTY() }
+        { EditorSlotKind::MixerValue, MIXER_VALUE_NUMBER_OF_VOICES, 0 }, BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_STEREO, 0),
+        BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_FINE, 0) }
 };
 
 // "Env": amplitude envelope.
 static const struct EditorPageState sampEnvState = {
     "Env",
-    { BUTTON_SIMPLE_PARAM(2, 0), BUTTON_SIMPLE_PARAM(3, 0), BUTTON_SIMPLE_PARAM(1, 0),
-      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(2, 0), BUTTON_SIMPLE_PARAM(3, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_GAIN, 0),
+      BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_VELO, 0), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
-// "Edit": start/end markers + loop mode + view zoom + loop crossfade.
+// "Env2" and "Lfo": FX1 modulation.
+static const struct EditorPageState sampEnv2State = {
+    "Env2",
+    { BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_ENV2_ATTACK, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_ENV2_DECAY, 0),
+      BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_ENV2_SUSTAIN, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_ENV2_RELEASE, 0),
+      BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_ENV2_DEST, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_ENV2_AMOUNT, 0) }
+};
+
+static const struct EditorPageState sampLfoState = {
+    "Lfo",
+    { BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LFO_SHAPE, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LFO_SPEED, 0),
+      BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LFO_SYNC, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LFO_RESTART, 0),
+      BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LFO_DEST, 0), BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LFO_AMOUNT, 0) }
+};
+
+// "Trim": start/end markers. "Loop": loop start, end, loop mode and crossfade. Both have
+// the zoom of the view.
+static const struct EditorPageState sampTrimState = {
+    "Trim",
+    { BUTTON_SIMPLE_PARAM(5, 0), BUTTON_SIMPLE_PARAM(6, 0), BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY(),
+      { EditorSlotKind::Action, PREENSAMP_ACTION_ZOOM, 0 } }
+};
+
 static const struct EditorPageState sampLoopState = {
-    "Edit",
-    { BUTTON_SIMPLE_PARAM(5, 0), BUTTON_SIMPLE_PARAM(6, 0), BUTTON_SIMPLE_PARAM(4, 0),
-      { EditorSlotKind::Action, PREENSAMP_ACTION_ZOOM, 0 }, BUTTON_EMPTY(), BUTTON_SIMPLE_PARAM(7, 0) }
+    "Loop",
+    { BUTTON_SIMPLE_PARAM(PREENSAMP_PARAM_LOOP_START, 0), BUTTON_SIMPLE_PARAM(6, 0), BUTTON_SIMPLE_PARAM(4, 0),
+      BUTTON_SIMPLE_PARAM(7, 0), BUTTON_EMPTY(), { EditorSlotKind::Action, PREENSAMP_ACTION_ZOOM, 0 } }
 };
 
 static const struct EditorPageButton sampLoadButton = {
@@ -95,19 +140,28 @@ static const struct EditorPageButton sampLoadButton = {
 };
 
 static const struct EditorPageButton sampEnvButton = {
-    "Env", BUTTONID_ENGINE_PAGE_2, 1, { &sampEnvState }
+    "Env", BUTTONID_ENGINE_PAGE_4, 1, { &sampEnvState }
 };
 
-static const struct EditorPageButton sampLoopButton = {
-    "Edit", BUTTONID_ENGINE_PAGE_3, 1, { &sampLoopState }
+static const struct EditorPageButton sampModButton = {
+    "Mod", BUTTONID_ENGINE_PAGE_5, 2, { &sampEnv2State, &sampLfoState }
 };
 
-// Pages in display order: Sample (browser + root note), Edit (start/end/loop +
-// view zoom), Env (amplitude envelope).
+// Opens the shared page, see buttonPressed(): never selected, so it has no state.
+static const struct EditorPageButton sampArpFxButton = {
+    "Arp/Fx", BUTTONID_ONLY_ONE_STATE, 1, { nullptr }
+};
+
+static const struct EditorPageButton sampTrimButton = {
+    "Trim", BUTTONID_ENGINE_PAGE_3, 2, { &sampTrimState, &sampLoopState }
+};
+
+// Pages in display order: Sample (browser + root note), Trim (start/end, loop, view
+// zoom), Env (amplitude envelope), Mod (FX1 modulation), Arp/Fx.
 static const struct EditorMenu sampMenu = {
-    "Play",
-    3,
-    { &sampLoadButton, &sampLoopButton, &sampEnvButton }
+    "Sound",
+    5,
+    { &sampLoadButton, &sampTrimButton, &sampEnvButton, &sampModButton, &sampArpFxButton }
 };
 
 // "Record": the recorder. Record (page 0) is the entry page: one action button
@@ -119,7 +173,8 @@ static const struct EditorPageState sampNameState = {
 
 static const struct EditorPageState sampRecordState = {
     "Record",
-    { BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    { { EditorSlotKind::Action, PREENSAMP_ACTION_SOURCE, 0 }, { EditorSlotKind::Action, PREENSAMP_ACTION_BARS, 0 },
+      { EditorSlotKind::Action, PREENSAMP_ACTION_CHANNELS, 0 }, BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageButton sampNameButton = {
@@ -138,7 +193,7 @@ static const struct EditorMenu sampSampleMenu = {
 };
 // clang-format on
 
-// Parameter ids are exactly the PreenSampParams field order; a MixerValue slot
+// Parameter ids are those of PreenSampParamId; a MixerValue slot
 // carries a MIXER_VALUE_* id instead, so the two namespaces never meet.
 static const char* sampParamName(const EditorSlot& slot) {
     if (slot.kind == EditorSlotKind::MixerValue) {
@@ -147,8 +202,8 @@ static const char* sampParamName(const EditorSlot& slot) {
     switch (slot.id) {
     case 0:
         return "Root";
-    case 1:
-        return "Level";
+    case PREENSAMP_PARAM_GAIN:
+        return "Gain";
     case 2:
         return "Attack";
     case 3:
@@ -161,6 +216,36 @@ static const char* sampParamName(const EditorSlot& slot) {
         return "End";
     case 7:
         return "Xfade";
+    case PREENSAMP_PARAM_LOOP_START:
+        return "LoopSt";
+    case PREENSAMP_PARAM_FINE:
+        return "Fine";
+    case PREENSAMP_PARAM_STEREO:
+        return "Stereo";
+    case PREENSAMP_PARAM_VELO:
+        return "Velo";
+    case PREENSAMP_PARAM_ENV2_ATTACK:
+        return "Attack";
+    case PREENSAMP_PARAM_ENV2_DECAY:
+        return "Decay";
+    case PREENSAMP_PARAM_ENV2_SUSTAIN:
+        return "Sust";
+    case PREENSAMP_PARAM_ENV2_RELEASE:
+        return "Release";
+    case PREENSAMP_PARAM_ENV2_DEST:
+    case PREENSAMP_PARAM_LFO_DEST:
+        return "Fx1";
+    case PREENSAMP_PARAM_ENV2_AMOUNT:
+    case PREENSAMP_PARAM_LFO_AMOUNT:
+        return "Amt";
+    case PREENSAMP_PARAM_LFO_SHAPE:
+        return "Shape";
+    case PREENSAMP_PARAM_LFO_SPEED:
+        return "Speed";
+    case PREENSAMP_PARAM_LFO_SYNC:
+        return "Sync";
+    case PREENSAMP_PARAM_LFO_RESTART:
+        return "Restart";
     default:
         return "";
     }
@@ -225,10 +310,14 @@ const struct EditorMenu* EditorPreenSamp::getEngineMenu(int page) const {
 }
 
 int EditorPreenSamp::getCommonPage(int page) const {
-    if (page == 2) {
+    if (page == PREENSAMP_PAGE_ARP_FX) {
         return COMMON_PAGE_ARP_FX;
     }
     return COMMON_PAGE_NONE;
+}
+
+int EditorPreenSamp::getParentPage(int page) const {
+    return page == PREENSAMP_PAGE_ARP_FX ? 0 : -1;
 }
 
 Timbre* EditorPreenSamp::timbre() {
@@ -290,7 +379,7 @@ void EditorPreenSamp::drawWaveform() {
 void EditorPreenSamp::resetView() {
     zoomX10_ = 10;
     viewStart_ = 0;
-    viewAnchor_ = 0;
+    viewAnchor_ = MARKER_START;
     overviewPending_ = false;
 }
 
@@ -300,8 +389,8 @@ uint32_t EditorPreenSamp::viewFrames() const {
         return 1;
     }
     uint32_t vf = (uint32_t)(((uint64_t)n * 10u) / zoomX10_);
-    if (vf < 1) {
-        vf = 1;
+    if (vf < (uint32_t)theme_.oscilloW) {
+        vf = (uint32_t)theme_.oscilloW;
     }
     if (vf > n) {
         vf = n;
@@ -321,24 +410,39 @@ void EditorPreenSamp::clampView() {
     }
 }
 
-// Parameter value (0..PREENSAMP_POS_MAX) -> frame index.
-uint32_t EditorPreenSamp::posFromParam(uint16_t v) const {
-    const uint32_t n = sampData(currentTimbre()).frames;
-    if (n == 0) {
-        return 0;
-    }
-    uint32_t p = sampFrameFromParam(v, n);
-    if (p >= n) {
-        p = n - 1;
-    }
-    return p;
-}
-
 // Frame index -> display column. May be outside [0, w) when off-screen.
 int EditorPreenSamp::xForFrame(uint32_t frame) const {
     const uint32_t vf = viewFrames();
     const int64_t rel = (int64_t)frame - (int64_t)viewStart_;
     return (int)((rel * theme_.oscilloW) / (int64_t)vf);
+}
+
+// Marker followed by the zoom.
+int EditorPreenSamp::viewAnchor() {
+    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
+    if (viewAnchor_ == MARKER_LOOP_START && params->loopMode == PREENSAMP_LOOP_ONESHOT) {
+        viewAnchor_ = MARKER_START; // it is not shown any more
+    }
+    return viewAnchor_;
+}
+
+uint32_t EditorPreenSamp::markerFrame(int marker) {
+    const PreenSampPatch* params = (const PreenSampPatch*)timbre()->getPatchMemory();
+    const uint32_t n = sampData(currentTimbre()).frames;
+    uint32_t frame = params->pos.start;
+    if (marker == MARKER_END) {
+        frame = params->pos.end;
+    } else if (marker == MARKER_LOOP_START) {
+        frame = sampLoopStart(*params);
+    }
+    // The end can be just after the last frame: keep its line on the screen.
+    return frame < n ? frame : (n > 0 ? n - 1 : 0);
+}
+
+void EditorPreenSamp::forgetMarkers() {
+    for (int m = 0; m < MARKER_COUNT; m++) {
+        lastMarkerX_[m] = -1;
+    }
 }
 
 void EditorPreenSamp::scheduleOverview() {
@@ -351,38 +455,57 @@ void EditorPreenSamp::afterViewChange() {
     scheduleOverview();
 }
 
-// E4: zoom in/out around the anchor marker. The anchor keeps its screen column,
-// then the other marker is brought back into view if the zoom pushed it out.
-// One detent steps by 0.1 below 2.0x, 0.5 from 2.0x to 10.0x, 2.0 above.
-// Going down uses the band just below the current value, so 2.0x steps back to
-// 1.9x and 10.0x back to 9.5x instead of skipping over the boundary.
+// One sample per pixel: there is nothing more to see beyond.
+uint32_t EditorPreenSamp::maxZoomX10() const {
+    const uint32_t w = (uint32_t)theme_.oscilloW;
+    const uint32_t z = (uint32_t)(((uint64_t)sampData(currentTimbre()).frames * 10u + w - 1) / w);
+    return z > 10 ? z : 10;
+}
+
+// Zoom step of one detent, from a given zoom up to the next line.
+struct ZoomBand {
+    uint32_t from;
+    uint32_t step;
+};
+
+static const ZoomBand& zoomBand(uint32_t zoomX10) {
+    static const ZoomBand bands[] = {{10, 1}, {20, 5}, {100, 20}, {1000, 200}, {10000, 2000}, {100000, 20000}};
+    int b = (int)(sizeof(bands) / sizeof(bands[0])) - 1;
+    while (b > 0 && zoomX10 < bands[b].from) {
+        b--;
+    }
+    return bands[b];
+}
+
+// E6: zoom in/out around the anchor marker, which keeps its screen column. Going
+// down uses the band just below the current value, so 2.0x steps back to 1.9x and
+// 10.0x back to 9.5x instead of skipping over the boundary.
 void EditorPreenSamp::applyZoom(int ticks) {
     if (ticks == 0) {
         return;
     }
     const int dir = (ticks > 0) ? 1 : -1;
     const int count = (ticks > 0) ? ticks : -ticks;
-    int z = (int)zoomX10_;
+    const uint32_t zmax = maxZoomX10();
+    uint32_t z = zoomX10_;
     for (int k = 0; k < count; k++) {
-        const int band = (dir > 0) ? z : (z - 1);
-        const int step = (band < 20) ? 1 : ((band < 100) ? 5 : 20);
-        z += dir * step;
-        if (z < 10) {
-            z = 10;
-            break;
-        }
-        if (z > 1000) {
-            z = 1000;
-            break;
+        if (dir > 0) {
+            z += zoomBand(z).step;
+            if (z >= zmax) {
+                z = zmax;
+                break;
+            }
+        } else if (z > 10) {
+            const ZoomBand& band = zoomBand(z - 1);
+            z = z > band.from + band.step ? z - band.step : band.from;
         }
     }
-    if (z == (int)zoomX10_) {
+    if (z == zoomX10_) {
         return;
     }
 
-    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
     const uint32_t n = sampData(currentTimbre()).frames;
-    const uint32_t anchorFrame = viewAnchor_ ? posFromParam(params->end) : posFromParam(params->start);
+    const uint32_t anchorFrame = markerFrame(viewAnchor());
 
     // Preserve the anchor's *fractional* position in the window. Going through
     // an integer screen column and back loses up to a pixel on every detent,
@@ -391,7 +514,7 @@ void EditorPreenSamp::applyZoom(int ticks) {
     const uint32_t vfOld = viewFrames();
     const uint32_t vsOld = viewStart_;
 
-    zoomX10_ = (uint16_t)z;
+    zoomX10_ = z;
     viewStart_ = 0;
     clampView();
 
@@ -411,18 +534,11 @@ void EditorPreenSamp::applyZoom(int ticks) {
     afterViewChange();
 }
 
-// Switch 4 on the Edit page: fit the view to the start/end selection. The zoom
-// is rounded *down* to an allowed value, so the window is typically a little
-// wider than the selection and both markers sit inside rather than on the very
-// edges.
-void EditorPreenSamp::zoomToSelection() {
+// Fit the view to the frames s..e. The zoom is rounded *down* to an allowed value,
+// so the window is typically a little wider than the selection and both markers sit
+// inside rather than on the very edges.
+void EditorPreenSamp::fitView(uint32_t s, uint32_t e) {
     const uint32_t n = sampData(currentTimbre()).frames;
-    if (n == 0) {
-        return;
-    }
-    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
-    const uint32_t s = posFromParam(params->start);
-    const uint32_t e = posFromParam(params->end);
     const uint32_t sel = (e > s) ? (e - s) : 1;
 
     // Largest allowed zoom whose window still contains the selection. The +1
@@ -430,35 +546,47 @@ void EditorPreenSamp::zoomToSelection() {
     uint32_t zmax = (uint32_t)(((uint64_t)n * 10u) / (uint64_t)(sel + 1u));
     if (zmax < 10) {
         zmax = 10;
-    } else if (zmax > 1000) {
-        zmax = 1000;
     }
-    uint32_t z;
-    if (zmax >= 100) {
-        z = 100 + ((zmax - 100) / 20) * 20;
-    } else if (zmax >= 20) {
-        z = 20 + ((zmax - 20) / 5) * 5;
+    if (zmax >= maxZoomX10()) {
+        zoomX10_ = maxZoomX10();
     } else {
-        z = zmax;
+        const ZoomBand& band = zoomBand(zmax);
+        zoomX10_ = band.from + ((zmax - band.from) / band.step) * band.step;
     }
-
-    zoomX10_ = (uint16_t)z;
-    viewAnchor_ = 0;
     viewStart_ = s;
     clampView();
+}
+
+// Switch 6 on the Trim page: fit start..end, or loop start..end when the view
+// already shows the first one.
+void EditorPreenSamp::zoomToSelection() {
+    if (sampData(currentTimbre()).frames == 0) {
+        return;
+    }
+    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
+    const uint32_t oldZoom = zoomX10_;
+    const uint32_t oldStart = viewStart_;
+
+    viewAnchor_ = MARKER_START;
+    fitView(markerFrame(MARKER_START), markerFrame(MARKER_END));
+    if (params->loopMode != PREENSAMP_LOOP_ONESHOT && zoomX10_ == oldZoom && viewStart_ == oldStart) {
+        fitView(markerFrame(MARKER_LOOP_START), markerFrame(MARKER_END));
+        if (zoomX10_ != oldZoom || viewStart_ != oldStart) {
+            viewAnchor_ = MARKER_LOOP_START;
+        }
+    }
     afterViewChange();
 }
 
 // Returns true when the window moved (a full redraw is then needed).
-bool EditorPreenSamp::followCursor(bool endMarker) {
-    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
+bool EditorPreenSamp::followCursor() {
     const uint32_t n = sampData(currentTimbre()).frames;
     const uint32_t vf = viewFrames();
     if (n == 0 || vf >= n) {
         viewStart_ = 0;
         return false;
     }
-    const uint32_t pos = endMarker ? posFromParam(params->end) : posFromParam(params->start);
+    const uint32_t pos = markerFrame(viewAnchor());
     if (pos >= viewStart_ && pos < viewStart_ + vf) {
         return false; // still inside: the view does not move
     }
@@ -476,48 +604,40 @@ bool EditorPreenSamp::followCursor(bool endMarker) {
 void EditorPreenSamp::drawMarkers() {
     const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
     const int w = theme_.oscilloW;
-    const int y = theme_.oscilloY;
-    const int h = theme_.oscilloH;
-    const int xStart = xForFrame(posFromParam(params->start));
-    const int xEnd = xForFrame(posFromParam(params->end));
-    const bool startIn = (xStart >= 0 && xStart < w);
-    const bool endIn = (xEnd >= 0 && xEnd < w);
+    const int anchor = viewAnchor();
+    int x[MARKER_COUNT];
+    int width[MARKER_COUNT];
 
-    // The anchored marker (the zoom pivot) is drawn 2 px wide.
-    const int startW = (viewAnchor_ == 0) ? 2 : 1;
-    const int endW = (viewAnchor_ == 1) ? 2 : 1;
-    const bool widthChanged = (startW != (int)lastStartW_) || (endW != (int)lastEndW_);
-
-    // Erase the previous marker columns (markers span the full height, so the
-    // whole column is cleared, then the stored waveform bar is repainted).
-    if (lastStartX_ >= 0 && (lastStartX_ != xStart || widthChanged)) {
-        for (int i = 0; i < lastStartW_; i++) {
-            if (lastStartX_ + i < w) {
-                eraseMarkerColumn(lastStartX_ + i);
-            }
+    for (int m = 0; m < MARKER_COUNT; m++) {
+        x[m] = xForFrame(markerFrame(m));
+        if (x[m] < 0 || x[m] >= w || (m == MARKER_LOOP_START && params->loopMode == PREENSAMP_LOOP_ONESHOT)) {
+            x[m] = -1;
         }
-    }
-    if (lastEndX_ >= 0 && (lastEndX_ != xEnd || widthChanged)) {
-        for (int i = 0; i < lastEndW_; i++) {
-            if (lastEndX_ + i < w) {
-                eraseMarkerColumn(lastEndX_ + i);
+        // The anchored marker (the zoom pivot) is drawn 2 px wide.
+        width[m] = (m == anchor) ? 2 : 1;
+        if (x[m] + width[m] > w) {
+            x[m] = w - width[m];
+        }
+        // Erase the previous marker columns (markers span the full height, so the
+        // whole column is cleared, then the stored waveform bar is repainted).
+        if (lastMarkerX_[m] >= 0 && (lastMarkerX_[m] != x[m] || lastMarkerW_[m] != width[m])) {
+            for (int i = 0; i < lastMarkerW_[m]; i++) {
+                eraseMarkerColumn(lastMarkerX_[m] + i);
             }
         }
     }
 
-    if (startIn) {
-        const int x = (xStart + startW > w) ? (w - startW) : xStart;
-        tft_->fillArea(theme_.oscilloX + x, y, startW, h, COLOR_YELLOW);
+    // The loop start first: it is under the start marker when both are the same.
+    static const uint8_t order[MARKER_COUNT] = {MARKER_LOOP_START, MARKER_START, MARKER_END};
+    static const TFT_COLOR colors[MARKER_COUNT] = {COLOR_YELLOW, COLOR_RED, COLOR_GREEN};
+    for (int k = 0; k < MARKER_COUNT; k++) {
+        const int m = order[k];
+        if (x[m] >= 0) {
+            tft_->fillArea(theme_.oscilloX + x[m], theme_.oscilloY, width[m], theme_.oscilloH, colors[m]);
+        }
+        lastMarkerX_[m] = x[m];
+        lastMarkerW_[m] = (uint8_t)width[m];
     }
-    if (endIn) {
-        const int x = (xEnd + endW > w) ? (w - endW) : xEnd;
-        tft_->fillArea(theme_.oscilloX + x, y, endW, h, COLOR_RED);
-    }
-
-    lastStartX_ = startIn ? xStart : -1;
-    lastEndX_ = endIn ? xEnd : -1;
-    lastStartW_ = (uint8_t)startW;
-    lastEndW_ = (uint8_t)endW;
 }
 
 void EditorPreenSamp::eraseMarkerColumn(int x) {
@@ -550,14 +670,12 @@ void EditorPreenSamp::drawVoicesBlocked() {
         tft_->printSmallChars(lines[i]);
     }
 
-    lastStartX_ = -1;
-    lastEndX_ = -1;
+    forgetMarkers();
 }
 
 void EditorPreenSamp::drawAlgorithm() {
     clearWaveArea();
-    lastStartX_ = -1;
-    lastEndX_ = -1;
+    forgetMarkers();
     if (recordPageActive_) {
         return;
     }
@@ -599,16 +717,23 @@ void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* edit
         tft_->drawSimpleBorderButton(labels[button], 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
         return;
     }
-    // Edit page: switches 4/5/6 are actions, not page selectors. They are drawn
-    // as green-bordered black buttons, they never change the page.
-    if (page == &sampLoopButton && button >= BUTTON_SWITCH_4) {
-        tft_->drawSimpleBorderButton(button == BUTTON_SWITCH_4 ? "Zoom" : "", 270, 29, (uint8_t)button, COLOR_GRAY,
-                                     COLOR_GREEN);
+    // Sample, Env and Trim pages: switch 6 is an action, not a page selector. It is drawn
+    // as a green-bordered black button.
+    if (page == &sampLoadButton && button == BUTTON_SWITCH_6) {
+        tft_->drawSimpleBorderButton("Find", 270, 29, (uint8_t)button, COLOR_GRAY, COLOR_GREEN);
+        return;
+    }
+    if (page == &sampEnvButton && button == BUTTON_SWITCH_6) {
+        tft_->drawSimpleBorderButton("Norm", 270, 29, (uint8_t)button, COLOR_GRAY, COLOR_GREEN);
+        return;
+    }
+    if (page == &sampTrimButton && button == BUTTON_SWITCH_6) {
+        tft_->drawSimpleBorderButton(buttonStateRef(BUTTONID_ENGINE_PAGE_3) == 0 ? "Fit" : "Snap", 270, 29, (uint8_t)button, COLOR_GRAY, COLOR_GREEN);
         return;
     }
     // Record page: switch 1 is the record disc, switch 2 appears as Cancel only
-    // while a take is running. The other slots are empty action buttons: the
-    // Name page must not be reachable from here.
+    // while a take is running. The other slots are empty: the Name page must not
+    // be reachable from here.
     if (page == &sampRecordButton) {
         if (button == BUTTON_SWITCH_1) {
             static const char recordGlyph[] = {(char)PREENSAMP_GLYPH_RECORD, 0};
@@ -616,7 +741,8 @@ void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* edit
         } else if (button == BUTTON_SWITCH_2 && sampRecorderActive()) {
             tft_->drawSimpleBorderButton("Cancel", 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
         } else {
-            tft_->drawSimpleBorderButton(nullptr, 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
+            tft_->drawButton("", 270, 29, button, 0, 0, theme_.buttonBackgroundInactive, theme_.buttonText,
+                             theme_.buttonTextInactive, theme_.buttonIndicatorActive, theme_.buttonIndicatorInactive);
         }
         return;
     }
@@ -636,7 +762,8 @@ void EditorPreenSamp::printParameterName(int button, const EditorSlot& slot, con
     const int width = (button % 3 == 2) ? 5 : 7;
     const char* name;
     if (slot.kind == EditorSlotKind::Action) {
-        name = (slot.id == PREENSAMP_ACTION_ZOOM) ? "Zoom" : "Sample";
+        static const char* const names[] = {"Sample", "Zoom", "Source", "Bars", "Chan"};
+        name = names[slot.id];
     } else if (slot.kind == EditorSlotKind::Param || slot.kind == EditorSlotKind::MixerValue) {
         name = sampParamName(slot);
     } else {
@@ -647,6 +774,47 @@ void EditorPreenSamp::printParameterName(int button, const EditorSlot& slot, con
         return;
     }
     printFixed(tft_, name, width);
+}
+
+static void formatModValue(char* buf, const PreenSampModParams& mod, int id) {
+    static const char* const shapes[PREENSAMP_LFO_SHAPE_COUNT] = {"Sin", "Tri", "Saw", "Square", "Rand"};
+    static const char* const divisions[PREENSAMP_LFO_DIV_COUNT] = {"4 Bar", "2 Bar", "1 Bar", "1/2",   "1/4",  "1/4T",
+                                                                   "1/8",   "1/8T",  "1/16",  "1/16T", "1/32"};
+    static const char* const dests[PREENSAMP_DEST_COUNT] = {"Param1", "Param2", "Mix"};
+    const int value = sampModGet(mod, id);
+    int n = 0;
+    switch (id) {
+    case PREENSAMP_PARAM_ENV2_DEST:
+    case PREENSAMP_PARAM_LFO_DEST:
+        n = appendLiteral(buf, n, dests[value]);
+        break;
+    case PREENSAMP_PARAM_LFO_SHAPE:
+        n = appendLiteral(buf, n, shapes[value]);
+        break;
+    case PREENSAMP_PARAM_LFO_SYNC:
+    case PREENSAMP_PARAM_LFO_RESTART:
+        n = appendLiteral(buf, n, value ? "On" : "Off");
+        break;
+    case PREENSAMP_PARAM_LFO_SPEED:
+        if (mod.lfoSync) {
+            n = appendLiteral(buf, n, divisions[sampLfoDivision(value)]);
+        } else {
+            // Hz: "0.05" .. "20.00"
+            const uint32_t centiHz = (uint32_t)(sampLfoHz(value) * 100.0f + 0.5f);
+            n = appendDec(buf, n, centiHz / 100u);
+            buf[n++] = '.';
+            buf[n++] = (char)('0' + (centiHz / 10u) % 10u);
+            buf[n++] = (char)('0' + centiHz % 10u);
+        }
+        break;
+    default:
+        if (value < 0) {
+            buf[n++] = '-';
+        }
+        n = appendDec(buf, n, (uint32_t)(value < 0 ? -value : value));
+        break;
+    }
+    buf[n] = 0;
 }
 
 void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
@@ -668,12 +836,15 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
     }
 
     if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_ZOOM) {
-        // View zoom: "1.0x" .. "9.5x", then whole numbers "10x" .. "100x" (the
-        // step above 10.0x is 2.0x, so there is no decimal to show).
+        // View zoom: "1.0x" .. "9.5x", then "10x" .. "9999x", then "10kx" .. to
+        // stay in 5 characters.
         char buf[8];
         int n = 0;
-        if (zoomX10_ >= 100) {
-            n = appendDec(buf, n, (uint32_t)(zoomX10_ / 10));
+        if (zoomX10_ >= 100000) {
+            n = appendDec(buf, n, zoomX10_ / 10000);
+            buf[n++] = 'k';
+        } else if (zoomX10_ >= 100) {
+            n = appendDec(buf, n, zoomX10_ / 10);
         } else {
             buf[n++] = (char)('0' + (zoomX10_ / 10));
             buf[n++] = '.';
@@ -682,6 +853,36 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
         buf[n++] = 'x';
         buf[n] = 0;
         printFixed(tft_, buf, 5);
+        return;
+    }
+
+    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_SOURCE) {
+        const int source = sampRecorderSource();
+        char buf[8] = "USB";
+        if (source == RECORD_INPUT_SOURCE_MIX) {
+            appendLiteral(buf, 0, "Mix");
+        } else if (source != RECORD_INPUT_SOURCE_USB) {
+            const int n = appendLiteral(buf, 0, "Inst ");
+            buf[n] = (char)('0' + source);
+            buf[n + 1] = 0;
+        }
+        printFixed(tft_, buf, 7);
+        return;
+    }
+
+    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_CHANNELS) {
+        printFixed(tft_, sampRecorderStereo() ? "Ster" : "Mono", 5);
+        return;
+    }
+
+    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_BARS) {
+        char buf[4] = "Off";
+        const int bars = sampRecorderBars();
+        if (bars != 0) {
+            buf[0] = (char)('0' + bars);
+            buf[1] = 0;
+        }
+        printFixed(tft_, buf, 7);
         return;
     }
 
@@ -723,28 +924,89 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
         return;
     }
 
+    if (sampIsModParam(slot.id)) {
+        const PreenSampModParams& mod = ((const PreenSampPatch*)timbre()->getPatchMemory())->mod;
+        char buf[8];
+        formatModValue(buf, mod, slot.id);
+        // The third column is 5 characters wide.
+        printFixed(tft_, buf, (encoder % 3 == 2) ? 5 : 7);
+        return;
+    }
+
     const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
     if (slot.id == 4) {
         printFixed(tft_, params->loopMode == PREENSAMP_LOOP_FORWARD ? "On" : "Off", 5);
         return;
     }
+    // The third column is 5 characters wide.
+    const int width = (encoder % 3 == 2) ? 5 : 7;
+    if ((slot.id == 7 || slot.id == PREENSAMP_PARAM_LOOP_START) && params->loopMode == PREENSAMP_LOOP_ONESHOT) {
+        printFixed(tft_, "-", width); // no loop
+        return;
+    }
     if (slot.id == 7) {
-        printFixed(tft_, params->xfade ? "Yes" : "No", 5);
+        const uint32_t rate = sampData(currentTimbre()).sampleRate;
+        if (params->xfade == PREENSAMP_XFADE_OFF || rate == 0) {
+            printFixed(tft_, "Off", width);
+            return;
+        }
+        char buf[14];
+        int n = appendDec(buf, 0, (sampXfadeFrames(params->xfade) * 1000u + rate / 2) / rate);
+        n = appendLiteral(buf, n, " ms");
+        buf[n] = 0;
+        printFixed(tft_, buf, width);
+        return;
+    }
+    if (slot.id == PREENSAMP_PARAM_GAIN) {
+        // dB: "Off", "-40.0" .. "+40.0"
+        const int gain = ((const PreenSampPatch*)params)->tuning.gain;
+        char buf[8];
+        int n = 0;
+        if (gain <= PREENSAMP_GAIN_OFF) {
+            n = appendLiteral(buf, n, "Off");
+        } else {
+            const uint32_t tenths = (uint32_t)(gain < 0 ? -gain : gain);
+            if (gain != 0) {
+                buf[n++] = gain < 0 ? '-' : '+';
+            }
+            n = appendDec(buf, n, tenths / 10u);
+            buf[n++] = '.';
+            buf[n++] = (char)('0' + tenths % 10u);
+        }
+        buf[n] = 0;
+        printFixed(tft_, buf, width);
+        return;
+    }
+    if (slot.id == PREENSAMP_PARAM_STEREO) {
+        const bool stereo = ((const PreenSampPatch*)params)->tuning.stereo != 0;
+        printFixed(tft_, sampData(currentTimbre()).channels != 2 ? "-" : (stereo ? "On" : "Off"), width);
+        return;
+    }
+    if (slot.id == PREENSAMP_PARAM_FINE) {
+        const int fine = ((const PreenSampPatch*)params)->tuning.fine;
+        char buf[8];
+        int n = 0;
+        if (fine != 0) {
+            buf[n++] = fine < 0 ? '-' : '+';
+        }
+        n = appendDec(buf, n, (uint32_t)(fine < 0 ? -fine : fine));
+        buf[n] = 0;
+        printFixed(tft_, buf, width);
         return;
     }
     int value = 0;
     if (slot.id == 0) {
         value = params->rootNote;
-    } else if (slot.id == 1) {
-        value = params->level;
     } else if (slot.id == 2) {
         value = params->attack;
     } else if (slot.id == 3) {
         value = params->release;
     } else if (slot.id == 5) {
-        value = (int)posFromParam(params->start); // sample position
+        value = (int)markerFrame(MARKER_START); // sample position
     } else if (slot.id == 6) {
-        value = (int)posFromParam(params->end); // sample position
+        value = (int)((const PreenSampPatch*)params)->pos.end; // sample position
+    } else if (slot.id == PREENSAMP_PARAM_LOOP_START) {
+        value = (int)markerFrame(MARKER_LOOP_START); // sample position
     }
     tft_->print(value);
     int digits = 1;
@@ -753,7 +1015,7 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
         v /= 10;
         digits++;
     }
-    for (int i = digits; i < 5; i++) {
+    for (int i = digits; i < width; i++) {
         tft_->print(' ');
     }
 }
@@ -765,6 +1027,7 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
         return;
     }
     const EditorSlot slot = slotForEncoder(encoder);
+    cancelNormalize();
 
     // No voice in the shared pool: the timbre is inactive. Nothing is editable,
     // in particular the sample cannot be changed while it cannot be played.
@@ -775,6 +1038,34 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
     if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_ZOOM) {
         applyZoom(ticks);
         displayParamValue(encoder);
+        return;
+    }
+
+    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_BARS) {
+        const int bars = sampRecorderBars();
+        const int next = ticks > 0 ? (bars == 0 ? 1 : bars * 2) : bars / 2;
+        sampRecorderSetBars(next > 8 ? 8 : next);
+        displayParamValue(encoder);
+        return;
+    }
+
+    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_CHANNELS) {
+        sampRecorderSetStereo(ticks > 0);
+        displayParamValue(encoder);
+        return;
+    }
+
+    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_SOURCE) {
+        // PreenSamp is silent on this page: skip the instruments that use it.
+        const int step = ticks > 0 ? 1 : -1;
+        int source = sampRecorderSource() + step;
+        while (source > RECORD_INPUT_SOURCE_USB && source < RECORD_INPUT_SOURCE_MIX && !isRecordSource(source)) {
+            source += step;
+        }
+        if (source >= RECORD_INPUT_SOURCE_USB && source <= RECORD_INPUT_SOURCE_MIX) {
+            sampRecorderSetSource(source);
+            displayParamValue(encoder);
+        }
         return;
     }
 
@@ -806,16 +1097,44 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
                 return;
             }
         }
-        if (sampLoadSample(currentTimbre(), cur)) {
-            // New sample: reset the start/end markers to the full file.
-            const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
-            if (params->start != 0) {
-                synthState_->propagateNewEngineParamValue(currentTimbre(), 5, 0, (float)params->start, 0.0f);
+        // Skip the files that cannot be read; back to the previous one if none can.
+        const int step = cur < previous ? -1 : 1;
+        bool loaded = sampLoadSample(currentTimbre(), cur);
+        while (!loaded && cur + step >= 0 && cur + step < count) {
+            cur += step;
+            loaded = sampLoadSample(currentTimbre(), cur);
+        }
+        if (!loaded) {
+            if (previous >= 0 && sampLoadSample(currentTimbre(), previous)) {
+                // The markers are kept: preload again from the start marker.
+                sampMarkPreloadDirty(currentTimbre(), markerFrame(MARKER_START), HAL_GetTick());
             }
-            if (params->end != PREENSAMP_POS_MAX) {
-                synthState_->propagateNewEngineParamValue(currentTimbre(), 6, 0, (float)params->end,
-                                                          (float)PREENSAMP_POS_MAX);
+            return;
+        }
+        if (cur != previous) {
+            // New sample: reset the markers to the full file.
+            const PreenSampPatch* params = (const PreenSampPatch*)timbre()->getPatchMemory();
+            if (params->pos.loopStart != 0) {
+                synthState_->propagateNewEngineParamValue(currentTimbre(), PREENSAMP_PARAM_LOOP_START, 0,
+                                                          (float)params->pos.loopStart, 0.0f);
             }
+            if (params->pos.start != 0) {
+                synthState_->propagateNewEngineParamValue(currentTimbre(), 5, 0, (float)params->pos.start, 0.0f);
+            }
+            synthState_->propagateNewEngineParamValue(currentTimbre(), 6, 0, (float)params->pos.end,
+                                                      (float)sampData(currentTimbre()).frames);
+            if (params->tuning.fine != 0) {
+                synthState_->propagateNewEngineParamValue(currentTimbre(), PREENSAMP_PARAM_FINE, 0,
+                                                          (float)params->tuning.fine, 0.0f);
+            }
+            if (params->tuning.gain != 0) {
+                synthState_->propagateNewEngineParamValue(currentTimbre(), PREENSAMP_PARAM_GAIN, 0,
+                                                          (float)params->tuning.gain, 0.0f);
+            }
+            // On when there is enough place for it, see PreenSampEngine.
+            synthState_->propagateNewEngineParamValue(currentTimbre(), PREENSAMP_PARAM_STEREO, 0,
+                                                      (float)params->tuning.stereo,
+                                                      sampData(currentTimbre()).channels == 2 ? 1.0f : 0.0f);
             // New sample: back to 1.0x on the full file, rebuild the overview.
             resetView();
             waveformDirty_ = true;
@@ -854,15 +1173,64 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
         return;
     }
 
+    if (sampIsModParam(slot.id)) {
+        const PreenSampModParams& mod = ((const PreenSampPatch*)timbre()->getPatchMemory())->mod;
+        const int before = sampModGet(mod, slot.id);
+        int after = before + ticks;
+        if (slot.id == PREENSAMP_PARAM_LFO_SPEED && mod.lfoSync) {
+            // One detent per note division.
+            int division = sampLfoDivision(before) + ticks;
+            if (division < 0) {
+                division = 0;
+            } else if (division >= PREENSAMP_LFO_DIV_COUNT) {
+                division = PREENSAMP_LFO_DIV_COUNT - 1;
+            }
+            after = sampLfoSpeedForDivision(division);
+        }
+        if (after < sampModMin(slot.id)) {
+            after = sampModMin(slot.id);
+        } else if (after > sampModMax(slot.id)) {
+            after = sampModMax(slot.id);
+        }
+        if (after != before) {
+            synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, slot.context, (float)before, (float)after);
+        }
+        return;
+    }
+
     const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
+    if ((slot.id == 7 || slot.id == PREENSAMP_PARAM_LOOP_START) && params->loopMode == PREENSAMP_LOOP_ONESHOT) {
+        return;
+    }
+    const PreenSampPatch* patch = (const PreenSampPatch*)params;
+    if (slot.id == PREENSAMP_PARAM_STEREO) {
+        const int before = patch->tuning.stereo;
+        const int after = ticks > 0 ? 1 : 0;
+        if (sampData(currentTimbre()).channels != 2 || after == before) {
+            return;
+        }
+        synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, slot.context, (float)before, (float)after);
+        if (patch->tuning.stereo != after) {
+            showMessage("1 voice left");
+        }
+        return;
+    }
+    const uint32_t frames = sampData(currentTimbre()).frames;
+    int marker = -1;
     int oldValue = 0;
+    int minValue = 0;
     int maxValue = 127;
     if (slot.id == 0) {
         oldValue = params->rootNote;
         maxValue = 127;
-    } else if (slot.id == 1) {
-        oldValue = params->level;
-        maxValue = 200; // 100 = unity, 200 = +6 dB
+    } else if (slot.id == PREENSAMP_PARAM_FINE) {
+        oldValue = patch->tuning.fine;
+        minValue = -PREENSAMP_FINE_MAX;
+        maxValue = PREENSAMP_FINE_MAX;
+    } else if (slot.id == PREENSAMP_PARAM_GAIN) {
+        oldValue = patch->tuning.gain;
+        minValue = PREENSAMP_GAIN_OFF;
+        maxValue = PREENSAMP_GAIN_MAX;
     } else if (slot.id == 2) {
         oldValue = params->attack;
         maxValue = 127;
@@ -873,47 +1241,71 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
         oldValue = params->loopMode;
         maxValue = 1;
     } else if (slot.id == 7) {
-        oldValue = params->xfade;
-        maxValue = 1;
+        // From the shortest to the longest.
+        static const uint8_t kOrder[PREENSAMP_XFADE_COUNT] = {PREENSAMP_XFADE_OFF, PREENSAMP_XFADE_128, PREENSAMP_XFADE_256,
+                                                              PREENSAMP_XFADE_512, PREENSAMP_XFADE_1024};
+        int rank = 0;
+        while (rank < PREENSAMP_XFADE_COUNT - 1 && kOrder[rank] != params->xfade) {
+            rank++;
+        }
+        rank += ticks;
+        rank = rank < 0 ? 0 : (rank < PREENSAMP_XFADE_COUNT ? rank : PREENSAMP_XFADE_COUNT - 1);
+        if (kOrder[rank] != params->xfade) {
+            synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, slot.context, (float)params->xfade,
+                                                      (float)kOrder[rank]);
+        }
+        return;
     } else if (slot.id == 5) {
-        oldValue = params->start;
-        maxValue = PREENSAMP_POS_MAX - 1; // keep start < end
+        marker = MARKER_START;
+        oldValue = (int)patch->pos.start;
+        maxValue = (int)frames - 1; // keep start < end
     } else if (slot.id == 6) {
-        oldValue = params->end;
-        maxValue = PREENSAMP_POS_MAX;
+        marker = MARKER_END;
+        oldValue = (int)patch->pos.end;
+        minValue = 1; // end must stay after start
+        maxValue = (int)frames;
+    } else if (slot.id == PREENSAMP_PARAM_LOOP_START) {
+        marker = MARKER_LOOP_START;
+        oldValue = (int)sampLoopStart(*patch);
+        minValue = (int)patch->pos.start;
+        maxValue = (int)patch->pos.end - 1;
     } else {
         return;
     }
 
     // Moving a marker: one detent covers one pixel of the visible window, so
-    // the resolution follows the zoom. At 1.0x this is the old feel exactly.
+    // the resolution follows the zoom, down to one frame.
     int step = 1;
-    if (slot.id == 5 || slot.id == 6) {
-        const uint32_t n = sampData(currentTimbre()).frames ? sampData(currentTimbre()).frames : 1;
-        const uint64_t units = ((uint64_t)(PREENSAMP_POS_MAX + 1) * viewFrames()) / ((uint64_t)n * 127u);
-        step = (int)(units > 1u ? units : 1u);
+    if (marker >= 0) {
+        if (frames == 0) {
+            return;
+        }
+        step = (int)(viewFrames() / (uint32_t)theme_.oscilloW);
+        if (step < 1) {
+            step = 1;
+        }
     }
 
     int newValue = oldValue + ticks * step;
-    if (newValue < 0) {
-        newValue = 0;
-    } else if (newValue > maxValue) {
+    if (slot.id == PREENSAMP_PARAM_GAIN) {
+        // Norm gives tenths of dB: back on the steps of 0.5 dB.
+        const int fromOff = oldValue - PREENSAMP_GAIN_OFF + (ticks < 0 ? PREENSAMP_GAIN_STEP - 1 : 0);
+        newValue = PREENSAMP_GAIN_OFF + (fromOff / PREENSAMP_GAIN_STEP + ticks) * PREENSAMP_GAIN_STEP;
+    }
+    if (newValue > maxValue) {
         newValue = maxValue;
     }
-    if (slot.id == 6 && newValue < 1) {
-        newValue = 1; // end must stay after start
+    if (newValue < minValue) {
+        newValue = minValue;
     }
     if (newValue != oldValue) {
         synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, slot.context, (float)oldValue, (float)newValue);
-        // Move the start/end markers; the window scrolls only once the moving
+        // Move the markers; the window scrolls only once the moving
         // cursor leaves it, and then re-centres on that cursor.
-        if (slot.id == 5 || slot.id == 6) {
-            viewAnchor_ = (slot.id == 6) ? 1 : 0;
-            if (followCursor(slot.id == 6)) {
-                afterViewChange();
-            } else {
-                drawMarkers();
-            }
+        if (marker >= 0) {
+            showMovedMarker(marker);
+        } else if (slot.id == 4) {
+            drawMarkers(); // shows or hides the loop start
         }
     }
 }
@@ -928,8 +1320,155 @@ void EditorPreenSamp::newEngineParamValue(int& refreshStatus, int timbre, int pa
         const EditorSlot slot = slotForEncoder(e);
         if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId && (int)slot.context == context) {
             displayParamValue(e);
+        } else if (paramId == PREENSAMP_PARAM_LFO_SYNC && slot.kind == EditorSlotKind::Param &&
+                   slot.id == PREENSAMP_PARAM_LFO_SPEED) {
+            displayParamValue(e); // Hz <-> note division
+        } else if (slot.kind == EditorSlotKind::Param &&
+                   ((slot.id == PREENSAMP_PARAM_LOOP_START && (paramId == 4 || paramId == 5 || paramId == 6)) ||
+                    (slot.id == 7 && paramId == 4))) {
+            displayParamValue(e); // "-" without a loop; start and end can push the loop start
         }
     }
+}
+
+// Sets the root note and the fine tuning from the sound: the loop if there is one,
+// else what is between the markers.
+void EditorPreenSamp::findRoot() {
+    const int t = currentTimbre();
+    if (timbre()->getEngineMaxVoices() == 0) {
+        return;
+    }
+    const PreenSampPatch* patch = (const PreenSampPatch*)timbre()->getPatchMemory();
+    const bool loop = patch->loopMode == PREENSAMP_LOOP_FORWARD;
+    int note = 0;
+    int cents = 0;
+    if (!sampFindRoot(t, loop ? sampLoopStart(*patch) : patch->pos.start, patch->pos.end, note, cents)) {
+        showMessage("No pitch");
+        return;
+    }
+    synthState_->propagateNewEngineParamValue(t, 0, 0, (float)patch->rootNote, (float)note);
+    synthState_->propagateNewEngineParamValue(t, PREENSAMP_PARAM_FINE, 0, (float)patch->tuning.fine, (float)cents);
+}
+
+// Sets the gain so that the loudest point between the markers is at full scale. When
+// that is already done, back to 0 dB. While it searches, cancels.
+void EditorPreenSamp::normalize() {
+    if (peakSearch_.running) {
+        cancelNormalize();
+        return;
+    }
+    const int t = currentTimbre();
+    const PreenSampPatch* patch = (const PreenSampPatch*)timbre()->getPatchMemory();
+    const PreenSampSample& s = sampData(t);
+    if (timbre()->getEngineMaxVoices() == 0 || !s.loaded || patch->pos.end <= patch->pos.start ||
+        patch->pos.start >= s.frames) {
+        return;
+    }
+    const bool stereo = patch->tuning.stereo != 0 && s.channels == 2;
+    const bool sameSelection = peakSearch_.peak > 0 && peakSearch_.sample == t && !peakSearch_.failed &&
+                               peakSearch_.generation == sampLoadGeneration(t) &&
+                               peakSearch_.start == patch->pos.start && peakSearch_.end == patch->pos.end &&
+                               peakSearch_.stereo == stereo;
+    if (sameSelection) {
+        const int gain = sampGainForPeak(peakSearch_.peak);
+        setGain(patch->tuning.gain == gain ? 0 : gain);
+        return;
+    }
+    sampPeakSearchStart(peakSearch_, t, patch->pos.start, patch->pos.end, stereo);
+}
+
+void EditorPreenSamp::showMovedMarker(int marker) {
+    viewAnchor_ = (uint8_t)marker;
+    if (followCursor()) {
+        afterViewChange();
+    } else {
+        drawMarkers();
+    }
+}
+
+// Moves the loop start to the nearby frame that follows the end best. Pressed again,
+// puts it back.
+void EditorPreenSamp::snapLoopStart() {
+    const int t = currentTimbre();
+    if (timbre()->getEngineMaxVoices() == 0) {
+        return;
+    }
+    const PreenSampPatch* patch = (const PreenSampPatch*)timbre()->getPatchMemory();
+    if (patch->loopMode == PREENSAMP_LOOP_ONESHOT) {
+        showMessage("Loop is off");
+        return;
+    }
+    const uint32_t from = sampLoopStart(*patch);
+    const uint16_t generation = sampLoadGeneration(t);
+    uint32_t to = from;
+    if (snapTimbre_ == t && snapTo_ == from && snapEnd_ == patch->pos.end && snapGeneration_ == generation) {
+        to = snapFrom_;
+        snapTimbre_ = -1;
+    } else if (!sampFindLoopStart(t, patch->pos.start, from, patch->pos.end, to)) {
+        showMessage("No match");
+        return;
+    } else if (to == from) {
+        showMessage("Best place");
+        return;
+    } else {
+        snapTimbre_ = (int8_t)t;
+        snapFrom_ = from;
+        snapTo_ = to;
+        snapEnd_ = patch->pos.end;
+        snapGeneration_ = generation;
+    }
+    synthState_->propagateNewEngineParamValue(t, PREENSAMP_PARAM_LOOP_START, 0, (float)from, (float)to);
+    showMovedMarker(MARKER_LOOP_START);
+}
+
+void EditorPreenSamp::cancelNormalize() {
+    if (peakSearch_.running) {
+        peakSearch_.running = false;
+        peakSearch_.failed = true;
+        messageTicks_ = 0;
+    }
+}
+
+void EditorPreenSamp::setGain(int gain) {
+    const PreenSampPatch* patch = (const PreenSampPatch*)timbre()->getPatchMemory();
+    synthState_->propagateNewEngineParamValue(currentTimbre(), PREENSAMP_PARAM_GAIN, 0, (float)patch->tuning.gain,
+                                              (float)gain);
+}
+
+void EditorPreenSamp::normalizeTask() {
+    if (!peakSearch_.running) {
+        return;
+    }
+    if (peakSearch_.sample != currentTimbre() || synthState_->fullState_.mainPage != 0 ||
+        currentPage() != &sampEnvButton) {
+        cancelNormalize();
+        return;
+    }
+    sampPeakSearchTask(peakSearch_);
+    if (peakSearch_.running) {
+        return;
+    }
+    messageTicks_ = 0;
+    if (peakSearch_.failed) {
+        showMessage("Read error");
+    } else if (peakSearch_.peak == 0) {
+        showMessage("Silence");
+    } else {
+        setGain(sampGainForPeak(peakSearch_.peak));
+    }
+}
+
+// Shown for 2 seconds in place of the SD load.
+void EditorPreenSamp::showMessage(const char* text) {
+    char buf[23];
+    int n = appendLiteral(buf, 0, text);
+    padStatus(buf, n, 13);
+    tft_->setCursorInPixel(60, getStatusMessagePosY());
+    tft_->setCharBackgroundColor(getTheme().backgroundColor);
+    tft_->setCharColor(COLOR_YELLOW);
+    tft_->printSmallChars(buf);
+    messageTicks_ = 8;
+    lastStatusValue_ = -1;
 }
 
 void EditorPreenSamp::buttonPressed(int button) {
@@ -973,10 +1512,10 @@ void EditorPreenSamp::buttonPressed(int button) {
         if (mapped >= 0) {
             const NameEditorResult result = nameEditor_.buttonPressed(mapped);
             if (result == NameEditorResult::Saved) {
-                // Save leaves the Name page for Play, whatever commitRename()
+                // Save leaves the Name page for Sound, whatever commitRename()
                 // decided (renamed, unchanged, or nothing to rename).
                 commitRename();
-                goToPlayPage();
+                goToSoundPage();
             } else {
                 nameEditor_.drawName(tft_);
             }
@@ -992,10 +1531,7 @@ void EditorPreenSamp::buttonPressed(int button) {
                 sampRecorderShutdown();
                 if (sampRecorderTakeKept()) {
                     // The take is on the card and loaded: offer the name editor.
-                    leaveSamplerPages();
-                    setEditPageSelected(mainPage, 1);
-                    editPage_ = 1;
-                    enterNamePage();
+                    openNamePage();
                 }
             } else {
                 // Start also clears a previous error.
@@ -1021,9 +1557,31 @@ void EditorPreenSamp::buttonPressed(int button) {
         return;
     }
 
-    // Edit page: switch 4 fits the view to the start/end selection.
-    if (page == &sampLoopButton && button == BUTTON_SWITCH_4) {
-        zoomToSelection();
+    // Sample page: switch 6 finds the root note.
+    if (page == &sampLoadButton && button == BUTTON_SWITCH_6) {
+        findRoot();
+        return;
+    }
+
+    // Env page: switch 6 sets the gain from the loudest point.
+    if (page == &sampEnvButton && button == BUTTON_SWITCH_6) {
+        normalize();
+        return;
+    }
+
+    // Trim page: switch 6 fits the view to the start/end selection. Loop page: it moves
+    // the loop start to the best place.
+    if (page == &sampTrimButton && button == BUTTON_SWITCH_6) {
+        if (buttonStateRef(BUTTONID_ENGINE_PAGE_3) == 0) {
+            zoomToSelection();
+        } else {
+            snapLoopStart();
+        }
+        return;
+    }
+
+    if (editMenu == &sampMenu && button == BUTTON_SWITCH_5) {
+        fullState->mainPage = PREENSAMP_PAGE_ARP_FX;
         return;
     }
 
@@ -1075,6 +1633,10 @@ void EditorPreenSamp::slowTick() {
             const PreenSampRecorderState st = sampRecorderState();
             if (st != lastRecState_) {
                 lastRecState_ = st;
+                // The take ended by itself.
+                if (st == PREENSAMP_REC_IDLE && sampRecorderTakeKept()) {
+                    openNamePage();
+                }
                 synthState_->propagateNewScreenPage();
             }
         }
@@ -1092,6 +1654,22 @@ bool EditorPreenSamp::onRecordMainPage() const {
 // status lines: the second one is blanked so no DROP count survives a visit to
 // the Record page.
 void EditorPreenSamp::displaySDLoad() {
+    if (peakSearch_.running) {
+        char buf[16];
+        int n = appendLiteral(buf, 0, "Norm: ");
+        const uint32_t done = peakSearch_.next - peakSearch_.start;
+        n = appendDec(buf, n, (uint32_t)((uint64_t)done * 100u / (peakSearch_.end - peakSearch_.start)));
+        buf[n++] = '%';
+        buf[n] = 0;
+        showMessage(buf);
+        sampLoadReset();
+        return;
+    }
+    if (messageTicks_ > 0) {
+        messageTicks_--;
+        sampLoadReset();
+        return;
+    }
     const int pct = sampLoadPeak();
 
     if (pct != lastStatusValue_) {
@@ -1126,7 +1704,7 @@ void EditorPreenSamp::displaySDLoad() {
             buf[n++] = (char)('0' + pct % 10);
         }
         buf[n++] = '%';
-        padStatus(buf, n, 12);
+        padStatus(buf, n, 13); // "SD Load: 100%"
 
         tft_->setCursorInPixel(60, getStatusMessagePosY());
         tft_->setCharBackgroundColor(getTheme().backgroundColor);
@@ -1141,7 +1719,7 @@ void EditorPreenSamp::displaySDLoad() {
 void EditorPreenSamp::reconcilePageState() {
     const struct EditorMenu* editMenu = currentEditMenu();
 
-    // Page key: editPage_ 0/1 exists in both menus (Play: Sample/Edit, Record:
+    // Page key: editPage_ 0/1 exists in both menus (Sound: Sample/Trim, Record:
     // Record/Name), so the menu is part of the key.
     const uint8_t page = (uint8_t)((editMenu == &sampSampleMenu ? 0x10 : 0) + editPage_);
     if (page == lastPreparedPage_) {
@@ -1171,9 +1749,12 @@ void EditorPreenSamp::preparePage() {
     // param block, the label band and the button row, so the status lines would
     // keep the previous page's text until the next slow tick. Repaint them here.
     lastStatusValue_ = -1;
-    nameFieldState_ = -1; // the page clear wiped the name field too
     if (onRecordMainPage()) {
         drawRecordStatus();
+        if (editPage_ == 0) {
+            drawRecordFile();
+            prepareRecordMonitor();
+        }
     } else {
         displaySDLoad();
     }
@@ -1198,7 +1779,18 @@ void EditorPreenSamp::preparePage() {
     }
 }
 
+// Displays a value again if the page shows it.
+void EditorPreenSamp::refreshSlot(EditorSlotKind kind, int id) {
+    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+        const EditorSlot slot = slotForEncoder(e);
+        if (slot.kind == kind && (int)slot.id == id) {
+            displayParamValue(e);
+        }
+    }
+}
+
 void EditorPreenSamp::mainLoopTask() {
+    normalizeTask();
     // The main menu draws no page: forget the page key so coming back counts as
     // an entry, and force the Record main page to reopen on the recorder (never
     // on the name editor). It still shows the waveform, so the overview must be
@@ -1215,6 +1807,7 @@ void EditorPreenSamp::mainLoopTask() {
 
     // Recording owns the SD card and the shared staging: no overview building.
     if (recordPageActive_) {
+        updateRecordMonitor();
         return;
     }
 
@@ -1238,11 +1831,21 @@ void EditorPreenSamp::mainLoopTask() {
     if (gen != lastLoadGen_) {
         lastLoadGen_ = gen;
         waveformDirty_ = true;
+        clampView();
+        if (zoomX10_ > 10) {
+            scheduleOverview(); // the new overview is the whole sample
+        }
         // Refresh the browser name field, but only when encoder 0 is the
         // sample browser (i.e. the sample main page is showing).
         if (slotForEncoder(0).kind == EditorSlotKind::Action) {
             displayParamValue(0);
         }
+        refreshSlot(EditorSlotKind::Param, PREENSAMP_PARAM_STEREO);
+    }
+    const uint8_t voices = synthState_->mixerState_.instrumentState_[currentTimbre()].numberOfVoices;
+    if (voices != lastVoices_) {
+        lastVoices_ = voices;
+        refreshSlot(EditorSlotKind::MixerValue, MIXER_VALUE_NUMBER_OF_VOICES);
     }
 
     // Build the waveform overview lazily and paint it in small steps so the UI
@@ -1252,10 +1855,15 @@ void EditorPreenSamp::mainLoopTask() {
     }
 
     if (waveformDirty_) {
+        if (recordScopeShown_) {
+            // It is wider than the waveform and covers the level meter.
+            recordScopeShown_ = false;
+            tft_->fillArea(REC_SCOPE_X, theme_.oscilloY, REC_SCOPE_W, theme_.oscilloH, theme_.backgroundColor);
+            forceCompRedraw(currentTimbre());
+        }
         clearWaveArea();
         waveformDirty_ = false;
-        lastStartX_ = -1;
-        lastEndX_ = -1;
+        forgetMarkers();
         if (sampOverviewValid(currentTimbre())) {
             drawWaveform();
             drawMarkers();
@@ -1277,7 +1885,10 @@ void EditorPreenSamp::mainLoopTask() {
         // drawn above overwrite them.
         drawMarkers();
         if (sampOverviewValid(currentTimbre())) {
-            drawWaveform(); // fill any rounding gaps
+            // The scale is only known now: remove what was drawn with the previous one.
+            clearWaveArea();
+            forgetMarkers();
+            drawWaveform();
             drawMarkers();
         }
     }
@@ -1322,7 +1933,7 @@ void EditorPreenSamp::enterNamePage() {
     nameEditor_.cancel();
 
     const char* cur = sampLoadedSampleName(currentTimbre());
-    if (cur[0] == 0) {
+    if (cur[0] == 0 || !sampIsTake(currentTimbre())) {
         return; // no sample: the page shows "-----" and ignores keys
     }
 
@@ -1358,18 +1969,29 @@ void EditorPreenSamp::enterNamePage() {
     namePageActive_ = true;
 }
 
+// From the Record page, after a take.
+void EditorPreenSamp::openNamePage() {
+    leaveSamplerPages();
+    setEditPageSelected(1, 1);
+    editPage_ = 1;
+    enterNamePage();
+}
+
 void EditorPreenSamp::enterRecordPage() {
+    lastRecState_ = sampRecorderState();
     recordPageActive_ = true;
-    recordBlinkCounter_ = 0;  // first fill is red
-    lastBlinkColor_ = COLOR_NONE;
     lastStatusValue_ = -1;    // paint the status lines once on the fresh page
-    nameFieldState_ = -1;     // and the next take name
     // Silence playback while the page is open, but do not start anything: the
     // take begins when the Record action button is pressed.
     sampEnterSamplerMode();
-    clearWaveArea();
-    lastStartX_ = -1;
-    lastEndX_ = -1;
+    if (!isRecordSource(sampRecorderSource())) {
+        sampRecorderSetSource(RECORD_INPUT_SOURCE_USB);
+    }
+    sampRecorderMonitor(true);
+    recordScopeShown_ = true;
+    recordScopeX_ = 0;
+    tft_->fillArea(REC_SCOPE_X, theme_.oscilloY, REC_SCOPE_W, theme_.oscilloH, COLOR_BLACK);
+    forgetMarkers();
 }
 
 void EditorPreenSamp::leaveSamplerPages() {
@@ -1379,6 +2001,7 @@ void EditorPreenSamp::leaveSamplerPages() {
     namePageActive_ = false;
     if (recordPageActive_) {
         sampRecorderShutdown();
+        sampRecorderMonitor(false);
         sampExitSamplerMode();
         recordPageActive_ = false;
         waveformDirty_ = true;
@@ -1386,7 +2009,7 @@ void EditorPreenSamp::leaveSamplerPages() {
 }
 
 // Tear the name editor down. The caller then picks the destination page
-// (goToPlayPage() after Save, goBackToRecordPage() after Cancel).
+// (goToSoundPage() after Save, goBackToRecordPage() after Cancel).
 void EditorPreenSamp::leaveNamePage() {
     nameEditor_.cancel();
     namePageActive_ = false;
@@ -1394,10 +2017,10 @@ void EditorPreenSamp::leaveNamePage() {
     lastLoadGen_ = sampLoadGeneration(currentTimbre());
 }
 
-// Leave the Record main page for Play, on the sample browser: the take that was
+// Leave the Record main page for Sound, on the sample browser: the take that was
 // just kept is the one selected there, so the user lands where it is used.
-void EditorPreenSamp::goToPlayPage() {
-    setEditPageSelected(0, 0);   // Play opens on its Sample sub-page
+void EditorPreenSamp::goToSoundPage() {
+    setEditPageSelected(0, 0);   // Sound opens on its Sample sub-page
     editPage_ = 0;
     synthState_->fullState_.mainPage = 0;
 }
@@ -1415,8 +2038,9 @@ void EditorPreenSamp::commitRename() {
     }
     nameBuffer_[len] = 0;
 
+    // Only the take just recorded can be renamed, never another sample.
     const char* current = sampLoadedSampleName(currentTimbre());
-    if (current[0] == 0) {
+    if (current[0] == 0 || !sampIsTake(currentTimbre())) {
         leaveNamePage();
         return;
     }
@@ -1451,15 +2075,9 @@ void EditorPreenSamp::commitRename() {
     sampInvalidateSamples();
     sampScanSamples();
     if (fr == FR_OK) {
-        const int index = sampFindSampleByName(newBase);
-        if (index >= 0) {
-            sampLoadSample(currentTimbre(), index);
-        }
+        sampLoadSampleByName(currentTimbre(), newBase);
     } else {
-        const int index = sampFindSampleByName(current);
-        if (index >= 0) {
-            sampLoadSample(currentTimbre(), index);
-        }
+        sampLoadSampleByName(currentTimbre(), oldPath + strlen("0:/samples/"));
     }
     sampExitSamplerMode();
 
@@ -1477,7 +2095,8 @@ void EditorPreenSamp::goBackToRecordPage() {
 void EditorPreenSamp::cancelNamedTake(int mainPage) {
     (void)mainPage;
     const char* current = sampLoadedSampleName(currentTimbre());
-    if (current[0] != 0) {
+    // Never delete anything but the take just recorded.
+    if (current[0] != 0 && sampIsTake(currentTimbre())) {
         char path[24];
         buildSamplePath(path, current);
         sampEnterSamplerMode();
@@ -1520,81 +2139,124 @@ static void padStatus(char* buf, int& n, int width) {
     buf[n] = 0;
 }
 
-void EditorPreenSamp::drawNextTakeName() {
-    // Name the next take will use, drawn where the Name page shows it once the
-    // take is finished: same origin and same large font, so the field does not
-    // jump when the page switches.
-    const char* name = sampRecorderNextName();
-    if (name == nullptr || name[0] == 0) {
-        return;
+// An instrument that uses PreenSamp makes no sound while the page is open.
+bool EditorPreenSamp::isRecordSource(int source) const {
+    return source == RECORD_INPUT_SOURCE_USB || source == RECORD_INPUT_SOURCE_MIX ||
+           synthState_->mixerState_.instrumentState_[source - 1].engine != SYNTH_ENGINE_PREENSAMP;
+}
+
+bool EditorPreenSamp::getMeterGeometry(int timbre, Rect& rect) {
+    // The Record page has its own meter, of the source.
+    if (onRecordMainPage() && editPage_ == 0) {
+        return false;
     }
-    // Base name only, the extension is noise here.
+    return EditorEngine::getMeterGeometry(timbre, rect);
+}
+
+// Name of the take, or of the next one, without its extension: right of the page name.
+void EditorPreenSamp::drawRecordFile() {
     char base[9];
+    const char* name = sampRecorderNextName();
     int k = 0;
     while (k < 8 && name[k] != 0 && name[k] != '.') {
         base[k] = name[k];
         k++;
     }
-    // Fixed 8-char field so a shorter name leaves no stale tail.
-    while (k < 8) {
-        base[k++] = ' ';
-    }
     base[k] = 0;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(COLOR_WHITE);
-    tft_->setCursorInPixel(NAME_FIELD_X, NAME_FIELD_Y);
+    const EditorTheme& theme = getTheme();
+    tft_->setCursorInPixel(REC_FILE_X, theme.paramY);
+    tft_->setCharBackgroundColor(theme.pageLabelBackground != COLOR_NONE ? theme.pageLabelBackground : theme.backgroundColor);
+    tft_->setCharColor(theme.pageLabelColor);
     tft_->print(base);
 }
 
-void EditorPreenSamp::clearNameField() {
+// Fixed parts of the meter, after the page was cleared.
+void EditorPreenSamp::prepareRecordMonitor() {
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCursorInPixel(NAME_FIELD_X, NAME_FIELD_Y);
-    tft_->print("        ");
+    tft_->setCharColor(getTheme().paramNameColor);
+    setRowCursor(3, false);
+    tft_->print("Level");
+    lastMeterPixels_ = -1;
+    lastPeakText_ = PEAK_TEXT_NONE;
+}
+
+// Meter and incoming waveform of the source, 25 times per second.
+void EditorPreenSamp::updateRecordMonitor() {
+    const uint32_t now = HAL_GetTick();
+    if (now - lastMonitorMs_ < 40u || tft_->getNumberOfPendingActions() > 0 || !onRecordMainPage() || editPage_ != 0 ||
+        synthState_->fullState_.synthMode != SYNTH_MODE_EDITOR) {
+        return;
+    }
+    lastMonitorMs_ = now;
+
+    const float peak = (float)sampRecorderPeak() * (1.0f / 32767.0f);
+
+    // The bar falls slowly, the number stays one second on the loudest peak.
+    meterLevel_ = peak > meterLevel_ * 0.85f ? peak : meterLevel_ * 0.85f;
+    const float db = meterLevel_ > 0.001f ? 20.0f * log10f(meterLevel_) : -(float)METER_DB_RANGE;
+    const int pixels = (int)((db + (float)METER_DB_RANGE) * (float)REC_METER_W / (float)METER_DB_RANGE);
+    if (pixels != lastMeterPixels_) {
+        lastMeterPixels_ = pixels;
+        const MeterColors colors = {COLOR_GREEN, COLOR_YELLOW, COLOR_RED};
+        tft_->drawLevelMetter(REC_METER_X, REC_METER_Y, REC_METER_W, REC_METER_H, colors, db, false, 0.0f, 0.0f,
+                              false);
+    }
+
+    if (peak >= heldPeak_ || now - heldPeakMs_ > 1000u) {
+        heldPeak_ = peak;
+        heldPeakMs_ = now;
+    }
+    const int text = heldPeak_ >= 1.0f ? PEAK_TEXT_CLIP : (heldPeak_ > 0.001f ? (int)lrintf(20.0f * log10f(heldPeak_)) : PEAK_TEXT_SILENCE);
+    if (text != lastPeakText_) {
+        lastPeakText_ = text;
+        char buf[8];
+        int n = 0;
+        if (text == PEAK_TEXT_CLIP) {
+            n = appendLiteral(buf, n, "CLIP");
+        } else if (text == PEAK_TEXT_SILENCE) {
+            n = appendLiteral(buf, n, "-- dB");
+        } else {
+            if (text < 0) {
+                buf[n++] = '-';
+            }
+            n = appendDec(buf, n, (uint32_t)-text);
+            n = appendLiteral(buf, n, " dB");
+        }
+        buf[n] = 0;
+        tft_->setCharBackgroundColor(getTheme().backgroundColor);
+        tft_->setCharColor(text == PEAK_TEXT_CLIP ? COLOR_RED : getTheme().paramNameColor);
+        setRowCursor(4, false);
+        printFixed(tft_, buf, 7);
+    }
+
+    // One column, then a red line that shows where the drawing is. Square root:
+    // the quiet sounds stay visible.
+    const int half = theme_.oscilloH / 2 - 1;
+    const int height = (int)(sqrtf(peak) * (float)half);
+    const uint8_t x = (uint8_t)(REC_SCOPE_X + recordScopeX_);
+    tft_->fillArea(x, theme_.oscilloY, 1, theme_.oscilloH, COLOR_BLACK);
+    tft_->fillArea(x, theme_.oscilloY + half - height, 1, 2 * height + 1,
+                   sampRecorderState() == PREENSAMP_REC_RECORDING ? COLOR_RED : COLOR_GRAY);
+    recordScopeX_ = (uint8_t)((recordScopeX_ + 1) % REC_SCOPE_W);
+    // The next column erases the first pixel of the line, the next line covers the
+    // second one.
+    tft_->fillArea((uint8_t)(REC_SCOPE_X + recordScopeX_), theme_.oscilloY, recordScopeX_ + 1 < REC_SCOPE_W ? 2 : 1,
+                   theme_.oscilloH, COLOR_RED);
 }
 
 void EditorPreenSamp::drawRecordStatus() {
     const PreenSampRecorderState st = sampRecorderState();
     const uint32_t drops = sampRecorderDropped();
-    const bool recording = (st == PREENSAMP_REC_RECORDING);
-
-    // Name field: shows the next take name while idle, blank while recording
-    // (the take already owns that name). -1 forces a repaint after a page clear.
-    const int nameFieldWanted = recording ? 0 : 1;
-    if (nameFieldWanted != nameFieldState_) {
-        nameFieldState_ = nameFieldWanted;
-        if (nameFieldWanted == 1) {
-            drawNextTakeName();
-        } else {
-            clearNameField();
-        }
-    }
-
-    // Blink the waveform area while recording: red on even counts, black on odd
-    // ones, repainted only when the colour actually changes (so every other
-    // tick, 500 ms per phase). When the recorder is not running the area is
-    // cleared once and left to the sample waveform.
-    TFT_COLOR blinkColor = COLOR_BLACK;
-    if (recording && (recordBlinkCounter_ & 0x01) == 0) {
-        blinkColor = (((recordBlinkCounter_ >> 1) & 0x01) == 0) ? COLOR_RED : COLOR_BLACK;
-    }
-    if (blinkColor != lastBlinkColor_) {
-        lastBlinkColor_ = blinkColor;
-        const int pad = 10;
-        tft_->fillArea(theme_.oscilloX + pad, theme_.oscilloY + pad, theme_.oscilloW - 2 * pad, theme_.oscilloH - 2 * pad,
-                       blinkColor);
-    }
-    recordBlinkCounter_++;
-
     // Line 1: state and duration. Folding the state and the drop count into the
     // key makes every change repaint, including transitions where `secs` has not
-    // moved (WAIT USB -> REC 0:00, REC -> STOP, REC -> SD ERR). `secs` stays
-    // below 3600: the 32 MiB data cap is ~524 s at 64 KB/s.
+    // moved (WAITING -> REC 0:00, REC -> STOP, REC -> SD ERR). `secs` stays
+    // below 3600: a take is at most ~524 s.
     uint32_t secs = 0;
     if (st == PREENSAMP_REC_RECORDING) {
         secs = sampRecorderFrames() / PREENSAMP_REC_SAMPLE_RATE;
     }
-    const int statusKey = (int)(secs + (uint32_t)st * 3600u + drops * 1800u);
+    const bool noUsb = sampRecorderNoUsb();
+    const int statusKey = (int)(secs + (uint32_t)st * 3600u + (noUsb ? 1800u : 0u) + drops * 14400u);
 
     if (statusKey != lastStatusValue_) {
         lastStatusValue_ = statusKey;
@@ -1607,7 +2269,7 @@ void EditorPreenSamp::drawRecordStatus() {
         if (st == PREENSAMP_REC_ERROR) {
             n = appendLiteral(line, n, "SD ERR");
         } else if (st == PREENSAMP_REC_WAITING) {
-            n = appendLiteral(line, n, "WAIT USB");
+            n = appendLiteral(line, n, noUsb ? "WAIT USB" : (sampRecorderBars() != 0 ? "WAIT BAR" : "WAITING"));
         } else if (st == PREENSAMP_REC_RECORDING) {
             n = appendLiteral(line, n, "REC ");
             n = appendDec(line, n, secs / 60u);

@@ -9,14 +9,10 @@ and follows the engine contract in
 
 Scope decided with the project owner:
 
-- **One sample per timbre, pitched, up to 4 voices.** Each voice has its own
-  phase and stream window; the sample data is shared.
-- **One timbre only.** The engine may be active on a single timbre at a time;
-  the mixer/editor rejects or replaces a second selection.
-- **One shared streaming buffer.** Short samples are preloaded fully in RAM;
-  only one long sample streams from SD at a time.
-- **Arbitrary WAV input**, resampled on the fly (8/16/24-bit PCM, mono/stereo,
-  any rate).
+- **One sample per timbre, pitched.** Four voices are shared by all the PreenSamp
+  timbres. Each voice has its own play position and stream window.
+- **Arbitrary WAV input**, resampled on the fly (8/16/24/32-bit PCM or 32-bit
+  float, mono or stereo, any rate). A stereo file is played in stereo, or mixed to mono.
 - **Hybrid RAM model**: load short samples whole, stream long ones.
 
 Arp, Fx1 and Fx2 are engine-neutral and shared with every other engine; see
@@ -110,9 +106,8 @@ stream counts below use the conservative 1.1 MB/s figure:
 | 8-bit µ-law mono 47.9 k | ~46.8 KB/s | ~24 |
 
 So **16-bit mono 32 kHz needs ~62.5 KB/s**, and the card can sustain ~18 such
-streams (bandwidth-wise). But the engine is intentionally limited to **one
-streaming voice** (one shared stream buffer, single-timbre design) — the
-bandwidth headroom is there for safety margin, not for polyphony.
+streams (bandwidth-wise). The engine plays at most four voices: the rest is a
+safety margin.
 
 **Latency, not bandwidth, is the limit.** A 32 KB burst takes ~19 ms and
 some cards stall longer, so the active half must hold well over the worst stall.
@@ -135,11 +130,10 @@ Measured from the current ELF (free space after the current firmware):
 
 Per half at 16-bit mono 47916 Hz: `2k` frames ≈ 4 KiB (≈43 ms), `4k` frames
 ≈ 8 KiB (≈86 ms). A `2×4k` double buffer is 16 KiB, plus the 8–16 KiB preload
-cache. One voice fits comfortably; this is why the engine is limited to one
-timbre.
+cache.
 
-> Final shipped sizes: preload 2048 frames (4 KiB) per timbre + 4 voices × 2×2048
-> halves (8 KiB/voice) + the 8 KiB recorder tap = **64 KiB** in `.ram_d2`.
+> Final shipped sizes: 4 preload buffers of 2048 frames (4 KiB) + 4 voices × 2×2048
+> halves (8 KiB/voice) + the 16 KiB recorder tap = **64 KiB** in `.ram_d2`.
 
 **Format decision:** 16-bit is the default. µ-law halves RAM for the same
 duration but is only needed if the benchmark forces very long halves. Buffer
@@ -272,8 +266,8 @@ Sound engine:
   region and is unaffected.
 - Editor page exposes **Root / Level / Attack / Release** (E1..E4).
 
-**Single-timbre enforcement:** last timbre to play a note owns the engine; the
-previous owner is silenced (a file-static owner index).
+**Shared voices:** several timbres can use PreenSamp. They share the four voices,
+each with its own sample.
 
 **Verified on hardware:** PreenSamp selectable in the Mixer; notes sound at the right
 pitch; note-off stops cleanly.
@@ -282,9 +276,11 @@ pitch; note-off stops cleanly.
 
 Files: `PreenSampSample.h/.cpp` (shared single-instance sample + WAV loader).
 
-- **WAV parser:** RIFF/WAVE, walks `fmt ` / `data` chunks. PCM only; 8/16/24/32
-  bit (24→16, 32→16); mono or stereo (stereo mixed to mono). Any sample rate
-  (resampled at playback).
+- **WAV parser:** RIFF/WAVE, walks `fmt ` / `data` chunks. 8/16/24/32-bit PCM or
+  32-bit float, also in the "extensible" format that many editors write; all are
+  converted to 16-bit. Mono or stereo; files with more channels are
+  refused. Any sample rate (resampled at playback). When the header gives more
+  data than the file holds (a recording that was cut short), the file size is used.
 - **RAM buffer:** `int16` mono, up to `PREENSAMP_MAX_FRAMES` = 49152 frames
   (96 KiB) in `.ram_d2`. The whole short WAV is loaded there.
 - **Cache-safe load:** FatFs reads into a non-cacheable `.ram_d2c` chunk, the CPU
@@ -292,7 +288,9 @@ Files: `PreenSampSample.h/.cpp` (shared single-instance sample + WAV loader).
   so the audio ISR never reads a half-written buffer.
 - **Playback:** read increment =
   `(sampleRate / PREENFM_FREQUENCY) * 2^((note-root)/12)` source frames per
-  output frame; linear interpolation; one-shot or forward loop (`loopMode`).
+  output frame; linear interpolation; one-shot or forward loop (`loopMode`). The
+  position is a whole frame number plus a fraction, so the pitch stays exact
+  however long the sample is.
   Silent when no sample is loaded.
 - **Parameters:** root note, level, attack, release, loop mode. The editor splits
   them across **Sample → Load / Env / Loop** sub-pages.
@@ -326,20 +324,24 @@ Layout in `PreenSampSample` (all in `.ram_d1`, 36 KiB total):
   `PREENSAMP_STREAM_HALF` = 2048-frame halves (8 KiB per voice, 32 KiB total).
   Each half records its absolute `halfStart` and `halfValid` frame count. The
   audio ISR reads the half covering the voice's play head; the main loop fills
-  the other (and re-anchors the window when the head jumps, e.g. loop wrap).
+  the other.
 - **Buffered-range model.** Three read-only caches hold frames: the shared
   preload window and the voice's two halves. Each is just a frame range. What the
-  head needs is the next `2*H` frames, cyclic across `loopEnd` for a loop, and a
-  buffer is only reassigned when it holds none of them. The ISR publishes the
-  loop region (`loopStart`, `loopEnd`) and `loopActive`; the main loop does the
-  rest.
-- **Resident loop.** When the whole loop region fits in the two halves (up to
-  4096 frames), they are pinned to it once and filled: the head never leaves the
-  window, so wrapping costs no SD access and reports 0 % load.
-- **Wrap successor.** For a longer loop the two halves are kept adjacent, and the
-  far one is anchored to the frames after the head's half, or to `loopStart`
-  when that would run past `loopEnd`. The wrap therefore reuses what is
-  resident instead of refetching it.
+  head needs is the next `2*H` frames: up to `loopEnd`, then on from `loopStart`.
+  The main loop looks for the first of them that is in no buffer, and loads it in a
+  half whose frames are all behind the head. The ISR publishes the loop region
+  (`loopStart`, `loopEnd`) and `loopActive`; the main loop does the rest.
+- **Blocks and the loop.** A block stops at `loopStart`, and the loop is cut in equal
+  blocks of at most 2048 frames
+  ([blockLength()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1025)). So the block at `loopStart` is simply the one that
+  follows the last block of the loop: it is read while the head plays that last
+  block, and the loop start needs no memory of its own. With equal blocks, the last
+  one is never very short, which would leave no time for the read.
+- **Resident loop.** When the whole loop fits in the two halves (up to 4096 frames),
+  its blocks stay in them: the wrap costs no SD access and reports 0 % load. If the
+  loop is changed under a playing note, the halves that do not match its blocks any
+  more are replaced
+  ([wrongHalf()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1072)).
 - **SD load.** `SD Load:` shows the worst cost of a completed read in the last
   display window, as a percentage of one stream half. It is sampled at the one
   moment where the cost is defined: when a half becomes complete, the head
@@ -348,6 +350,10 @@ Layout in `PreenSampSample` (all in `.ram_d1`, 36 KiB total):
   ```
   load% = 100 * (head offset when the half completed) / 2048
   ```
+
+  With a loop, the buffer being played can be shorter than 2048 frames: its real
+  length is used, and the value never exceeds what the frames left before the hole
+  give ([readCostPercent()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1001)).
 
   Mono 16-bit, one voice, one half = 2048 samples = two 1024-sample SD reads:
 
@@ -377,12 +383,12 @@ Main loop (`PreenSampEngine::mainLoopTask` → `sampMaintenanceTask` +
   reload the preload window from the new start and latch it,
 - orders active voices by **least contiguous lookahead first**, so the
   most-starved (fast, high-pitched) voice is refilled ahead of the others,
-- anchors the needed half at the voice's play head (or right after the preload
-  window while the head is inside it),
+- loads the first missing frames: right after the preload window at the start of a
+  note, at the play head after a jump,
 - fills up to the whole remaining half, capped by a shared
   **`PREENSAMP_FILL_BUDGET_BYTES` = 8 KiB per iteration** across all voices, so a
   single call cannot stall the UI,
-- keeps the lookahead half anchored so forward playback is seamless.
+- so the two halves follow each other and forward playback is seamless.
 
 **Pitch vs lookahead:** the read head advances
 `increment = (sampleRate / PREENFM_FREQUENCY) * 2^(semitones/12)` source frames
@@ -399,6 +405,11 @@ Underrun: if a frame is not yet buffered, `sampReadFrame()` returns false and
 the engine outputs silence for it — never blocks the ISR.
 
 Serialization: all FatFs calls are in the main loop; the ISR never touches SD.
+
+A note-on in the audio ISR can restart a voice while the main loop reads the card
+for it. [planRefill()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1112) chooses the read with the interrupts off,
+the read itself runs with them on, and its result is dropped when the voice was
+restarted in between (`generation` counter).
 
 **DMA/cache:** WAV bytes are DMA-read into a `.ram_d2c` (non-cacheable) chunk
 and CPU-decoded into the `.ram_d1` buffers, so no cache maintenance is needed on
@@ -446,17 +457,64 @@ current main-loop load.
 
 ### Phase 4 — Editor ✅ (done)
 
-Two main-menu pages (bottom buttons): **Play** and **Record**, plus the shared
-**Arp/Fx** page. The **Play** menu has three sub-pages, in this order:
-**Sample**, **Edit**, **Env**.
+Two main-menu pages (bottom buttons): **Sound** and **Record**. The **Sound** menu
+has these buttons, in this order: **Sample**, **Trim**, **Env**, **Mod** and
+**Arp/Fx**. The last one opens the page shared with the other engines; leaving it
+goes back to **Sound**.
 
-**Play → Sample**
+**Sound → Sample**
 
 | Encoder | Control |
 |---|---|
 | E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). Shows the full 8.3 base name. |
 | E3 | Root note |
 | E4 | **Voices** — polyphony of this timbre in the shared four-voice pool |
+| E5 | **Stereo** — `On` or `Off`, `-` for a mono file. See *Stereo* |
+| E6 | **Fine** — cents added to the pitch, -50 to +50. A new sample puts it back to 0 |
+
+#### Stereo
+
+With `Stereo` `On`, the two channels of a stereo file are played left and right. With
+`Off`, they are mixed to mono, as in the older firmwares.
+
+- **A stereo voice counts for two** of the four shared voices: one timbre can play two
+  notes in stereo. `Voices` is lowered when it has to be. Back to mono, it is raised by
+  hand.
+- A new stereo sample is `On`. With only one voice left by the other timbres it stays
+  `Off`, and turning it `On` shows `1 voice left`.
+- A preset saved with `On` keeps it. With only one voice left it plays in mono, until the
+  other timbres leave two. The other timbres never lose a voice.
+- A preset of an older firmware is `Off`: it sounds as before.
+- Changed while a note plays, what was read ahead is lost: a short hole in the sound.
+- `Find`, `Snap`, the crossfade level and the waveform use the two channels mixed. `Norm`
+  uses the louder one, so that none is above full scale.
+
+In the code, a stereo voice takes a second stream slot, only for its buffer
+(`PreenSampVoiceState::rightSlot`): the file holds the two channels side by side, so one
+read fills both ([streamVoice()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1185)), and the card works as
+much as for the same file in mono.
+
+The preload buffers follow the same rule: there are four, one for a mono sample and two
+for a stereo one ([sampSetPreloads()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L481)). An
+instrument without voices has none. Turning `Stereo` `On`, or giving a first voice to an
+instrument, reads the start of the sample from the card again. Turning it `Off` mixes the
+two buffers into one.
+
+#### Find
+
+Switch 6 is an action button, **Find**: it finds the pitch of the sample and sets `Root`
+and `Fine` ([sampFindRoot()](../firmware/src/app/engine/preensamp/PreenSampAnalysis.cpp#L103)).
+
+- It reads 4096 frames at 7 places, between `LoopSt` and `End` with Loop `On`, else
+  between `Start` and `End`, and keeps the pitch that most of them agree on. A short
+  region is read at one place.
+- The pitch is found with the YIN method
+  ([sampDetectPitch()](../firmware/src/app/engine/preensamp/PreenSampAnalysis.cpp#L35)), then measured over up to 8 periods
+  to get the cents.
+- Without a clear pitch, it shows `No pitch` and changes nothing.
+- A chord can have a common period: a major chord is found two octaves below its root.
+- The PreenSamp instruments are silent meanwhile: the frames are read in the stream
+  buffers.
 
 `Voices` is not a `PreenSampParams` field: it writes the mixer's
 `numberOfVoices` through `propagateNewMixerValueFromExternal()`, so the mixer
@@ -465,66 +523,142 @@ exactly as if the value had been edited on the Mixer page. The "from external"
 variant is used so the Mixer screen is only repainted when it is the screen
 showing.
 
-**Play → Env**
+**Sound → Env** and **Sound → Mod**
 
-| Encoder | Control |
-|---|---|
-| E1 | Attack |
-| E2 | Release |
-| E3 | Level |
+`Env` is the volume of the note. `Mod` has two states, `Env2` and `Lfo`: press the
+button again to switch.
 
-**Play → Edit**
+| Encoder | Env | Env2 | Lfo |
+|---|---|---|---|
+| E1 | Attack | Attack | Shape: Sin, Tri, Saw, Square, Rand |
+| E2 | Release | Decay | Speed: 0.05 to 20 Hz, or a note length with Sync |
+| E3 | Gain | Sustain | Sync: follow the MIDI clock |
+| E4 | Velo | Release | Restart: each note starts its own LFO |
+| E5 | | Fx1: destination | Fx1: destination |
+| E6 | | Amount, -100 to 100 | Amount, -100 to 100 |
 
-| Encoder | Control |
-|---|---|
-| E1 | **Start** (sample index) |
-| E2 | **End** (sample index) |
-| E3 | Loop: `Off` (one-shot) / `On` (forward loop) |
-| E4 | **Zoom** of the waveform view, 1.0x … 100.0x |
-| E6 | **Xfade**: `No` / `Yes` (default) — equal-power crossfade at the loop point |
+- **Gain** goes from -40 to +40 dB in steps of 0.5 dB, with `Off` below. At 0 dB, a
+  full-scale sample plays at full scale. A new sample puts it back to 0 dB.
+- Switch 6 of `Env` is an action button, **Norm**: it sets `Gain` so that the loudest
+  point between `Start` and `End` is at full scale (the louder channel in stereo). Press it again for 0 dB. It never
+  goes above +40 dB, and the file is not modified. The search reads the whole selection
+  ([sampPeakSearchTask()](../firmware/src/app/engine/preensamp/PreenSampAnalysis.cpp#L286)): the progress is shown in place of `SD Load`.
+  Turning an encoder, pressing `Norm` or changing page cancels it.
+- **Velo** is how much the velocity changes the level. At 0, the default, the
+  velocity is ignored; at 127 the level follows it fully.
+- **Env2** and **Lfo** move one setting of Fx1: `Param1`, `Param2` or `Mix`. The
+  amount is added to the value of the Arp/Fx page; 100 covers the whole range.
+  With the default amount, 0, they do nothing. When both have the same
+  destination, they add up.
+- Each stage of Env2 lasts from 0 to 10 s and is linear. Env2 does not end the note:
+  the first envelope does, so a long Env2 release is cut by a short `Release`.
+- With `Sync`, the speed goes from 4 bars to 1/32, with triplets. The LFO is
+  aligned on the song position, except with `Restart`.
 
-Switches 4/5/6 on the Edit page are **action buttons**, not page selectors: they
-are drawn as black buttons with a green border and grey text and never change the
-page. Switch 4 is **Zoom** and fits the view to the start/end selection: the zoom
-is rounded *down* to an allowed value, then `viewStart` is set to `start`, so the
-start marker sits at the left edge and the end marker lands at the right edge or
-a little inside it (the window is usually slightly wider than the selection).
+The settings are in [PreenSampModParams](../firmware/src/app/engine/preensamp/PreenSampParams.h#L81). They are computed once
+per block and applied to each voice by [applyFx1()](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L297).
 
-Start/End are stored as 14-bit fractions of the file (`PREENSAMP_POS_MAX` =
-16383) and shown as the **sample index** they resolve to, so a loop point can be
-read against an audio editor. They clamp immediately: playback start/loop-wrap uses
-`start`, one-shot/loop stop uses `end`; moving either while a note plays
-re-clamps the read phase.
+**MIDI.** The pitch bend range is ±2 semitones. The hold pedal keeps the notes. When
+all the voices are taken, a new note replaces the oldest one. When it is a note of
+the same instrument, what remains of the old sound goes to 0 in 2 ms, without a
+click.
+
+**Sound → Trim**, press again for **Loop**
+
+| Encoder | `Trim` | `Loop` |
+|---|---|---|
+| E1 | **Start** (sample index) | **LoopSt** (sample index): where the loop starts again. `-` when Loop is `Off` |
+| E2 | **End** (sample index) | **End**, the same value |
+| E3 | | **Loop**: `Off` (one-shot) / `On` (forward loop) |
+| E4 | | **Xfade**: crossfade at the loop point, `Off`, 128, 256 (default), 512 or 1024 frames, shown in ms. `-` when Loop is `Off` |
+| E6 | **Zoom** of the waveform view, from 1.0x to one sample per pixel | the same |
+
+The note plays from `Start` to `End` once, then repeats from `LoopSt` to `End`: the
+attack is heard only once.
+
+- `LoopSt` is the same as `Start` until it is moved, and follows it. Put it back on
+  `Start` and it follows it again.
+- It cannot be before `Start` nor after `End`. When `Start` goes past it, the loop
+  begins at `Start` ([sampLoopStart()](../firmware/src/app/engine/preensamp/PreenSampParams.h#L228)). `End` pushes it back.
+- A new sample or a new take puts it back on `Start`.
+
+Switch 6 is an **action button**, not a page selector: it is drawn
+as a black button with a green border and grey text and never changes the page. It
+is labelled **Fit** on `Trim`, and fits the view to `Start`..`End`. When the view already shows
+that, it fits `LoopSt`..`End` instead, so pressing it again and again switches between
+the two. With Loop `Off`, or `LoopSt` on `Start`, it always fits `Start`..`End`. The
+zoom is rounded *down* to an allowed value, so the first marker sits at the left edge
+and the end marker lands at the right edge or a little inside it. The zoom then
+follows the first marker.
+
+On `Loop`, it is labelled **Snap** and moves `LoopSt` to the nearby frame where the sound
+is the most like what it is at `End`
+([sampFindLoopStart()](../firmware/src/app/engine/preensamp/PreenSampAnalysis.cpp#L228)). `End` does not move. Press it again to put
+`LoopSt` back.
+
+- It searches 1024 frames on each side, or a quarter of the loop when that is less, and
+  not before `Start`.
+- It compares the 512 frames that come before, as the crossfade does. Near the beginning
+  of the file, it also uses what comes after.
+- Messages: `No match` when nothing is alike enough (drums, noise, a pitch that moves),
+  `Best place` when `LoopSt` is already there, `Loop is off`.
+- Like `Find`, it stops the notes that are playing.
+
+`Start`, `End` and `LoopSt` are **frame numbers**
+([PreenSampPositions](../firmware/src/app/engine/preensamp/PreenSampParams.h#L104)), so a loop point can be read against
+an audio editor. `End` is the first frame that is not played: its maximum is the
+length of the sample. `End` and `LoopSt` apply immediately, also to the notes that are
+playing. The values travel as `float`, so they are exact up to 16.7 million frames
+(8.7 minutes at 32 kHz), then in steps of 2.
 
 One encoder detent moves a marker by about one pixel of the **visible window**
-(`step = 16384 × viewFrames / (frames × 127)`), so the resolution follows the
-zoom; at 1.0x this is 129 units per detent, the same feel as the old 0..127
-range.
+(`step = viewFrames / 124`), so the resolution follows the zoom: at the maximum zoom,
+one detent is one frame.
+
+When the length of the file changes, for example when it is sent again by the console,
+the markers keep their proportions
+([sampSetLength()](../firmware/src/app/engine/preensamp/PreenSampParams.h#L155)).
 
 The zoom step depends on the current value: **0.1** below 2.0x, **0.5** from
-2.0x to 10.0x, **2.0** above 10.0x, up to a maximum of **100.0x**. Stepping down
+2.0x to 10.0x, **2.0** up to 100x, **20** up to 1000x, then 200 and 2000. The maximum
+is **one sample per pixel**: it depends on the length of the sample, for example 448x
+for 55624 frames ([maxZoomX10()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L459)).
+From 10000x the value is shown in thousands (`15kx`). Stepping down
 uses the band just below the current value, so 2.0x goes back to 1.9x and 10.0x
 back to 9.5x instead of jumping over the boundary.
 
-**Loop crossfade (`Xfade`).** With `Yes`, the last 256 source frames before
-`end` are mixed with the 256 frames that follow `start`, and the head wraps to
-`start + 256` instead of `start`:
+**Loop crossfade (`Xfade`).** The end of the loop is mixed with the frames that come
+**before** `LoopSt`, then the head goes on at `LoopSt`: the loop repeats every
+`End - LoopSt` frames, whatever the crossfade.
 
 ```
-w = (phase - (end - 256)) / 256         0 .. 1
-s = s_end * sqrt(1 - w) + s_start * sqrt(w)
-phase -= loopLen - 256                  on wrap -> start + 256
+start = LoopSt - X          the loop that is played and streamed
+w     = (frame - (End - X)) / X                        0 .. 1
+s     = (s_end * sqrt(1 - w) + s_start * sqrt(w)) * level
+frame -= End - start - X    at End -> LoopSt
 ```
 
-Equal power (`sqrt` law) because the two sides are usually uncorrelated; a
-linear fade would dip ~3 dB in the middle. The fade length is capped at half the
-loop, so a short loop cannot overlap itself.
+- When there are not enough frames before `LoopSt`, the rest is taken after `End`
+  ([sampPlaceFade()](../firmware/src/app/engine/preensamp/PreenSampParams.h#L277)). With less than 32 frames in all, for example a loop of
+  the whole file, the crossfade is taken from the loop, which is then `X` frames shorter.
+- `X` is at most half of the loop. When the loop is too long to stay in the stream
+  buffers, it is also at most half a block, so that the next block can be read in time
+  ([sampPlayedLoop()](../firmware/src/app/engine/preensamp/PreenSampParams.h#L296)).
+- `level` keeps the volume constant. Two sides that are not alike need the `sqrt` law
+  alone, but two sides in phase would be up to 3 dB too loud. 300 ms after the last
+  change of the loop, the main loop measures how much they are alike, from -0.5 to 1
+  ([measureFade()](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L792)), and
+  `level = 1 / sqrt(1 + 2 * alike * sqrt(w * (1 - w)))`.
 
-No extra memory and no streaming change are needed: `buildNeededRanges()`
-already buffers the frames after `loopStart` whenever the head is within a
-stream window of `loopEnd`, so the partner side is always resident. If a partner
-frame is missing (underrun) the sample passes through unfaded rather than
-dropping out. `Xfade` is forced to `Yes` when a preset is loaded.
+It needs no other buffer: the streamer reads a loop that starts at `LoopSt - X`. If a
+frame of the other side is missing, the sample is played without the crossfade. This
+happens at the first turn of a loop of a few ms, before the first read of the card. When
+`Start` is in the last 2048 frames of the file, what is before `Start` is not read: the
+crossfade does not use it.
+
+`Xfade` is saved in the preset as 0 (`Off`), 1 (256), 2 (128), 3 (512) or 4 (1024): the older
+firmwares only had `No` (0) and `Yes` (1), and read the others as `Yes`. The presets saved
+before Velo, Env2 and Lfo existed load with 256.
 
 `loopMode` is `PREENSAMP_LOOP_ONESHOT` (0, shown `Off`) or `PREENSAMP_LOOP_FORWARD`
 (1, shown `On`). There is no ping-pong mode: a preset saved by an older build
@@ -544,13 +678,66 @@ captures nothing until the record action is pressed.
 Both are action buttons (black fill, green border) drawn by
 `drawEditorButton()`, never page selectors. Stopping with the disc keeps the
 take, loads it into the timbre and switches to the **Name** sub-page with the
-first free `RECnnnnn` already in the field. `Cancel` calls
+name of the take already in the field. Start and End go back to the whole
+file. `Cancel` calls
 `sampRecorderCancel()` + `sampRecorderShutdown()`, so the file is removed and the
 page stays put.
 
-While the page is idle the (empty) waveform area shows the name the next take
-will use (`sampRecorderNextName()`, e.g. `REC00002`). It is recomputed whenever
-that area is repainted, so a rename or a delete updates it.
+| Encoder | Control |
+|---|---|
+| E1 | **Source**: `USB`, `Inst 1` to `Inst 6`, or `Mix` (all of them). The instruments that use PreenSamp are skipped: they are silent on this page. Not saved, `USB` at power-on |
+| E2 | **Bars**: `Off` (at power-on), `1`, `2`, `4` or `8`. Not saved, and fixed during a take. See *Bars* |
+| E3 | **Chan**: `Mono` (at power-on) or `Ster`. Not saved, and fixed during a take |
+
+The name of the take, or of the next one, is on the right of the page name. It follows the highest
+`RECnnnnn` of the card, up to `REC99999`. The `samples` folder is created at the
+first take if the card does not have it.
+
+**Meter and waveform.** They show the source as the recorder receives it, before
+and during a take: the instrument after its volume, compressor and effects, but
+before the pan and the reverb, or `Mix`. `Level` is the loudest peak of the last second;
+`CLIP` means that the take is distorted. The waveform is grey while listening and
+red while recording. A red vertical line shows where the drawing is. [updateRecordMonitor()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L2184) draws them 25 times per
+second and stores nothing.
+
+**Mix.** It is the sum of the three stereo outputs, with the pan and the reverb, copied by
+[recordInputPushMix()](../firmware/src/app/synth/record_input.c#L151) at the end of each audio block. The
+instruments that use PreenSamp are silent on this page, so they are not in it, and neither is the
+sound of USB. It is taken before the limiter of the outputs: instruments that are too loud together
+give `CLIP`.
+
+**Mono or stereo.** With `Chan` on `Ster`, the file has two channels, for USB and for an
+instrument. An instrument is taken before its pan, so a mono engine gives the same sound on both
+sides. With `Mono`, the two sides are mixed: half of the sum. The meter follows: in stereo it shows the
+louder side, in mono the mix. The tap is always in stereo, and the recorder does the mix
+([sampRecorderSetStereo()](../firmware/src/app/engine/preensamp/PreenSampRecorder.cpp#L602)). A stereo take writes
+128 KB/s instead of 64. The longest take is about 8 min 44 s for both: 32 MiB in mono, 64 MiB in stereo.
+After the take, `Stereo` is `On` if there are two voices for it, see *Stereo*.
+
+**Bars.** The take is a loop of that many bars of the sequencer, and ends by itself:
+
+- With the sequencer running, it waits for a bar: any bar for `1`, the bar 1 or 3 for `2`, the bar 1 for `4`
+  and `8`. The page shows `WAIT BAR`.
+- With the sequencer stopped, the disc starts it from the bar 1, after its count-in, and it is stopped at
+  the end of the take, or by `Cancel`.
+- With an external MIDI clock, the take waits for the start of the other machine.
+- The sample is then loaded with `Loop` `On`, `LoopSt` at 0 and `Xfade` `Off`, and `Name` opens. The
+  disc stops the take before its end, without these loop settings.
+
+The sequencer marks the place of each bar in the tap ([recordInputMarkBar()](../firmware/src/app/synth/record_input.c#L257)),
+and the recorder starts the file there ([findBar()](../firmware/src/app/engine/preensamp/PreenSampRecorder.cpp#L541)), to
+one audio block (0.7 ms). The length comes from the tempo, as the sequencer plays it. With a MIDI clock, it is
+measured between the marks. Do not change the tempo during a take. What still sounds at the end, like a
+reverb, is cut: start the take while the sequencer runs, so the beginning has the tail of the previous pass.
+From USB, the delay of the computer is not corrected.
+
+**Start of a take.** With `Bars` `Off`, it waits for the first sound above -50 dB and keeps up to
+1.5 ms before it.
+
+**Conversion to 32 kHz.** The tap runs at 48 kHz for USB and at
+`PREENFM_FREQUENCY` for an instrument. A 32-tap low-pass filter, built at boot by
+[buildFir()](../firmware/src/app/engine/preensamp/PreenSampRecorder.cpp#L78), removes what is above 16 kHz: without it, the
+bright sounds come back as false lower notes.
 
 **Name sub-page.** All six buttons are action buttons (black fill, green border,
 white text) and none is a page selector:
@@ -564,26 +751,24 @@ white text) and none is a page selector:
 | 5 | Switch 5 | `A` |
 | 6 | Switch 6 | next character |
 
+Save and Cancel only act on the take just recorded. If its file could not be
+loaded, the page opens on nothing, so another sample can never be renamed or
+deleted by mistake.
+
 `goBackToRecordPage()` only switches the page; `preparePage()` sees the page key
 change and re-enters the Record page, which rebuilds its status lines, blink and
 action buttons.
 
 One status line under the waveform is owned by the page, in the small font at
-`getStatusMessagePosY()` (= `oscilloY + oscilloH + 8`, 248): `WAIT USB` /
-`REC m:ss` / `SD ERR` in green (blank when idle), padded to 9 columns, followed at a
-fixed column by `DROP n` in **red**. The drop field is padded to 12 columns, so a
-count falling back to 0 leaves no tail. `DROP` counts only the **current** take:
-the tap is attached when capture starts (not when the take is requested, so the
-wait is not counted) and the count is cleared when the take ends. The waveform
-area blinks red while `PREENSAMP_REC_RECORDING`, and shows the next take name
-when idle.
+`getStatusMessagePosY()`: `WAIT USB` (the computer sends nothing), `WAITING` (no
+sound yet), `REC m:ss` or `SD ERR` in green, followed by `DROP n` in red when the
+tap lost frames during the current take.
 
-The tap is attached by the recorder itself (`sampRecorderTask()`, at start) and
-detached on every exit, so `usbInputDropped()` starts at 0 for each take instead
-of counting the backlog accumulated while the page sat idle.
+The page keeps the tap attached while it is open
+([sampRecorderMonitor()](../firmware/src/app/engine/preensamp/PreenSampRecorder.cpp#L626)), so the meter works between the takes.
 
 The browser scans `0:/samples` once with `f_opendir`/`f_readdir` (case-insensitive
-`.wav` extension, up to `PREENSAMP_MAX_FILES` = 32 files), caches the names, and
+`.wav` extension, up to `PREENSAMP_MAX_FILES` = 128 files), caches the names, and
 `sampLoadSample(index)` builds the full path and calls the Phase 2/3 loader.
 The cached list is then **sorted alphabetically** (shared `selectionSort()` in
 `preen_lib/include/SelectionSort.h`, same algorithm as the bank listing), and the
@@ -595,33 +780,37 @@ The selected name is shown under E1 (first 5 chars, big font).
 `wantsLiveOscillo() == false`, so `ScreenEditor::refreshOscilloBG()` disables the
 live audio trace. `EditorPreenSamp::drawAlgorithm()` paints a static min/max
 waveform (blue) of the **visible window** in the oscillo rect, with
-**yellow = start**, **red = end**, and the anchored marker (the zoom pivot)
-drawn 2 px wide.
+**yellow = start**, **red = end**, **green = loop start** (when Loop is `On`), and
+the anchored marker (the zoom pivot) drawn 2 px wide. When the loop start is on the
+start, the yellow line hides it.
 
 **Sample view (zoom / scroll).** The view is state of the editor, never stored in
-the preset: `zoomX10_` (10…100), `viewStart_`, `viewAnchor_` (0 = start, 1 = end,
-the cursor that was moved last; start at boot).
+the preset: `zoomX10_` (10 = 1.0x), `viewStart_`, `viewAnchor_` (start,
+end or loop start: the marker that was moved last; start at boot). When Loop is
+turned `Off` while it is the loop start, the zoom goes back to the start marker.
 
 - `viewFrames = frames × 10 / zoomX10_`; at 1.0x it is the whole file and
   `viewStart_` is forced to 0.
-- **E4** zooms around the anchor: the anchor keeps its **exact screen column**
+- **E6** zooms around the anchor: the anchor keeps its **exact screen column**
   (`viewStart = anchorFrame − anchorX × viewFrames / width`) and the window is
   clamped to the file, so only the file edges can move the cursor off its column.
-  The view is never scrolled to reveal the other marker: that would move the
+  The view is never scrolled to reveal another marker: that would move the
   followed cursor, and zooming around a cursor that shifts is unusable.
-- **E1/E2** move a marker and make it the anchor. The window does not move while
+- **E1/E2/E4** move a marker and make it the anchor. The window does not move while
   the marker stays inside it. When the marker leaves the window it re-enters from
   the **opposite edge**: leaving on the left puts it at the right edge, leaving
   on the right puts it at the left edge. The view thus scrolls by about one
   window per crossing, and the cursor sweeps across the plot.
 - A new sample resets the view to 1.0x on the full file.
 
-The overview (`int16_t overviewMin/Max[160]` plus `overviewStart`/`overviewFrames`
+The overview (`int16_t overviewMin/Max[124]` plus `overviewStart`/`overviewFrames`
 in `PreenSampSample`) covers the **visible window**, not the whole file, so the
 plot keeps one column per pixel at any zoom. It is built **lazily by
 `mainLoopTask()`** (thread mode), a few columns per call: for each column it seeks
-to an evenly-spaced frame and reads a small 128-frame window (no full-file pass),
-then paints the columns incrementally so the UI never stalls.
+to its first frame and reads at most 128 frames (no full-file pass), then paints the
+columns incrementally so the UI never stalls. There is one column per pixel. When all
+its frames are read, a column also takes the first frame of the next one, so that the
+columns touch and draw a continuous line.
 
 The envelope is stored at full 16-bit resolution. It was 8-bit (`min >> 8`) at
 first, which looked fine at 1.0x — the whole-file peak uses the full 8-bit range —
@@ -635,7 +824,7 @@ sample load and rebuilt in ~2–3 s.
 When the view changes (zoom or scroll) the markers are redrawn immediately, the
 plot is repainted from the previous envelope as a preview, and
 `sampOverviewReset(viewStart_, viewFrames())` is scheduled 150 ms after the last
-encoder detent, so turning E4 does not trigger a storm of SD reads.
+encoder detent, so turning E6 does not trigger a storm of SD reads.
 
 **Important:** it must **not** run from `slowTick()`. `slowTick()` used to be
 driven by the SysTick ISR, and doing FatFs/SD I/O there corrupted the streaming
@@ -662,23 +851,38 @@ does not go through the engine-parameter path.
 - `getStorageBlob()` / `loadStorageBlob()` with a fixed-size file name plus the
   parameters, and include `TimbreSharedParams` (restore with
   `Timbre::setSharedParams()`), per [add_new_engine.md](add_new_engine.md).
-- `getStorageMagic()` returns `PREENSAMP_PRESET_MAGIC_V2`.
+- `getStorageMagic()` returns [PREENSAMP_PRESET_MAGIC](../firmware/src/app/engine/preensamp/PreenSampEngine.h#L17).
 
 Blob layout (`maxSize` = `ALIGNED_PATCH_SIZE - 5` = 1019 bytes):
 
 | Offset | Size | Content |
 |---|---|---|
-| 0 | 7 | `PreenSampParams` |
-| 7 | 16 | `presetName` (13 chars, padded) |
-| 23 | 136 | `TimbreSharedParams` |
-| 159 | 13 | sample base name (`KICK.WAV`, NUL padded) — V2 only |
+| 0 | 10 | `PreenSampParams` |
+| 10 | 16 | `presetName` (13 chars, padded) |
+| 26 | 136 | `TimbreSharedParams` |
+| 162 | 13 | sample base name (`KICK.WAV`, NUL padded) |
+| 175 | 20 | `PreenSampModParams`: Velo, Env2, Lfo, loop start. Starts with the tag `MOD1` |
+| 195 | 20 | `PreenSampPositions`: markers in frames and length of the sample. Starts with the tag `POS1` |
+| 215 | 8 | `PreenSampTuning`: Fine, Stereo and Gain. Starts with the tag `TUN1`, and is used only when `hasTuning` is set in `PreenSampModParams` |
+
+Presets saved before Velo, Env2 and Lfo existed have no tag: they load with the
+default values, which change nothing to the sound. An older firmware ignores
+these blocks.
+
+`Gain` replaces the `Level` of the older firmwares (0 to 200, 100 = 0 dB). `Level` is still
+saved, up to +6 dB, and is converted when the preset has no gain or another one.
+
+The positions of the markers are stored twice: as 14-bit fractions of the file in
+`PreenSampParams` and `PreenSampModParams`, for the older firmwares, and as exact frames
+in `PreenSampPositions`. The exact ones are used only when they agree with the
+fractions: an older firmware that saves the preset again changes the fractions and may
+leave the exact markers of another state behind. A preset without them loads with its
+fractions, and `End` at its maximum becomes the real end of the file.
 
 The sample is referenced **by base name**, not by index: the browser list is
 rebuilt from the card on every boot, so an index would not survive. On load the
 name is matched case-insensitively against the scanned list; when it is missing
 the sample is cleared, the engine stays silent and the browser shows `-----`.
-The blob carries the sample name; presets written with the earlier `ROMP`/
-`ROMQ` magics are no longer recognised.
 
 `loadStorageBlob()` therefore touches FatFs. Every caller is on the main loop
 (preset load from the menu or from `processAsyncActions()`); it must stay there.
@@ -706,12 +910,9 @@ restored.
 | SD/SPI busy-wait hang | All transfer waits now time out → `HAL_SPI_Abort()` + error (Phase 0) |
 | Main-loop stutter during refill | Refill one chunk per loop iteration |
 | Cache incoherency on stream buffer | `SCB_InvalidateDCache_by_Addr()` after each read |
-| RAM pressure | One voice, one shared stream, 16-bit; µ-law only if needed |
-| Second sampler timbre | Enforced single-timbre selection |
+| RAM pressure | Four shared voices, 16-bit; a stereo one counts for two |
 | FatFs reentrancy | All I/O in the main loop, serialized with storage |
 
 ## Out of scope
 
 - Multisample / velocity layers / keyzones.
-- Polyphonic streaming (more than one streaming voice).
-- Writing samples to SD from the firmware.

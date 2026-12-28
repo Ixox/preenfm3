@@ -14,17 +14,17 @@
 
 #include "Common.h" // NUMBER_OF_TIMBRES
 
-// Phase 3 streaming layout:
+// Streaming layout:
 //  - a resident preload window holds PRELOAD_FRAMES frames starting at the
 //    sample's start pointer (instant note-on, never overwritten by refills),
-//    shared by all voices. It is reloaded when the start pointer settles;
+//    one per sample, two in stereo. It is reloaded when the start pointer settles;
 //  - each voice has its own double buffer of two HALF-sized halves, refilled by
 //    the main loop while the audio ISR reads the other half.
-#define PREENSAMP_PRELOAD_FRAMES 2048 // 4 KiB (shared)
+#define PREENSAMP_PRELOAD_FRAMES 2048 // 4 KiB per buffer
 #define PREENSAMP_STREAM_HALF    2048 // 4 KiB per half, per voice (8 KiB/voice)
 
 // Waveform overview (min/max per column). Matches the oscillo width.
-#define PREENSAMP_OVERVIEW_COLS 160
+#define PREENSAMP_OVERVIEW_COLS 124
 
 // Max bytes read from SD per main-loop iteration across all voices, so one
 // refill call cannot stall the UI. Larger than the old 512-frame cap so a
@@ -40,6 +40,8 @@ struct PreenSampVoiceState {
     // Absolute frame index held by each half and how many frames are valid.
     uint32_t halfStart[2];
     uint16_t halfValid[2];
+    // Frames each half will hold once filled: a block stops at the loop bounds.
+    uint16_t halfLen[2];
     // Absolute frame the audio ISR is currently reading (set by the engine).
     volatile uint32_t playFrame;
     // Last frame a one-shot will ever play: `end` plus the release tail, clipped
@@ -52,20 +54,30 @@ struct PreenSampVoiceState {
     // re-anchored. Pressure is not measured until the needed half is filled,
     // so a deliberate seek does not read as starvation.
     volatile bool seekPending;
-    // Loop region and mode, published by the engine. The refill treats the loop
-    // as a working set: the next 2*H frames in *travel order* are what must be
-    // resident, and a buffer is only reassigned when it holds none of them.
+    // Changes when a new note takes the slot: a refill started for the previous
+    // note must not be published.
+    volatile uint32_t generation;
+    // Loop region and mode, published by the engine. The next 2*H frames in
+    // *travel order* are what must be resident, and a buffer is only reassigned
+    // when it holds none of them. Before loopStart the head plays the attack.
     volatile uint32_t loopStart;
     volatile uint32_t loopEnd;
     volatile bool loopActive; // forward loop is on
     // Which sample this slot plays. The pool is shared by every PreenSamp
     // timbre, so a slot must know whose preload window and data it reads.
     uint8_t sample;
+    // A stereo voice uses two slots. Everything is in the first one: the other only
+    // lends its buffer for the right channel.
+    int8_t rightSlot; // -1 = the voice is mono
+    bool isRight;     // this slot is the right channel of another one
+    // Changes when a note takes the slot and when loading a sample frees it.
+    volatile uint32_t owner;
 };
 
 struct PreenSampSample {
-    uint8_t index;         // 0..PREENSAMP_MAX_SAMPLES-1 (which timbre)
-    int16_t* preload;      // resident window (in .ram_d2)
+    uint8_t index;         // 0..PREENSAMP_PLACES-1
+    int16_t* preload;      // resident window (in .ram_d2), null when no note can be played
+    int16_t* preloadRight; // right channel, null in mono: preload is then the two mixed
     uint32_t preloadStart; // absolute frame of preload[0]
     uint32_t preloadFrames;
     int16_t* stream; // PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF (in .ram_d2)
@@ -74,6 +86,7 @@ struct PreenSampSample {
     uint32_t sampleRate;
     uint8_t channels;
     uint8_t bitsPerSample;
+    bool isFloat;        // 32-bit float samples
     uint32_t dataOffset; // file offset of the sample data
     bool loaded;
     bool streaming; // true when data exists beyond the preload window
@@ -84,7 +97,7 @@ struct PreenSampSample {
     uint32_t preloadChangeMs;
     uint32_t pendingStart; // absolute frame requested for the new window
 
-    // Shared file cursor (one FIL handle, main loop only).
+    // File cursor (one FIL handle per place, main loop only).
     uint32_t fileFramePos; // absolute frame of the file cursor
     bool fileOpen;
 
@@ -101,12 +114,25 @@ struct PreenSampSample {
     bool overviewValid;      // fully built for the current sample
 };
 
-// One instance per timbre. The stream voice pool itself is shared: it lives
-// outside this struct, so a timbre's sample state costs only its preload window
-// and bookkeeping.
+// A sample is designated by its timbre. The memory for a loaded sample is a "place":
+// there are as many as timbres that can use PreenSamp (maxInstances).
 #define PREENSAMP_MAX_SAMPLES NUMBER_OF_TIMBRES
+#define PREENSAMP_PLACES      PREENSAMP_MAX_VOICES
 
+// Sample of a timbre. Without a place, one that is never loaded.
 PreenSampSample& sampData(int sample);
+
+// Preload buffers of the sample: 0, 1, or 2 in stereo. There is one for each voice of the
+// pool and a stereo voice counts for two, so there are always enough. Reads the card when
+// it needs more. Main loop only.
+void sampSetPreloads(int sample, int count);
+
+bool sampHasPlace(int sample);
+// Takes a place for the timbre if it has none, and loads its sample again. Returns true
+// when it did. Main loop only.
+bool sampEnsureLoaded(int sample);
+// True when PreenSamp is the engine of the timbre. In PreenSampEngine.cpp.
+bool sampTimbreUsesEngine(int timbre);
 
 // --- Sampler mode ---
 // While sampler mode is active the engine is silent (note-on ignored,
@@ -122,7 +148,8 @@ int16_t* sampStaging();
 #define PREENSAMP_SAMPLER_STAGING 2048
 
 // Parse a RIFF/WAVE file and load/prime it. MUST be called from the main loop
-// (uses FatFs). Returns false on error.
+// (uses FatFs). Returns false on error. Without a place, only remembers the path: see
+// sampEnsureLoaded().
 bool sampLoadWav(int sample, const char* path);
 
 // Load the built-in mu-law sample compiled into the firmware. No FatFs access,
@@ -134,8 +161,12 @@ void sampClearSample(int sample);
 
 // --- Per-voice streaming context ---
 // Claim a free voice context. Returns its index (0..PREENSAMP_MAX_VOICES-1) or
-// -1 if all are busy. Main loop only.
-int sampVoiceAcquire(int sample);
+// -1 if all are busy. A stereo voice is mono when there is only one left.
+int sampVoiceAcquire(int sample, bool stereo = false);
+
+// Change a playing voice between mono and stereo. What it has read ahead is lost.
+// Audio ISR only.
+void sampVoiceSetStereo(int v, bool stereo);
 
 // Shared voice pool slot, for the engine to publish the loop region and the
 // one-shot tail from the audio ISR.
@@ -164,9 +195,14 @@ void sampStreamTask();
 // streaming pass over the shared pool. Call once per preenfm3Loop().
 void sampGlobalTask();
 
-// Absolute frame index -> mono int16 for voice `v` (from preload or its stream
-// buffer). Returns false if the frame is not currently buffered (underrun).
-bool sampReadFrame(int v, uint32_t frame, int16_t& out);
+// Absolute frame index -> int16 for voice `v` (from preload or its stream buffer). A mono
+// voice has the same value on both sides: a stereo file is mixed. Returns false if the
+// frame is not currently buffered (underrun).
+bool sampReadFrame(int v, uint32_t frame, int16_t& left, int16_t& right);
+
+// Read `frames` frames of the loaded sample. Returns the frames read. Main loop only.
+// Mixed to mono, unless `right` is given for the right channel of a stereo file.
+uint32_t sampReadBlock(int sample, uint32_t frame, int16_t* dest, uint32_t frames, int16_t* right = nullptr);
 
 // Peak SD read cost (0..100) since the last sampLoadReset().
 int sampLoadPeak();
@@ -181,7 +217,7 @@ int sampLastLoadError(int sample);
 // holes in sample playback. The counter lives in the framework
 // (synth/stream_stats.h) so the console can read it without this engine.
 // --- Sample browser (0:/samples) ---
-#define PREENSAMP_MAX_FILES 32
+#define PREENSAMP_MAX_FILES 128
 // Folder name relative to the volume root, as used by notifyFileChanged().
 #define PREENSAMP_SAMPLE_FOLDER "samples"
 
@@ -205,6 +241,16 @@ int sampCurrentSample(int sample);
 // Load file `index` from the scanned list. Main loop only.
 bool sampLoadSample(int sample, int index);
 
+// Load a file of 0:/samples by name ("KICK.WAV"), listed by the browser or not.
+// Main loop only.
+bool sampLoadSampleByName(int sample, const char* name);
+
+// The loaded sample is the take that was just recorded. Any other load clears it.
+void sampMarkTake(int sample);
+bool sampIsTake(int sample);
+// True once after a take was loaded: the engine then resets start and end.
+bool sampConsumeNewTake(int sample);
+
 // True if the loaded sample's path matches `relPath` (relative to the volume
 // root, e.g. "samples/kick.wav"). Main loop only.
 bool sampLoadedPathIs(int sample, const char* relPath);
@@ -221,7 +267,7 @@ const char* sampLoadedSampleName(int sample);
 // Main loop only.
 bool sampReloadCurrent(int sample);
 
-// Unload the current sample (engine goes silent, browser shows "-----").
+// Unload the current sample and load the built-in one instead.
 void sampClearCurrent(int sample);
 
 // Bumped on every successful load and on clear, so the UI can refresh.
@@ -240,10 +286,10 @@ bool sampOverviewTask(int sample);
 // True once the whole overview is available.
 bool sampOverviewValid(int sample);
 
-// Column value (-128..127) for min/max; only valid after sampOverviewValid().
+// Column value (16 bits) for min/max; only valid after sampOverviewValid().
 int16_t sampOverviewMin(int sample, int col);
 int16_t sampOverviewMax(int sample, int col);
-// Peak magnitude over all columns (1..128); use to normalize the display.
+// Peak magnitude over all columns (0..32767); use to normalize the display.
 int16_t sampOverviewPeak(int sample);
 
 #endif

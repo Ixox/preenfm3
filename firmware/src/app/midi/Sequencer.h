@@ -161,6 +161,9 @@ public:
         midiClockTimer_ = 0;
         // Force the first beat to be detected whatever the previous one was.
         lastBeat_ = 0xffff;
+        // The tick 0 must play, even if it was the last one played.
+        previousCurrent16bitTimer_ = 0xffff;
+        precount_ = 0.0f;
         boundaryTimer_ = 0;
         loopCount_ = 0;
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
@@ -293,6 +296,10 @@ public:
     }
     uint8_t getTempo() {
         return tempo_;
+    }
+    // As the internal clock plays it.
+    float getBarMillis() {
+        return (float)sequenceDuration_ * 0.25f;
     }
 
     uint8_t getNumberOfBars(int instrument) {

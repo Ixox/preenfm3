@@ -3,8 +3,8 @@
 #include <string.h>
 
 #include "Common.h"
+#include "record_input.h"
 #include "stm32h7xx_hal.h"
-#include "usb_audio_input.h"
 
 /* 768 frames = 16 ms at 48 kHz. Not a power of two, so the index uses a
    constant modulo (the compiler turns it into a multiply). */
@@ -231,16 +231,17 @@ void usbAudioPush(const int32_t* w1, const int32_t* w2, const int32_t* w3, int f
     for (int i = 0; i < frames; i++) {
         int32_t v[USB_AUDIO_CAP_CHANNELS];
 
+        // The DAC frames are right first, USB is left first.
         if (audioMode == 2) {
-            v[0] = w1[2 * i];
-            v[1] = w1[2 * i + 1];
-            v[2] = w2[2 * i];
-            v[3] = w2[2 * i + 1];
-            v[4] = w3[2 * i];
-            v[5] = w3[2 * i + 1];
+            v[0] = w1[2 * i + 1];
+            v[1] = w1[2 * i];
+            v[2] = w2[2 * i + 1];
+            v[3] = w2[2 * i];
+            v[4] = w3[2 * i + 1];
+            v[5] = w3[2 * i];
         } else {
-            v[0] = clamp24((int64_t)w1[2 * i] + w2[2 * i] + w3[2 * i]);
-            v[1] = clamp24((int64_t)w1[2 * i + 1] + w2[2 * i + 1] + w3[2 * i + 1]);
+            v[0] = clamp24((int64_t)w1[2 * i + 1] + w2[2 * i + 1] + w3[2 * i + 1]);
+            v[1] = clamp24((int64_t)w1[2 * i] + w2[2 * i] + w3[2 * i]);
             v[2] = 0;
             v[3] = 0;
             v[4] = 0;
@@ -354,8 +355,8 @@ static inline int32_t unpack16(const uint8_t* src) {
 
 // Staging for the generic tap, so the ring is updated once per packet instead
 // of once per frame. Written and consumed in the same context (SysTick).
-// Mono: the tap stores the 48 kHz downmix, see usb_audio_input.h.
-static int16_t tapFrames[USB_AUDIO_TAP_MAX_FRAMES];
+// Stereo, see record_input.h.
+static int16_t tapFrames[2 * USB_AUDIO_TAP_MAX_FRAMES];
 
 void usbAudioPlaybackPush(const uint8_t* src, int frames) {
     uint32_t w = pbWrite;
@@ -364,11 +365,10 @@ void usbAudioPlaybackPush(const uint8_t* src, int frames) {
 
     // Generic tap: consumers read the native 48 kHz host stream here, before
     // the 48k -> 47916 playback resampler and independently of the playback
-    // ring. Downmixed to mono: the tap is a capture path, and mono halves its
-    // ring for the same duration. Checked once per packet so an idle device
+    // ring. Checked once per packet so an idle device
     // does not even fill the staging buffer.
     int tapCount = 0;
-    if (frames > 0 && usbInputHasConsumers()) {
+    if (frames > 0 && recordInputWantsUsb()) {
         tapCount = frames > USB_AUDIO_TAP_MAX_FRAMES ? USB_AUDIO_TAP_MAX_FRAMES : frames;
     }
 
@@ -385,10 +385,8 @@ void usbAudioPlaybackPush(const uint8_t* src, int frames) {
         src += stride;
 
         if (i < tapCount) {
-            // 24-bit L/R -> mono 16-bit. Average before the shift so the
-            // downmix keeps the LSB of the sum instead of truncating twice.
-            const int32_t mono = (l >> 1) + (rr >> 1);
-            tapFrames[i] = (int16_t)((uint32_t)mono >> 16);
+            tapFrames[2 * i] = (int16_t)(l >> 16);
+            tapFrames[2 * i + 1] = (int16_t)(rr >> 16);
         }
 
         uint32_t nw = w + 1;
@@ -409,7 +407,7 @@ void usbAudioPlaybackPush(const uint8_t* src, int frames) {
     }
 
     if (tapCount > 0) {
-        usbInputPushFrames(tapFrames, (uint32_t)tapCount);
+        recordInputPushUsb(tapFrames, (uint32_t)tapCount);
     }
 }
 

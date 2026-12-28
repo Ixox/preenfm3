@@ -1,7 +1,10 @@
 #include "doctest.h"
 
+#include <algorithm>
+#include <cmath>
 #include <random>
 
+#include "SynthEngineFactory.h"
 #include "SynthHarness.h"
 
 static const int kPool = MAX_NUMBER_OF_VOICES;
@@ -35,6 +38,19 @@ TEST_CASE("voices: stealing keeps the last note") {
     }
     h.render(50);
     CHECK(h.heldVoices(0) == 0);
+}
+
+TEST_CASE("voices: PreenSamp steals the oldest note") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP, 3);
+    for (int note = 60; note < 68; note++) {
+        h.noteOn(note);
+        h.render(30);
+        // Always the last three.
+        for (int n = 60; n <= note; n++) {
+            CHECK(h.isNoteHeld(0, n) == (n > note - 3));
+        }
+    }
 }
 
 TEST_CASE("voices: two timbres share the pool") {
@@ -397,6 +413,31 @@ static void playRandomly(const SynthEngineType (&engines)[NUMBER_OF_TIMBRES]) {
     CHECK(mostVoices >= kPool);
     h.render(6000);
     CHECK(h.playingVoices() == 0);
+}
+
+TEST_CASE("steal: PreenSamp fades the note it cuts") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP, 1);
+    SynthEngine* engine = SynthEngineFactory::get(SYNTH_ENGINE_PREENSAMP, 0);
+    engine->engineParamChanged(2, 0, 0, 127); // attack: the new note starts from 0
+    float loudest = 0.0f; // step between two samples when a note is cut
+    float level = 0.0f;
+    for (int i = 0; i < 20; i++) {
+        engine->engineParamChanged(2, 0, 0, 0);
+        h.noteOn(57);
+        h.render(200 + 10 * i);
+        engine->engineParamChanged(2, 0, 0, 127);
+        h.clearAudio();
+        h.renderBlock(); // the end of the old note
+        h.noteOn(58);
+        h.render(5);
+        const std::vector<float> audio = h.mono();
+        for (size_t k = 1; k < audio.size(); k++) {
+            loudest = std::max(loudest, std::fabs(audio[k] - audio[k - 1]));
+        }
+        level = std::max(level, h.peak());
+    }
+    CHECK(loudest < level * 0.3f);
 }
 
 TEST_CASE("steal: random playing on six engines") {

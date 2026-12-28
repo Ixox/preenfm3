@@ -283,8 +283,14 @@ come out of that.
 **Internal RAM runs out first.** JT8000 adds 57 KB to RAM_D1, which has 51 KB left with
 all the other engines. It also needs the RAM_D2 space used by PreenSamp, so
 [the two cannot be built together](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L28)
-today. On V3, moving the 150 KB TFT buffer and the PreenSamp buffers to SDRAM should remove
-both limits.
+today. On V3:
+
+- The PreenSamp buffers move to SDRAM: RAM_D2 is free for JT8000.
+- About 6 KB are then missing in RAM_D1: another buffer has to move too, for example a delay line.
+- **The display buffers stay in internal RAM.** The DMA2D draws in bursts, as fast as the memory
+  allows: a full-screen fill would keep the SDRAM busy for about 1 ms, longer than an audio block
+  (0.67 ms), and slow down the voices and the delays that read it. See also
+  [pfm3_external_ram.md](pfm3_external_ram.md).
 
 With the first V3-only engine, V3 will need its own engine list: there is one
 [EngineList.def](../firmware/src/app/engine/EngineList.def) today.
@@ -398,7 +404,7 @@ that was only being previewed is restored.
 | 3 | V3 pins: screen, buttons, LED, backlight | Written | All |
 | 4 | V3 build: `PFM3_HAS_SDRAM`, marker, board check in the firmware | Written | Existing boards |
 | 5 | SD layer + SDMMC2, firmware and bootloader | Written | All |
-| 6 | SDRAM: init, boot test, linker section, then the TFT buffer | To do | V3 |
+| 6 | SDRAM: init, boot test, linker section, then the PreenSamp buffers | To do | V3 |
 | 7 | 4-output handling in the UI, Back button | Written | All |
 | 8 | Engines and effects that use SDRAM | To do | V3 |
 | 9 | RGB LED driver, bootloader settings and LEDs | Written | Control board v2.1, or a WS2812 strip on any board |

@@ -342,6 +342,12 @@ public:
         return MAX_NUMBER_OF_VOICES;
     }
 
+    // Places that one voice takes in the pool that the engine shares between its timbres
+    // (sharedVoicePool).
+    virtual uint8_t placesPerVoice() const {
+        return 1;
+    }
+
     // Voice count a freshly selected timbre starts with. Engines that share a
     // global voice pool take the minimum they need; everything else keeps the
     // historical "take the whole engine maximum".

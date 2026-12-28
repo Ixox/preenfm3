@@ -17,6 +17,7 @@
 
 #include "ScreenSequencer.h"
 #include "Synth.h"
+#include "record_input.h"
 #include "leds.h"
 #include <Sequencer.h>
 
@@ -514,6 +515,11 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
     //
     if ((current16bitTimer_ & 0x300) != lastBeat_) {
         lastBeat_ = current16bitTimer_ & 0x300;
+        // A bar starts, unless the position was moved inside its first beat. A MIDI
+        // clock is 10.67 ticks.
+        if ((current16bitTimer_ & 0x3ff) < 16) {
+            recordInputMarkBar(getMeasure());
+        }
         displaySequencer_->displayBeat();
         metronomeBeat();
         // One LED per beat, 2-3-5-6, in blue: 32 on the first beat, 16 on the others

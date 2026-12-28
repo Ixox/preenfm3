@@ -360,7 +360,8 @@ static void mixUsbPlayback(int32_t* w1, int32_t* w2, int32_t* w3) {
     uint8_t out = synthState.fullState_.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT];
     int32_t* dst = (out == 1) ? w2 : ((out == 2) ? w3 : w1);
     for (int i = 0; i < BLOCK_SIZE * 2; i++) {
-        int32_t v = dst[i] + pb[i];
+        // The DAC frames are right first, USB is left first.
+        int32_t v = dst[i] + pb[i ^ 1];
         if (v > 0x7FFFFF00) {
             v = 0x7FFFFF00;
         } else if (v < -0x7FFFFF00) {

@@ -23,7 +23,7 @@ Two structural problems:
   i.e. 16 steps per beat = **64 steps per bar** (1/64 notes). That is 4× finer
   than a usual 16th-note sequencer.
 - **Length is per instrument.** `instrumentTimerMask_[6]`
-  ([Sequencer.cpp:316](../firmware/src/app/midi/Sequencer.cpp#L316)) is shared by
+  ([Sequencer.cpp:317](../firmware/src/app/midi/Sequencer.cpp#L317)) is shared by
   the live-recorded sequencer and the step sequencer. It belongs to the
   **sequence** (12 of them, [Sequencer.h:27](../firmware/src/app/midi/Sequencer.h#L27)).
 
@@ -31,8 +31,8 @@ Two structural problems:
 
 The master timeline is a **12-bit counter**: `0..4095` ticks, where
 `256` ticks = 1 beat and `1024` ticks = 1 bar
-([Sequencer.cpp:205](../firmware/src/app/midi/Sequencer.cpp#L205),
-[Sequencer.cpp:220](../firmware/src/app/midi/Sequencer.cpp#L220)). It wraps
+([Sequencer.cpp:206](../firmware/src/app/midi/Sequencer.cpp#L206),
+[Sequencer.cpp:221](../firmware/src/app/midi/Sequencer.cpp#L221)). It wraps
 every **4 bars**, for both the internal and the external clock.
 
 Consequences:
@@ -42,7 +42,7 @@ Consequences:
 - Because the loop is done with `timer & mask`, the loop length must be a power
   of two, i.e. **1, 2 or 4 bars** (1024 / 2048 / 4096 ticks). 3 bars is not
   supported (already the case today, see
-  [Sequencer.cpp:88](../firmware/src/app/midi/Sequencer.cpp#L88)).
+  [Sequencer.cpp:89](../firmware/src/app/midi/Sequencer.cpp#L89)).
 
 Arbitrary step lengths (polymeters) are a later phase and need per-instrument
 running counters; they are **out of scope** for Phase 1.
@@ -166,7 +166,7 @@ values[7]  ratchet      (reserved, later phase)
 The step size is unchanged (8 bytes). Reducing to 3 notes also fixes a latent
 out-of-bounds read: the playback loops test `values[3 + n]` with `n < 6`, i.e.
 up to `values[8]` past the 8-byte union
-([Sequencer.cpp:358](../firmware/src/app/midi/Sequencer.cpp#L358)).
+([Sequencer.cpp:359](../firmware/src/app/midi/Sequencer.cpp#L359)).
 
 ### Why this byte order
 
@@ -201,7 +201,7 @@ void    setStepProbability(int seq, int step, uint8_t p);
 ```
 
 `insertNote()`'s cap `stepNumberOfNotesOn_ < 5`
-([Sequencer.cpp:518](../firmware/src/app/midi/Sequencer.cpp#L518)) becomes `< 3`.
+([Sequencer.cpp:524](../firmware/src/app/midi/Sequencer.cpp#L524)) becomes `< 3`.
 
 ## Playback
 
@@ -219,15 +219,15 @@ void Sequencer::recomputeInstrumentTimers() {
 ```
 
 Call it from `setInstrumentStepSeq()`
-([Sequencer.cpp:780](../firmware/src/app/midi/Sequencer.cpp#L780)),
+([Sequencer.cpp:786](../firmware/src/app/midi/Sequencer.cpp#L786)),
 `setSequenceBars()`, `setSequenceResolution()` and after loading a state.
 
 ### Step index and loop
 
-In [`mainSequencerTic()`](../firmware/src/app/midi/Sequencer.cpp#L257) the
+In [`mainSequencerTic()`](../firmware/src/app/midi/Sequencer.cpp#L258) the
 loop math is unchanged (`current16bitTimer_ & instrumentTimerMask_[i]`), only
 the mask now comes from the sequence. The step index in
-[`processActionBetwen()`](../firmware/src/app/midi/Sequencer.cpp#L358) uses the
+[`processActionBetwen()`](../firmware/src/app/midi/Sequencer.cpp#L359) uses the
 per-instrument shift instead of the hard-coded `>> 4`:
 
 ```cpp
@@ -1129,7 +1129,7 @@ buttons 1–6. Encoder **push** is not used anywhere (some units lack it).
   otherwise be entered half way.
 
 All are saved with the sequence; older saves load as loop to itself, 1 play and `Bar`. See
-[checkPatternChange()](../firmware/src/app/midi/Sequencer.cpp#L1127).
+[checkPatternChange()](../firmware/src/app/midi/Sequencer.cpp#L1133).
 
 ## USB console commands
 
@@ -1168,7 +1168,7 @@ The reply formats and the step byte layout are in
 ## RAM budget
 
 One array lives in `.ram_d3`
-([Sequencer.cpp:21](../firmware/src/app/midi/Sequencer.cpp#L21)):
+([Sequencer.cpp:22](../firmware/src/app/midi/Sequencer.cpp#L22)):
 
 ```cpp
 __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
@@ -1450,7 +1450,7 @@ data is **approximated**, not identical: old 64/bar patterns are compacted to
     `actionsBars_[t]`.
 38. Split the two timers in `mainSequencerTic()`. Today one value serves both
     layers (`instrument16bitTimer = current16bitTimer_ & instrumentTimerMask_[i]`,
-    [Sequencer.cpp:316](../firmware/src/app/midi/Sequencer.cpp#L316)). Compute a
+    [Sequencer.cpp:317](../firmware/src/app/midi/Sequencer.cpp#L317)). Compute a
     second one, `actionsTimer = current16bitTimer_ & actionsTimerMask_[i]`, and:
     - `processActionBetwen()` gets **both** ranges (step range from the
       instrument mask, actions range from `actionsTimerMask_`), or is split into
@@ -1458,9 +1458,9 @@ data is **approximated**, not identical: old 64/bar patterns are compacted to
     - the wrap detection (`lastInstrument16bitTimer_[i] > …`) becomes two
       comparisons, one per layer, with separate `last…` variables.
     - the actions loop limit at
-      [Sequencer.cpp:419](../firmware/src/app/midi/Sequencer.cpp#L419) and the
+      [Sequencer.cpp:420](../firmware/src/app/midi/Sequencer.cpp#L420) and the
       `when` stamp in `insertNote()` at
-      [Sequencer.cpp:545](../firmware/src/app/midi/Sequencer.cpp#L545) use
+      [Sequencer.cpp:551](../firmware/src/app/midi/Sequencer.cpp#L551) use
       `actionsTimerMask_[instrument]`.
     - `resyncNextAction()` uses `actionsTimerMask_[instrument]`.
 39. `getFullState()` / `loadStateVersion3()`: persist `actionsBars_[6]`

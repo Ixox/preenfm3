@@ -2,7 +2,7 @@
 
 **Status: phases A–D done, phase E planned.** The sample state is per timbre,
 every helper takes a sample index, the voice pool is shared and its size is
-derived per timbre, and `Voices` is editable on `Play → Sample` (E4). Only phase
+derived per timbre, and `Voices` is editable on `Sound → Sample` (E4). Only phase
 E (sampler mode across all timbres, console fan-out) is left.
 
 ## Goal
@@ -19,8 +19,8 @@ The voice count is not a new parameter: it is the existing per-timbre
 `numberOfVoices` from the mixer state
 ([MixerState.cpp](../firmware/src/app/synth/MixerState.cpp)), which is already
 stored in the mixer bank per timbre and already clamped by the framework. It
-simply becomes visible and editable on the `Play → Sample` page
-([EditorPreenSamp.cpp:62](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L62)).
+simply becomes visible and editable on the `Sound → Sample` page
+([EditorPreenSamp.cpp:98](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L98)).
 
 Selecting PreenSamp on a timbre takes **one** voice if one is free. If none is
 free the timbre is **blocked**: the framework mutes it (`getMaxVoices() == 0`)
@@ -48,35 +48,35 @@ While blocked the timbre is fully inactive, not just silent:
 
 ## Before phases A-C: one timbre owned everything
 
-[PreenSampSample.h:62](../firmware/src/app/engine/preensamp/PreenSampSample.h#L62)
+[PreenSampSample.h:77](../firmware/src/app/engine/preensamp/PreenSampSample.h#L77)
 is a singleton (`sampData()`,
-[PreenSampSample.h:109](../firmware/src/app/engine/preensamp/PreenSampSample.h#L109))
+[PreenSampSample.h:123](../firmware/src/app/engine/preensamp/PreenSampSample.h#L123))
 holding:
 
 | Member | Used for |
 |---|---|
 | `preload`, `preloadStart`, `preloadFrames` | the 4 KiB resident window around the start pointer |
 | `frames`, `sampleRate`, `channels`, `bitsPerSample`, `dataOffset` | the loaded WAV |
-| `fileFramePos`, `fileOpen` | the streaming `FIL` (`sampFile`, [PreenSampSample.cpp:27](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L27)) |
+| `fileFramePos`, `fileOpen` | the streaming `FIL` (`sampFile`, [PreenSampSample.cpp:44](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L44)) |
 | `voice[4]` | the four stream slots, two halves of 2048 frames each; each also carries `tailEnd`, the last frame a one-shot will play |
 | `overviewMin/Max[160]` (int16) + window | the waveform, at full 16-bit resolution |
 | `pendingStart`, `preloadDirty` | the debounced preload reload |
 
 Everything else is global too: the overview `FIL`
-([PreenSampSample.cpp:33](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L33)),
+([PreenSampSample.cpp:51](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L51)),
 the browser list and current index
-([PreenSampSample.cpp:865](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L865),
-[:867](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1038)), the
+([PreenSampSample.cpp:1330](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1330),
+[:1332](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1332)), the
 sampler-mode flag and the borrowed staging.
 
 Ownership used to be enforced by `sampOwnerTimbre` (deleted in phase B)
-([PreenSampEngine.cpp:23](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L23)):
+([PreenSampEngine.cpp](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp)):
 `noteOn()` silences the previous owner
-([PreenSampEngine.cpp:164](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L164)),
+([PreenSampEngine.cpp:363](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L363)),
 and only the owner's `mainLoopTask()` runs the maintenance and the stream task
-([PreenSampEngine.cpp:472](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L472)).
+([PreenSampEngine.cpp:818](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L818)).
 `getMaxVoices()` was a constant 4
-([PreenSampEngine.h:69](../firmware/src/app/engine/preensamp/PreenSampEngine.h#L69));
+([PreenSampEngine.h:77](../firmware/src/app/engine/preensamp/PreenSampEngine.h#L77));
 it is now derived (see *Voice pool*).
 
 ## Voice pool
@@ -99,13 +99,29 @@ engineMax(t) = 4 − Σ numberOfVoices of the other timbres whose engine is PREE
 `getMaxVoices() == 0` is already the framework's "engine is silent" convention:
 
 - `Synth::buildNewSampleBlock()` skips such a timbre
-  ([Synth.cpp:314](../firmware/src/app/synth/Synth.cpp#L314)),
+  ([Synth.cpp:321](../firmware/src/app/synth/Synth.cpp#L321)),
 - `Timbre::clampVoicesToEngineMax()` forces `numberOfVoices = 0`
-  ([Timbre.cpp:420](../firmware/src/app/synth/Timbre.cpp#L420)),
+  ([Timbre.cpp:444](../firmware/src/app/synth/Timbre.cpp#L444)),
 - the mixer shows the timbre as muted.
 
 So a blocked timbre costs nothing in the audio path; only the editor has to
 explain why.
+
+### Stereo voices take two places
+
+A stereo voice counts for two in the pool:
+
+```
+places(t)    = 4 − Σ numberOfVoices × placesPerVoice() of the other PREENSAMP timbres
+engineMax(t) = places(t) / 2 in stereo, but 1 when places(t) = 1; else places(t)
+```
+
+`placesPerVoice()` is a virtual of [SynthEngine.h](../firmware/src/app/synth/SynthEngine.h),
+1 by default, also used by `Synth::reclampSharedVoices()`. For PreenSamp it is 2 only
+when the timbre really plays in stereo. This is decided in the main loop by
+[updateStereo()](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L776): the file is stereo, `Stereo` is `On` and there are
+two places. With one place the timbre plays one mono voice, so loading a stereo preset
+never takes a voice from another timbre. It also lowers `numberOfVoices` when needed.
 
 ### Why the clamp is sequential, not derived
 
@@ -115,7 +131,7 @@ resolve a stored state that already over-commits: with two stored values of 4,
 each sees 4 taken by the other and both compute 0.
 
 `Synth::reclampSharedVoices()`
-([Synth.cpp:569](../firmware/src/app/synth/Synth.cpp#L582)) therefore walks the
+([Synth.cpp:585](../firmware/src/app/synth/Synth.cpp#L585)) therefore walks the
 timbres in order with a running total and caps each to what is left, then
 `numberOfVoicesChanged()` is applied. The invariant "sum ≤ 4" holds after that,
 and from then on the derived formula and the sequential one agree.
@@ -124,7 +140,7 @@ and from then on the derived formula and the sequential one agree.
 
 `Synth::mixerValueChanged()` sets `numberOfVoices = getEngineMaxVoices()` when the
 engine changes
-([Synth.cpp:640](../firmware/src/app/synth/Synth.cpp#L687)). Taking everything
+([Synth.cpp:697](../firmware/src/app/synth/Synth.cpp#L697)). Taking everything
 free would be wrong. Add one virtual to
 [SynthEngine.h](../firmware/src/app/synth/SynthEngine.h):
 
@@ -135,9 +151,39 @@ virtual uint8_t initialVoiceCount() const { return getMaxVoices(); }
 and use it at that one call site. Every other engine is unchanged; PreenSamp
 returns `getMaxVoices() > 0 ? 1 : 0`.
 
+## Four places for the samples
+
+At most four timbres can use PreenSamp (`maxInstances`), so there is memory for four
+loaded samples, not six: `PREENSAMP_PLACES`. A **place** is a `PreenSampSample` and its
+`FIL`. The preload buffers are given apart, see *Four preload buffers*.
+
+- `sampData(timbre)` gives the sample in the place of the timbre. Without a place, it
+  gives a sample that is never loaded, so the timbre is silent.
+- A timbre takes a place when it loads a sample
+  ([takePlace()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L210)): a free one, or the one of a timbre that has
+  another engine now. A timbre that leaves PreenSamp keeps its place until then, so
+  coming back does not read the card.
+- What must survive is not in the place: the markers and settings are in the engine of
+  the timbre, and the path of the sample is in `sampPaths`, one per timbre. Loading a
+  sample without a place only remembers its path, and a preset can still be saved.
+- `PreenSampEngine::mainLoopTask()` calls [sampEnsureLoaded()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L253): when the
+  timbre has lost its place, it takes one and loads the sample again, with the same
+  settings.
+
+## Four preload buffers
+
+There is one preload buffer for each voice of the pool: a timbre that can play has one, or
+two in stereo, and a timbre without voices has none. A stereo voice takes two places in
+the pool, so four are always enough.
+
+[sampSetPreloads()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L481) is called
+by the main loop of each timbre with the number it needs. When a buffer is missing because
+another timbre has not given its own back yet, it is asked again at the next loop. A timbre
+that has another engine loses its buffers when they are needed.
+
 ## Per-timbre sample, shared voice pool
 
-`PreenSampSample` becomes an array of four, one per timbre, **without** its
+`PreenSampSample` becomes an array of four (the places above), **without** its
 `voice[]` member. The four stream slots stay a single shared pool:
 
 ```
@@ -148,7 +194,7 @@ voice[4]                    shared, each with uint8_t sample  ← new owner fiel
 
 - `sampData(timbre)` replaces `sampData()`; every helper takes a sample index.
 - `PreenSampVoiceState` gains `uint8_t sample;`, set when the slot is acquired
-  ([sampVoiceAcquire(), PreenSampSample.cpp:403](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L437)).
+  ([sampVoiceAcquire()](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L726)).
 - `sampReadFrame()` resolves the slot to its sample, then to that sample's
   preload.
 - Maintenance and streaming move out of the engine and run **once per main
@@ -158,18 +204,18 @@ voice[4]                    shared, each with uint8_t sample  ← new owner fiel
 - `sampOwnerTimbre` and the "silence the previous owner" block are deleted;
   `noteOn()` just plays.
 - `sampGlobalTask()`
-  ([PreenSampSample.cpp:831](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L833))
+  ([PreenSampSample.cpp:1230](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1230))
   runs once per main loop from `preensampMainLoop()`
   ([PreenSampRegistration.cpp](../firmware/src/app/engine/preensamp/PreenSampRegistration.cpp)),
   called by `SynthEngineFactory::mainLoop()`: preload
-  maintenance for all six sample slots, then one `sampStreamTask()` pass over
+  maintenance for every timbre, then one `sampStreamTask()` pass over
   the shared pool. It returns immediately in sampler mode.
 - The browser list stays shared; the **current selection is per timbre**
   (`sampCurrentSample()`,
-  [PreenSampSample.cpp:867](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1038),
+  [PreenSampSample.cpp:1436](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1436),
   becomes `sampCurrentSample(timbre)`).
 - `sampOverviewTask()`
-  ([PreenSampSample.h:234](../firmware/src/app/engine/preensamp/PreenSampSample.h#L234))
+  ([PreenSampSample.h:284](../firmware/src/app/engine/preensamp/PreenSampSample.h#L284))
   takes a sample index, and because the overview `FIL` is **shared** it must
   **close and reopen** that handle on the requested sample's path whenever the
   displayed timbre changes — otherwise one timbre's waveform is plotted from
@@ -182,9 +228,9 @@ Three accessors are global today and must be split carefully:
 
 | Accessor | Becomes | Why |
 |---|---|---|
-| `sampLoadGeneration()` ([PreenSampSample.cpp:1065](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1148)) | **per sample** | the editor compares it to detect a reload; a shared counter makes timbre 2 reloading refresh timbre 1's page |
+| `sampLoadGeneration()` ([PreenSampSample.cpp:1632](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1632)) | **per sample** | the editor compares it to detect a reload; a shared counter makes timbre 2 reloading refresh timbre 1's page |
 | `sampCurrentSample()` | **per sample** | each timbre browses its own file |
-| `sampLoadPeak()` / `sampLoadReset()` ([PreenSampSample.cpp:633](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L679)) | **stays global** | it measures SD read cost, a device-wide resource: `SD Load` shows the worst read of **any** timbre, which is what matters when four voices stream at once |
+| `sampLoadPeak()` / `sampLoadReset()` ([PreenSampSample.cpp:988](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L988)) | **stays global** | it measures SD read cost, a device-wide resource: `SD Load` shows the worst read of **any** timbre, which is what matters when four voices stream at once |
 
 `loadMaxPercent` therefore stays a single shared value, updated by whichever
 sample completes a half, and cleared once per display window.
@@ -213,7 +259,8 @@ in DTCMRAM (`.bss`), not RAM_D1.
 
 Resulting totals:
 
-Measured after phase A (six sample slots, since `NUMBER_OF_TIMBRES` is 6, not 4):
+Measured after phase A (six sample slots at that time, now four, see *Four places for
+the samples*):
 
 | Region | Before | After phase A |
 |---|---:|---:|
@@ -258,17 +305,17 @@ every step.
 | **A** ✅ | `PreenSampSample` per timbre, `sampData(timbre)`, helpers take a sample index. Behaviour still single-timbre. | one timbre plays and records as before |
 | **B** ✅ | Shared voice pool with a sample owner per slot; one global maintenance/stream task from `preenfm3Loop()`; delete `sampOwnerTimbre`. | two timbres, different WAVs, both stream; `SD Load` sane |
 | **C** ✅ | `getMaxVoices()` derivation, `initialVoiceCount()`, clamping on engine change and mixer load. | select PreenSamp on 4 timbres → 1 voice each; 5th impossible; T1=4 blocks T2 |
-| **D** | Editor: blocked banner (done), per-timbre browser selection (done in phase A), `Voices` on `Play → Sample` (still to do). | the numbers match the mixer and survive a mixer-bank reload |
+| **D** | Editor: blocked banner (done), per-timbre browser selection (done in phase A), `Voices` on `Sound → Sample` (still to do). | the numbers match the mixer and survive a mixer-bank reload |
 | **E** | Sampler mode silences all four and borrows staging from slot 0; console/`notifyFileChanged` fan-out. | record while other timbres use PreenSamp |
 
 ## Two implementation notes
 
 - Once maintenance and streaming move to `preenfm3Loop()`,
   `PreenSampEngine::mainLoopTask()`
-  ([PreenSampEngine.cpp:472](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L472))
+  ([PreenSampEngine.cpp:818](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L818))
   becomes empty and can be removed; `Timbre::mainLoopTask()` still forwards to it.
 - `getMaxVoices()` is called from the audio ISR
-  ([Synth.cpp:314](../firmware/src/app/synth/Synth.cpp#L314)), so the derived sum
+  ([Synth.cpp:321](../firmware/src/app/synth/Synth.cpp#L321)), so the derived sum
   over the four timbres is evaluated roughly 16 times per block. That is a few
   dozen instructions — fine, but keep it a loop over a small fixed array and do
   not add anything heavier there.
@@ -280,12 +327,10 @@ every step.
 | RAM_D2C is nearly full (2 032 B free) | overview `FIL` shared; if a 4th stream `FIL` ever misses, move a DMA-visible buffer out of `.ram_d2c` (e.g. `sampHdrBuf`, the overview chunk) |
 | Four concurrent `FIL` cursors | FatFs already supports several `FIL` per volume (the overview has its own today) |
 | Four streams competing for the fill budget | least-lookahead-first ordering, per-voice budget already implemented |
-| A stored mixer whose PreenSamp voices sum to more than 4 | `afterNewMixerLoad()` keeps the **stored** `numberOfVoices` and clamps it down ([Synth.cpp:577](../firmware/src/app/synth/Synth.cpp#L577)), so a stored 2 + 2 loads as 2 + 2. A sum above 4 is resolved by `reclampSharedVoices()` with a **running total in timbre order** (stored 4 + 4 gives 4 + 0): the plain derived formula would compute 0 for both and deadlock the pool |
+| A stored mixer whose PreenSamp voices sum to more than 4 | `afterNewMixerLoad()` keeps the **stored** `numberOfVoices` and clamps it down ([Synth.cpp:618](../firmware/src/app/synth/Synth.cpp#L618)), so a stored 2 + 2 loads as 2 + 2. A sum above 4 is resolved by `reclampSharedVoices()` with a **running total in timbre order** (stored 4 + 4 gives 4 + 0): the plain derived formula would compute 0 for both and deadlock the pool |
 | Preset compatibility | none: the sample name is already stored per timbre in the blob, and `numberOfVoices` lives in the mixer bank; `PSMP` keeps its layout |
 
 ## Not in scope
 
 - more than four sample voices,
-- sharing one WAV between timbres (each timbre loads and preloads its own copy),
-- stereo samples (the recorder is mono 32 kHz; the player accepts any mono or
-  stereo WAV but the pool size stays four voices).
+- sharing one WAV between timbres (each timbre loads and preloads its own copy).

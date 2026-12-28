@@ -12,13 +12,14 @@
 
 #include "EditorEngine.h"
 #include "NameEditor.h"
+#include "PreenSampAnalysis.h"
 #include "PreenSampRecorder.h"
 
 class Timbre;
 
 /*
- * PreenSamp engine editor. Phase 1: one page with Root note / Level / Loop.
- * The sample browser and streaming controls come in Phase 4.
+ * PreenSamp engine editor: the Sound pages (sample, markers, envelopes,
+ * modulation) and the Record pages (recorder, name of the take).
  */
 class EditorPreenSamp : public EditorEngine {
 public:
@@ -29,6 +30,7 @@ public:
     const char* getTitleText() const override;
     const struct EditorMenu* getEngineMenu(int page) const override;
     int getCommonPage(int page) const override;
+    int getParentPage(int page) const override;
     void drawAlgorithm() override;
     void displayEditorTitle() override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
@@ -42,6 +44,7 @@ public:
     void mainLoopTask() override;
     void preparePage() override;
     void refreshOscilloBG() override;
+    bool getMeterGeometry(int timbre, Rect& rect) override;
     bool wantsLiveOscillo() const override {
         return false; // the sampler draws its own sample waveform instead.
     }
@@ -61,14 +64,26 @@ private:
     void leaveSamplerPages();
     void reconcilePageState();
     void goBackToRecordPage();
-    void goToPlayPage();
+    void goToSoundPage();
     void leaveNamePage();
     void cancelNamedTake(int mainPage);
     void commitRename();
     void drawRecordStatus();
-    void drawNextTakeName();
-    void clearNameField();
+    void drawRecordFile();
+    void openNamePage();
+    bool isRecordSource(int source) const;
+    void prepareRecordMonitor();
+    void updateRecordMonitor();
     void displaySDLoad();
+    void refreshSlot(EditorSlotKind kind, int id);
+    void findRoot();
+    void normalize();
+    void snapLoopStart();
+    void showMovedMarker(int marker);
+    void normalizeTask();
+    void cancelNormalize();
+    void setGain(int gain);
+    void showMessage(const char* text);
     bool onRecordMainPage() const;
     void drawEmptyValue();
     void drawVoicesBlocked();
@@ -81,9 +96,23 @@ private:
     // + drops). -1 forces a repaint, which preparePage() uses after the page is
     // cleared.
     int lastStatusValue_ = -1;
-    uint8_t recordBlinkCounter_ = 0; // advances on every drawRecordStatus() call
-    int lastBlinkColor_ = COLOR_NONE; // last colour filled in the recording area
-    int nameFieldState_ = -1;         // name field content: -1 unknown, 0 blank, 1 next name
+    PreenSampPeakSearch peakSearch_;
+    // Last Snap, to undo it.
+    uint32_t snapFrom_ = 0;
+    uint32_t snapTo_ = 0;
+    uint32_t snapEnd_ = 0;
+    uint16_t snapGeneration_ = 0;
+    int8_t snapTimbre_ = -1; // -1 = nothing to undo
+    uint8_t messageTicks_ = 0; // slow ticks left for the message on the status line
+    // Record page: meter of the source and incoming waveform.
+    uint32_t lastMonitorMs_ = 0;
+    float meterLevel_ = 0.0f;
+    float heldPeak_ = 0.0f;
+    uint32_t heldPeakMs_ = 0;
+    int lastMeterPixels_ = -1;
+    int lastPeakText_ = 0;
+    uint8_t recordScopeX_ = 0;
+    bool recordScopeShown_ = false;
     PreenSampRecorderState lastRecState_ = PREENSAMP_REC_IDLE;
     // Page key (menu << 4 | editPage) last prepared; 0xFF = nothing yet, so the
     // first draw counts as a page entry.
@@ -91,26 +120,30 @@ private:
 
     bool waveformDirty_ = true; // needs (re)draw / overview refresh
     uint16_t lastLoadGen_ = 0;  // last sampLoadGeneration() seen
-    int lastStartX_ = -1;       // previous marker columns (to erase on move)
-    int lastEndX_ = -1;
-    uint8_t lastStartW_ = 1;    // marker widths actually painted
-    uint8_t lastEndW_ = 1;
+    uint8_t lastVoices_ = 0;    // last voice count seen: a stereo sample can lower it
+    enum { MARKER_START, MARKER_END, MARKER_LOOP_START, MARKER_COUNT };
+    int lastMarkerX_[MARKER_COUNT] = {-1, -1, -1}; // previous marker columns (to erase on move)
+    uint8_t lastMarkerW_[MARKER_COUNT] = {1, 1, 1}; // marker widths actually painted
 
-    // Sample view (Play/Loop). View state only: never stored in the preset.
+    // Sample view (Sound/Trim). View state only: never stored in the preset.
     void resetView();
     void clampView();
     uint32_t viewFrames() const;
-    uint32_t posFromParam(uint16_t v) const;
+    uint32_t maxZoomX10() const;
     int xForFrame(uint32_t frame) const;
     void applyZoom(int ticks);
-    bool followCursor(bool endMarker);
+    int viewAnchor();
+    uint32_t markerFrame(int marker);
+    void forgetMarkers();
+    bool followCursor();
+    void fitView(uint32_t s, uint32_t e);
     void zoomToSelection();
     void afterViewChange();
     void scheduleOverview();
 
-    uint16_t zoomX10_ = 10;     // 1.0x .. 100.0x, step 0.1 / 0.5 / 2.0 by range
+    uint32_t zoomX10_ = 10;     // 1.0x .. maxZoomX10()
     uint32_t viewStart_ = 0;    // first frame of the visible window
-    uint8_t viewAnchor_ = 0;    // 0 = start marker, 1 = end marker
+    uint8_t viewAnchor_ = MARKER_START; // last marker moved
     bool lastBlocked_ = false;  // last "no voice left" state drawn
     bool overviewPending_ = false;
     uint32_t overviewDueMs_ = 0;

@@ -18,7 +18,7 @@
 #include "synth/Timbre.h"
 #include "tusb.h"
 #include "usb_audio.h"
-#include "usb_audio_input.h"
+#include "record_input.h"
 #include "usb_audio_tx.h"
 #include "usb_console_pfm3.h"
 #include "usb_glue.h"
@@ -3146,7 +3146,7 @@ void executeLine() {
             writer.str("\n under_gap_max_ms=");
             writer.u32(usbAudioPlaybackUnderGapMaxMs());
             writer.str("\n tap_dropped=");
-            writer.u32(usbInputDropped(USB_INPUT_CONSUMER_RECORDER));
+            writer.u32(recordInputDropped(RECORD_INPUT_CONSUMER_RECORDER));
             writer.str("\n rom_misses=");
             writer.u32(audioStreamMisses());
             writer.str("\n drain_calls=");

@@ -76,7 +76,7 @@ you want, or return to the main page and check the current label.
 | 8 | Previous instrument | previous timbre (long press is engine-specific). |
 | 9 | Next instrument | next timbre (long press is engine-specific). |
 | 10 | Mixer | switches to Mixer mode. |
-| 11 | Edit | back to the engine main page (`mainPage = -1`) and stays in Editor mode. |
+| 11 | Edit | back to the engine main page (`mainPage = -1`), or to `Sound` from the Arp/Fx page of PreenSamp, and stays in Editor mode. |
 | 12 | Sequencer | switches to Sequencer mode. |
 
 ---
@@ -86,7 +86,8 @@ you want, or return to the main page and check the current label.
 ### 2.1 Arp/Fx
 
 Reached from **DX7** main page button 3, **PreenFM3** main page button 5 and
-**909** main page button 4.
+**909** main page button 4. In **PreenSamp** it is button 5 of the `Sound` page,
+and leaving it returns there.
 
 | # | Button | Kind | States | Result |
 |--:|--------|------|-------:|--------|
@@ -530,26 +531,47 @@ Menu name: `Mix`, 6 page buttons with one state each. Encoders 1..3 are levels,
 ## 6. PreenSamp (sampler)
 
 Source: [EditorPreenSamp.cpp](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp).
-The PreenSamp engine has two main-menu pages: `Play` (sample playback) and `Sample`
-(USB recording and naming).
+The PreenSamp engine has two main-menu pages, `Sound` (sample playback) and `Record`
+(USB recording and naming). The shared Arp/Fx page is opened from `Sound`.
 
 ### 6.1 Main page (`mainPage = -1`)
 
 | # | Button | Kind | Result |
 |--:|--------|------|--------|
-| 1 | Switch 1 | `menu` | `Play` |
-| 2 | Switch 2 | `menu` | `Sample` |
-| 3 | Switch 3 | `menu` | Arp/Fx |
-| 4..6 | Switch 4..6 | `inactive` | — |
+| 1 | Switch 1 | `menu` | `Sound` |
+| 2 | Switch 2 | `menu` | `Record` |
+| 3..5 | Switch 3..5 | `inactive` | — |
+| 6 | Switch 6 | `action` | `Info` |
 | 7 | Menu | `mode` | system MENU |
 | 11 | Edit | `back` | back to Main page |
 
-### 6.2 Play (`mainPage = 0`)
+### 6.2 Sound (`mainPage = 0`)
 
-Menu name `Play`, 3 page buttons: `Load`, `Env`, `Loop`. See
-[preensamp.md](preensamp.md) for the encoder slots.
+Menu name `Sound`, 5 buttons.
 
-### 6.3 Sample (`mainPage = 1`)
+| # | Button | Kind | Result |
+|--:|--------|------|--------|
+| 1 | Switch 1 | `page` | `Sample` |
+| 2 | Switch 2 | `page` | `Trim`: start, end, zoom, press again for `Loop`: loop start, end, loop, crossfade, zoom |
+| 3 | Switch 3 | `page` | `Env`: volume of the note |
+| 4 | Switch 4 | `page` | `Mod`: `Env2`, press again for `Lfo` |
+| 5 | Switch 5 | `menu` | shared Arp/Fx (`mainPage = 6`). `Edit` or `Back` returns to `Sound` |
+| 6 | Switch 6 | `action` | on `Sample`: `Find`, sets Root and Fine from the sound. On `Env`: `Norm`, sets Gain from the loudest point, press again for 0 dB. On `Trim`: `Fit`, fits the view to start..end, press again for loop start..end. On `Loop`: `Snap`, moves LoopSt to the best place, press again to put it back |
+
+Encoder slots:
+
+| Page | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| `Sample` | Sample | - | Root | Voices | Stereo | Fine |
+| `Trim` | Start | End | - | - | - | Zoom |
+| `Loop` | LoopSt | End | Loop | Xfade | - | Zoom |
+| `Env` | Attack | Release | Gain | Velo | - | - |
+| `Mod`, `Env2` | Attack | Decay | Sust | Release | Fx1 | Amt |
+| `Mod`, `Lfo` | Shape | Speed | Sync | Restart | Fx1 | Amt |
+
+See [preensamp.md](preensamp.md) for what they do.
+
+### 6.3 Record (`mainPage = 1`)
 
 Menu name `Record`, 2 page buttons. It always opens on **Record**, never on `Name`.
 
@@ -570,10 +592,15 @@ until the record action is pressed.
 | 2 | Switch 2 | `Cancel`, only visible while a take runs: stop **and delete** the file |
 | 3..6 | Switch 3..6 | inactive |
 
-One status line under the waveform: `WAIT USB` / `REC m:ss` / `SD ERR` in green
-(blank when idle), then `DROP n` in red at a fixed column when the USB ring lost
-frames during the current take. The waveform area blinks red while capturing, and
-shows the next take name when idle. Only switches 1 and 2 do anything here; the
+Encoder 1 is `Source`: `USB`, `Inst 1` to `Inst 6`, except the instruments that
+use PreenSamp, or `Mix` (all the other instruments, with their pan and the reverb). Encoder 2 is `Bars`: `Off`, `1`, `2`, `4` or `8` bars of the
+sequencer, which the disc starts if it is stopped. Encoder 3 is `Chan`: `Mono` or `Ster`. Both are fixed
+during a take. The name of the take, or of the next one, is on the right of the page name. The meter and
+the waveform show the source, before and during a take.
+
+One status line under the waveform: `WAIT USB` / `WAITING` / `WAIT BAR` / `REC m:ss` / `SD ERR`
+in green (`Press Record` when idle), then `DROP n` in red when frames were lost
+during the current take. Only switches 1 and 2 do anything here; the
 `Name` sub-page is reachable **only** through a kept take, never from this row.
 
 **Name page.** Encoder 0 selects the character, encoder 3 changes it. All six
@@ -589,18 +616,14 @@ page selector:
 | 5 | Switch 5 | `A` |
 | 6 | Switch 6 | next character |
 
-The page opens with the first free `RECnnnnn` already filled in.
+The page opens with the name of the take already filled in.
 
 **Capture.** The take is written to `0:/samples/RECnnnnn.WAV` (32 kHz, 16-bit,
-mono) with the first free number. Stopping with the disc keeps it, loads it into
+mono or stereo), with the number after the highest one on the card. It starts at the first
+sound, or on a bar with `Bars`; it then ends by itself and opens `Name`. Stopping with the disc keeps it, loads it into
 the timbre and opens `Name` with that number pre-filled. `Cancel` on the Record
 page deletes it and stays there. Leaving the page during a take finishes and
 keeps it.
-
-**Next take name.** While the Record page is idle, the (empty) waveform area
-shows the name the next take will use, e.g. `REC00002`, from
-`sampRecorderNextName()`. It is recomputed whenever that area is repainted, so
-renaming or deleting a take updates it.
 
 ---
 

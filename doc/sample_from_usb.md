@@ -15,21 +15,22 @@ consumer, but another engine can attach to the same stream and read the same
 
 ## Scope and confirmed decisions
 
-- **One recording at a time**, mono, 16-bit PCM, **32 kHz**.
+- **One recording at a time**, mono or stereo, 16-bit PCM, **32 kHz**.
 - The file is a standard WAV written to `0:/samples/RECnnnnn.WAV`.
-- **Maximum data size: 32 MiB** (33,554,432 bytes, about 8 min 44 s at
-  64 KB/s).
+- **Maximum length: 16 M frames**, about 8 min 44 s: 32 MiB in mono (64 KB/s),
+  64 MiB in stereo (128 KB/s).
 - SD write speed is around **200 KB/s** (to be confirmed by the Phase 7.0
-  4 KiB benchmark). The 64 KB/s recording uses about 32% of that, leaving
-  ~3× headroom.
-- USB input ring: **8 KiB** (4096 mono frames, 85 ms at 48 kHz). The tap
-  downmixes the host stream, so mono halves the ring for the same duration.
+  4 KiB benchmark). A mono recording uses about 32% of that, a stereo one
+  about 64%.
+- USB input ring: **16 KiB** (4096 stereo frames, 85 ms at 48 kHz). It is always
+  stereo; the recorder does the mix for a mono file.
 - Entering the **Record** page stops PreenSamp playback and puts the engine in
   **sampler mode**. The recorder borrows 8 KiB of the existing 32 KiB voice
   stream area for its staging, so the staging is not new RAM. Leaving the page
   releases it and playback resumes.
-- The common ring is therefore the **only new RAM_D1 allocation**.
-- A new main-menu page **Sample** sits beside the existing **Play** page.
+- The common ring is therefore the **only new large allocation** (in RAM_D2).
+- A new main-menu page **Sample** sits beside the existing **Sound** page
+  (`Play` in the first versions).
 - **Sample** has two buttons: **Name** and **Record**.
 - Pressing **Record** starts capture; pressing **Record** again stops it.
   Leaving the Record page (another page, Menu or Edit) also stops it.
@@ -44,12 +45,12 @@ consumer, but another engine can attach to the same stream and read the same
 
 | Item | State |
 |---|---|
-| Generic USB input tap (`usb_audio_input.c`) | done, mono ring owned by the consumer (8 KiB in PreenSamp) |
-| 48→32 mono resampler + WAV writer (`PreenSampRecorder`) | done |
+| Input of the recorder (`record_input.c`) | done, stereo ring owned by the consumer (16 KiB in PreenSamp) |
+| 48→32 mono/stereo resampler + WAV writer (`PreenSampRecorder`) | done |
 | Sampler mode (stop voices, borrow 8 KiB staging) | done |
 | `NameEditor` in `firmware/src/app/ui` | done |
 | `ScreenMenu` refactor onto `NameEditor` | done |
-| PreenSamp `Play` / `Sample` menus, Name and Record pages | done |
+| PreenSamp `Sound` / `Record` menus, Name and Record pages | done |
 | SD write validation | pending |
 | Hardware verification | pending |
 
@@ -57,21 +58,24 @@ Deviations from the original plan:
 
 - The temporary `sdbench` / `usbin` / `rec` console commands were **not** added:
   nothing can be flashed yet, so the recorder is exercised from the UI only.
-- The existing playback menu is `Play`; the new recording menu is `Sample`
-  (main pages 0 and 1), with Arp/Fx moved to page 2.
+- The playback menu is now `Sound` and the recording menu `Record` (main pages 0
+  and 1). Arp/Fx is opened from `Sound`.
+- The recorder can also record one instrument, and the tap, the resampler, the
+  start of a take, the numbering and the Record page have changed since this plan:
+  see [preensamp.md](preensamp.md) for how they work now.
 
 ## Why the tap is where it is
 
 The host→device audio path already exists:
 
 1. `usbAudioPlaybackDrain()` reads the TinyUSB OUT FIFO from the 1 kHz SysTick
-   ([usb_audio_tx.c:169](../firmware/src/platform/usb/usb_audio_tx.c#L169),
-   [preenfm3.cpp:346](../firmware/src/app/preenfm3.cpp#L346)).
+   ([usb_audio_tx.c:275](../firmware/src/platform/usb/usb_audio_tx.c#L275),
+   [preenfm3.cpp:302](../firmware/src/app/preenfm3.cpp#L302)).
 2. `usbAudioPlaybackPush()` unpacks 2-channel frames to left-justified `int32`
    and writes the playback ring
-   ([usb_audio.c:235](../firmware/src/app/synth/usb_audio.c#L235)).
+   ([usb_audio.c:361](../firmware/src/app/synth/usb_audio.c#L361)).
 3. `usbAudioPlaybackPull()` resamples 48 kHz → 47916 Hz for the DAC
-   ([usb_audio.c:276](../firmware/src/app/synth/usb_audio.c#L276)).
+   ([usb_audio.c:426](../firmware/src/app/synth/usb_audio.c#L426)).
 
 The tap is step 2, for three reasons:
 
@@ -88,17 +92,16 @@ not the audio we want to sample.
 
 ## Generic USB input tap
 
-New module: `firmware/src/app/synth/usb_audio_input.h/.c`.
+New module: `firmware/src/app/synth/record_input.h/.c`.
 
 ### Ring
 
-- Mono `int16_t` frames, native 48 kHz. `usbAudioPlaybackPush()` downmixes the
-  stereo host stream before storing it, so the ring holds half the bytes for the
-  same duration. The 48→32 conversion stays in the recorder.
-- `REC_INPUT_RING_FRAMES = 4096` in `PreenSampRecorder.cpp` → **8 KiB**, 85 ms
-  at 48 kHz. The ring is registered with `usbInputSetRing()` at boot, so a build
+- Stereo `int16_t` frames (left, right), native 48 kHz. The mix to mono and the
+  48→32 conversion are in the recorder.
+- `REC_INPUT_RING_FRAMES = 4096` in `PreenSampRecorder.cpp` → **16 KiB**, 85 ms
+  at 48 kHz. The ring is registered with `recordInputSetRing()` at boot, so a build
   without PreenSamp does not reserve it.
-- 32-byte aligned, `.ram_d1`.
+- 32-byte aligned, `.ram_d2`.
 - One producer (`usbAudioPlaybackPush()`), several independent consumers.
 - Overwrite-oldest ring:
   - The producer only writes `writePos`; it never touches consumer cursors.
@@ -125,18 +128,15 @@ the recorder's writes. With SD writes at ~200 KB/s, a 4 KiB write takes
 ~20.5 ms and the ring fills ~3.9 KiB. Add UI/TFT work (~1 KiB): the realistic
 worst case is ~4.9 KiB.
 
-The ring is mono, so it holds twice the duration for the same bytes:
-
-| Ring | Mono frames | Covers |
+| Ring | Stereo frames | Covers |
 |---:|---:|---:|
-| 4 KiB | 2048 | 43 ms |
-| 8 KiB | 4096 | 85 ms |
-| 16 KiB | 8192 | 171 ms |
-| 32 KiB | 16384 | 341 ms |
+| 8 KiB | 2048 | 43 ms |
+| 16 KiB | 4096 | 85 ms |
+| 32 KiB | 8192 | 171 ms |
 
-**8 KiB is the default** (4096 mono frames, 85 ms): 4x the ~20.5 ms write and
-2.2x the worst measured stall (39 ms). 4 KiB covers 43 ms and is still safe;
-16 KiB is only useful for a card that stalls for hundreds of milliseconds and is
+**16 KiB is the default** (4096 stereo frames, 85 ms): 4x the ~20.5 ms write and
+2.2x the worst measured stall (39 ms). 8 KiB covers 43 ms, just above that stall;
+32 KiB is only useful for a card that stalls for hundreds of milliseconds and is
 not expected here.
 
 ### Producer
@@ -152,16 +152,15 @@ if (i < tapCount) {
 ...
 pbWrite = w;
 if (tapCount > 0) {
-    usbInputPushFrames(tapFrames, (uint32_t)tapCount);
+    recordInputPushUsb(tapFrames, (uint32_t)tapCount);
 }
 ```
 
-- `tapFrames` is 144 mono frames (288 B) in `.bss`, the largest packet the
-  drain produces. The downmix happens here, inside the
-  `usbInputHasConsumers()` guard.
-- One `usbInputPushFrames()` call per USB packet: one `__DMB()`, one
-  `usbInputWrite` publish and one peak update, instead of per frame.
-- `usbInputHasConsumers()` is checked **once per packet**, so an idle device
+- `tapFrames` is 144 stereo frames (576 B) in `.bss`, the largest packet the
+  drain produces.
+- One `recordInputPushUsb()` call per USB packet: one `__DMB()`, one
+  `recordInputWrite` publish and one peak update, instead of per frame.
+- `recordInputWantsUsb()` is checked **once per packet**, so an idle device
   does not even fill the staging buffer.
 - The tap converts the left-justified `int32` to `int16` (`l >> 16`,
   `r >> 16`), so both USB audio modes produce the same format.
@@ -174,67 +173,68 @@ A consumer is identified by a small enum:
 
 ```c
 enum {
-    USB_INPUT_CONSUMER_RECORDER = 0,
-    USB_INPUT_CONSUMER_COUNT
+    RECORD_INPUT_CONSUMER_RECORDER = 0,
+    RECORD_INPUT_CONSUMER_COUNT
 };
 ```
 
-The recorder uses `USB_INPUT_CONSUMER_RECORDER`. Adding a consumer is one
-enum value plus its own `usbInputAttach()`; each keeps its own cursor and drop
+The recorder uses `RECORD_INPUT_CONSUMER_RECORDER`. Adding a consumer is one
+enum value plus its own `recordInputAttach()`; each keeps its own cursor and drop
 count, so a slow consumer can lose old frames without affecting the others.
 
 ### Ring storage
 
-The ring buffer itself is **not** owned by `usb_audio_input.c`. Whichever
+The ring buffer itself is **not** owned by `record_input.c`. Whichever
 subsystem wants the tap provides the storage and registers it once at boot:
 
 ```c
-bool usbInputSetRing(int16_t* ring, uint32_t frames);   // frames: power of two
+bool recordInputSetRing(int16_t* ring, uint32_t frames);   // frames: power of two
 ```
 
 With no ring registered the producer and every reader return immediately, so a
 build without a consumer spends no RAM on the tap. The recorder keeps the ring
-in `PreenSampRecorder.cpp` (8 KiB, `.ram_d1`) and registers it from the
+in `PreenSampRecorder.cpp` (16 KiB, `.ram_d2`) and registers it from the
 PreenSamp descriptor's `initDsp` hook, which `SynthEngineFactory::initDsp()`
 calls before USB audio starts.
 
 ### API
 
 ```c
-bool     usbInputSetRing(int16_t* ring, uint32_t frames);   // boot only
-void     usbInputAttach(int consumer);      // main loop only; resets cursor
-void     usbInputDetach(int consumer);
-uint32_t usbInputAvailable(int consumer);
-uint32_t usbInputRead(int consumer, int16_t* dstMono, uint32_t maxFrames);
-uint32_t usbInputDropped(int consumer);
-uint16_t usbInputPeak(void);                // UI input meter
-bool     usbInputStreaming(void);           // a frame arrived recently
+bool     recordInputSetRing(int16_t* ring, uint32_t frames);   // boot only
+void     recordInputAttach(int consumer);    // main loop only; resets cursor
+void     recordInputDetach(int consumer);
+uint32_t recordInputAvailable(int consumer);
+uint32_t recordInputRead(int consumer, int16_t* dstStereo, uint32_t maxFrames);
+uint32_t recordInputDropped(int consumer);
+uint16_t recordInputPeak(bool stereo);       // UI input meter
+bool     recordInputStreaming(void);         // a frame arrived recently
 ```
 
-- `usbInputAttach()` is main-loop only. It sets `readPos = writePos` and clears
+- `recordInputAttach()` is main-loop only. It sets `readPos = writePos` and clears
   the consumer's drop count, so a new recording starts from "now".
-- `usbInputRead()` copies at most `maxFrames` mono frames into `dstMono`
+- `recordInputRead()` copies at most `maxFrames` stereo frames into `dstStereo`
   and returns the number copied. The caller compares
-  `usbInputDropped()` before and after to detect gaps.
-- `usbInputPeak()` is a decaying peak updated by the producer; the UI uses it
-  for the Record page level.
+  `recordInputDropped()` before and after to detect gaps.
+- `recordInputPeak()` is a decaying peak updated by the producer; the UI uses it
+  for the Record page level: the louder side in stereo, the mix in mono.
 - The ring is **48 kHz**. A consumer running at 47916 Hz must resample itself.
   The recorder resamples to 32 kHz (see below).
 
-## 48 → 32 kHz mono conversion
+## 48 → 32 kHz conversion
 
-The USB input is 48 kHz stereo; the file is 32 kHz mono.
+The USB input is 48 kHz stereo; the file is 32 kHz, mono or stereo.
 
 ### Mix to mono
 
-The recorder mixes each 48 kHz frame before resampling:
+For a mono file, the recorder mixes each 48 kHz frame before resampling
+([recordInputMix()](../firmware/src/app/synth/record_input.h#L97)):
 
 ```c
 mono = ((int32_t)l + (int32_t)r) >> 1;
 ```
 
 This matches the PreenSamp loader's own stereo→mono mix
-([PreenSampSample.cpp:101](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L101)),
+([PreenSampSample.cpp:379](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L379)),
 so a recorded file and a loaded stereo file behave the same way.
 
 ### Resample
@@ -247,7 +247,7 @@ The ratio is exactly **3:2**, which keeps the resampler simple:
   half). A **2-phase polyphase FIR** can replace the interpolator later without
   changing the recorder API if linear downsampling aliases too much.
 - Resampler state (`prev`, `cur`, `phase`) persists across main-loop calls.
-- Output: `int16_t` mono, 32 kHz.
+- Output: `int16_t` mono or stereo, 32 kHz. Each channel has its own filter history.
 
 ### Drops
 
@@ -269,13 +269,13 @@ New module: `firmware/src/app/engine/preensamp/PreenSampRecorder.h/.cpp`.
 
 - Path: `0:/samples/REC00001.WAV`, `REC00002.WAV`, …
 - 8.3-safe, 8-character base name, uppercase for the browser.
-- 16-bit PCM, 32 kHz, **1 channel**.
-- `byteRate = 64000`, `blockAlign = 2`.
-- Data size = `outputFrames * 2`.
-- Duration at the 32 MiB cap: `33,554,432 B / 64000 B/s ≈ 524 s ≈ 8 min 44 s`.
+- 16-bit PCM, 32 kHz, **1 or 2 channels**.
+- `blockAlign = 2 * channels`, `byteRate = 32000 * blockAlign`.
+- Data size = `outputFrames * blockAlign`.
+- Longest take: `16,777,216 frames / 32000 ≈ 524 s ≈ 8 min 44 s`.
 
 Name discovery reuses `sampScanSamples()`
-([PreenSampSample.cpp:813](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L813))
+([PreenSampSample.cpp:1364](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1364))
 to find existing `RECnnnnn` names, then `f_stat()` to confirm the chosen name
 is free. No second directory scanner is needed.
 
@@ -292,7 +292,7 @@ instead of copying every chunk through its 512-byte window.
 | 12 | 4 | `fmt ` |
 | 16 | 4 | 16 |
 | 20 | 2 | 1 (PCM) |
-| 22 | 2 | 1 (mono) |
+| 22 | 2 | 1 (mono) or 2 (stereo) |
 | 24 | 4 | 32000 |
 | 28 | 4 | 64000 |
 | 32 | 2 | 2 |
@@ -323,25 +323,26 @@ IDLE -> START_REQUESTED -> WAITING -> RECORDING -> STOP_REQUESTED -> IDLE
   `f_close`, rescan, auto-load, return to `IDLE`.
 - `ERROR`: `f_open`/`f_write` failure, card full, etc. Patch what was written if
   possible, close, show `SD ERR`.
-- The 32 MiB cap is checked while recording; reaching it triggers a normal stop
+- The maximum length is checked while recording; reaching it triggers a normal stop
   so the file is valid.
 
 ### Buffers and SD budget
 
 - `FIL` + 512-byte header in `.ram_d2c` (DMA-accessible; ~1.1 KiB). RAM_D2C has
   ~3.1 KiB free and is configured non-cacheable for DMA
-  ([main.c:721](../firmware/src/app/main.c#L721)).
+  ([main.c:751](../firmware/src/app/main.c#L751)).
 - 4 KiB input staging + 4 KiB WAV staging **borrowed from `sampStream`**;
   no new RAM_D1 staging allocation (see
   [Sampler-mode RAM ownership](#sampler-mode-ram-ownership)).
 - Write at most **one 4 KiB chunk per main-loop iteration**.
-  - 32 kHz mono 16-bit = **64 KB/s** → one 4 KiB write every 64 ms.
+  - 32 kHz mono 16-bit = **64 KB/s** → one 4 KiB write every 64 ms; stereo =
+    **128 KB/s** → one every 32 ms.
   - At the expected ~200 KB/s, a 4 KiB write takes ~20.5 ms; the card is busy
-    about 32% of the time.
-  - The 8 KiB mono ring absorbs the write stall plus UI work; the PreenSamp stream
+    about 32% of the time in mono, 64% in stereo.
+  - The 16 KiB ring absorbs the write stall plus UI work; the PreenSamp stream
     task is stopped in sampler mode.
 - RAM_D1 is write-through cacheable
-  ([main.c:658](../firmware/src/app/main.c#L658)). Clean the WAV staging buffer
+  ([main.c:692](../firmware/src/app/main.c#L692)). Clean the WAV staging buffer
   with `SCB_CleanDCache_by_Addr()` before `f_write()` anyway; it is cheap and
   robust. The buffer is 32-byte aligned.
 - All FatFs calls stay in the main loop. FatFs is not reentrant
@@ -365,7 +366,7 @@ After a successful close:
 1. `sampInvalidateSamples()` and `sampScanSamples()`,
 2. find the new file by name,
 3. `sampLoadSample()` so the new file is loaded and shown
-   ([PreenSampSample.cpp:880](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L880)),
+   ([PreenSampSample.cpp:1459](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1459)),
 4. rebuild the waveform overview as usual.
 
 `sampLoadSample()` writes the 4 KiB preload and the sample metadata, not the
@@ -374,7 +375,7 @@ so auto-load is safe while the page is still active. Playback is allowed when
 the Record page is left.
 
 Raise `PREENSAMP_MAX_FILES` from 32
-([PreenSampSample.h:148](../firmware/src/app/engine/preensamp/PreenSampSample.h#L148))
+([PreenSampSample.h:220](../firmware/src/app/engine/preensamp/PreenSampSample.h#L220))
 to 64 so recordings do not silently fall off the browser list.
 
 ## Sampler-mode RAM ownership
@@ -387,18 +388,18 @@ buffers.
 ### Borrowed layout
 
 `sampStream` is `PREENSAMP_MAX_VOICES * 2 * PREENSAMP_STREAM_HALF` int16 frames
-([PreenSampSample.cpp:21](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L21),
-[PreenSampSample.h:22](../firmware/src/app/engine/preensamp/PreenSampSample.h#L22)),
+([PreenSampSample.cpp:36](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L36),
+[PreenSampSample.h:24](../firmware/src/app/engine/preensamp/PreenSampSample.h#L24)),
 4 × 2 × 2048 × 2 B = **32 KiB**:
 
 | Range | Size | Owner while sampler mode is active |
 |---|---:|---|
 | `sampStream + 0` | 4 KiB | Recorder 48 kHz stereo input staging |
-| `sampStream + 4 KiB` | 4 KiB | Recorder 32 kHz mono WAV staging |
+| `sampStream + 4 KiB` | 4 KiB | Recorder 32 kHz WAV staging: 2048 mono or 1024 stereo frames |
 | `sampStream + 8 KiB` | 24 KiB | Unused |
 
 Both staging buffers are 32-byte aligned. The 4 KiB preload
-([PreenSampSample.cpp:20](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L20))
+([PreenSampSample.cpp:33](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L33))
 is **not** borrowed; it stays with the engine so a cancelled recording can
 resume the previous sample immediately.
 
@@ -410,7 +411,7 @@ resume the previous sample immediately.
 2. asks every PreenSamp engine to release its voices,
 3. waits for **two audio blocks** using a counter incremented at the end of
    `voicesNextBlock()`
-   ([PreenSampEngine.cpp:250](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L250)),
+   ([PreenSampEngine.cpp:484](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L484)),
    with a short timeout,
 4. marks all voice windows invalid (`fillHalf = -1`, `active = false`),
 5. returns the borrowed staging pointer.
@@ -418,14 +419,14 @@ resume the previous sample immediately.
 While the flag is set:
 
 - `PreenSampEngine::noteOn()` ignores notes
-  ([PreenSampEngine.cpp:146](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L146)),
+  ([PreenSampEngine.cpp:363](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L363)),
 - `PreenSampEngine::voicesNextBlock()` releases any remaining voice and returns
   silence,
 - `PreenSampEngine::mainLoopTask()` skips `sampMaintenanceTask()` and
   `sampStreamTask()`
-  ([PreenSampEngine.cpp:417](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L417),
-  [PreenSampSample.cpp:697](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L697),
-  [PreenSampSample.cpp:738](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L738)).
+  ([PreenSampEngine.cpp:818](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp#L818),
+  [PreenSampSample.cpp:1289](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1289),
+  [PreenSampSample.cpp:1242](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1242)).
 
 The two-block wait guarantees the audio ISR is no longer reading the stream area
 before the recorder writes it. If the counter does not advance within the
@@ -448,9 +449,9 @@ play.
 
 - No sample load or stream refill may write `sampStream` while the flag is
   set. `sampLoadWav()`
-  ([PreenSampSample.cpp:181](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L181)),
+  ([PreenSampSample.cpp:529](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L529)),
   `sampLoadSample()` and `sampReloadCurrent()`
-  ([PreenSampSample.cpp:963](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L963))
+  ([PreenSampSample.cpp:1613](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1613))
   only touch the preload and metadata, which is safe; the stream task is gated.
 - A preset/mixer load that changes the sample must happen after the Record page
   is left. Leaving the page stops recording and exits sampler mode first.
@@ -468,18 +469,18 @@ as a component. It is the `MENUTYPE_ENTERNAME` path inside `ScreenMenu`:
   `FullState::menuSelect`
   ([Menu.h:148](../firmware/src/app/ui/Menu.h#L148)),
 - encoder 0 selects the character and encoder 3 changes it
-  ([ScreenMenu.cpp:306](../firmware/src/app/ui/ScreenMenu.cpp#L306)),
+  ([ScreenMenu.cpp:901](../firmware/src/app/ui/ScreenMenu.cpp#L901)),
 - buttons 1–4 insert space / `0` / `A` / `a`, button 5 advances, button 0 saves
-  ([ScreenMenu.cpp:495](../firmware/src/app/ui/ScreenMenu.cpp#L495)),
+  ([ScreenMenu.cpp:1131](../firmware/src/app/ui/ScreenMenu.cpp#L1131)),
 - the character helpers are private (`changeCharSelect`
-  [ScreenMenu.cpp:435](../firmware/src/app/ui/ScreenMenu.cpp#L435),
+  [ScreenMenu.cpp:926](../firmware/src/app/ui/ScreenMenu.cpp#L926),
   `copyAndTransformString`
-  [ScreenMenu.cpp:964](../firmware/src/app/ui/ScreenMenu.cpp#L964),
+  [ScreenMenu.cpp:1632](../firmware/src/app/ui/ScreenMenu.cpp#L1632),
   `moveExtensionAtTheEnd`
-  [ScreenMenu.cpp:942](../firmware/src/app/ui/ScreenMenu.cpp#L942)),
+  [ScreenMenu.cpp:1610](../firmware/src/app/ui/ScreenMenu.cpp#L1610)),
 - the name is drawn at a fixed position inside
   `ScreenMenu::displayMenuState`
-  ([ScreenMenu.cpp:1277](../firmware/src/app/ui/ScreenMenu.cpp#L1277)),
+  ([ScreenMenu.cpp:1684](../firmware/src/app/ui/ScreenMenu.cpp#L1684)),
 - the commit action is a `switch` on menu states.
 
 It is coupled to `ScreenMenu`, `FullState`, `MenuState`, the fixed draw
@@ -495,7 +496,7 @@ Put the component in the firmware UI folder:
 The firmware build globs `firmware/src` recursively
 ([CMakeLists.txt:5](../firmware/CMakeLists.txt#L5)), so no CMake edit is needed.
 `firmware/src/app/ui` is already on the firmware include path
-([CMakeLists.txt:49](../firmware/CMakeLists.txt#L49)), so `ScreenMenu` and
+([CMakeLists.txt:129](../firmware/CMakeLists.txt#L129)), so `ScreenMenu` and
 `EditorPreenSamp` can include `"NameEditor.h"`.
 
 The bootloader does not compile `firmware/src`, so this component never enters
@@ -567,7 +568,7 @@ public:
 - The Name page is an `EditorPageState` under the Sample menu.
 - On page entry, if a sample is loaded, copy the base name of
   `sampLoadedSampleName()`
-  ([PreenSampSample.cpp:940](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L940))
+  ([PreenSampSample.cpp:1588](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1588))
   into `nameBuffer_` (strip `.WAV`), and call
   `begin(nameBuffer_, 8, File, sampTheme)`.
 - If no sample is loaded, show `-----` and ignore the edit keys.
@@ -580,11 +581,11 @@ public:
   4. stop all PreenSamp voices and wait two audio blocks (reuse the sampler-mode
      stop helper, without borrowing the stream area),
   5. `sampClearCurrent()` closes the sample and overview files
-     ([PreenSampSample.cpp:970](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L970)),
+     ([PreenSampSample.cpp:1620](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1620)),
   6. `f_rename("0:/samples/OLD.WAV", "0:/samples/NEW.WAV")`,
   7. rescan and reload the renamed sample
-     ([PreenSampSample.cpp:947](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L947),
-     [PreenSampSample.cpp:880](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L880)).
+     ([PreenSampSample.cpp:1364](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1364),
+     [PreenSampSample.cpp:1459](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1459)).
 - Capture the old `0:/samples/OLD.WAV` path before step 5; `sampClearCurrent()`
   clears the loaded path.
 - All FatFs calls stay in the main loop. `f_rename()` must not run while the
@@ -603,18 +604,18 @@ public:
 
 ### Main menu
 
-The existing `Play` menu stays at page 0
-([EditorPreenSamp.cpp:88](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L88)).
+The existing `Sound` menu stays at page 0
+([EditorPreenSamp.cpp:161](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L161)).
 
 Add:
 
 - page 1: **Sample** menu with two bottom buttons:
   - **Name** — edits the base name of the currently loaded sample.
   - **Record** — opens the Record page and starts capture.
-- page 2: **Arp/Fx** (moves from page 1; change `getCommonPage()` at
-  [EditorPreenSamp.cpp:169](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L169)).
 
-The bottom row becomes: `Play`, `Sample`, `Arp/Fx`.
+**Arp/Fx** is no longer on the main menu: it is button 5 of **Sound**.
+
+The bottom row becomes: `Sound`, `Record`.
 
 ### Record page
 
@@ -627,11 +628,11 @@ The bottom row becomes: `Play`, `Sample`, `Arp/Fx`.
   width prevents a shorter status from leaving a stale tail from the previous
   one.
 - Elapsed time `MM:SS`, computed from output frames / 32000.
-- Input level bar driven by `usbInputPeak()`.
+- Input level bar driven by `recordInputPeak()`.
 - Small overrun counter (`DROP n`) if the ring overflows.
-- The existing `SD Load: x%` indicator stays on the Play pages; on the Record
+- The existing `SD Load: x%` indicator stays on the Sound pages; on the Record
   page it is replaced by the record status
-  ([EditorPreenSamp.cpp:524](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L524)).
+  ([EditorPreenSamp.cpp:1656](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L1656)).
 - `slowTick()` only reads volatile recorder state and queues TFT actions; it
   must not touch the SD card.
 - `drawAlgorithm()` can paint the record status/level in the waveform area.
@@ -659,11 +660,11 @@ The bottom row becomes: `Play`, `Sample`, `Arp/Fx`.
   4. stop all PreenSamp voices and wait two audio blocks (reuse the sampler-mode
      stop helper, without borrowing the stream area),
   5. `sampClearCurrent()` closes the sample and overview files
-     ([PreenSampSample.cpp:970](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L970)),
+     ([PreenSampSample.cpp:1620](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1620)),
   6. `f_rename()` inside `0:/samples`,
   7. rescan and reload the renamed sample
-     ([PreenSampSample.cpp:947](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L947),
-     [PreenSampSample.cpp:880](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L880)).
+     ([PreenSampSample.cpp:1364](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1364),
+     [PreenSampSample.cpp:1459](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L1459)).
 - Errors (`EXISTS`, `ERR`, `NO SAMPLE`) stay on the page; the editor remains
   open.
 
@@ -680,7 +681,7 @@ The bottom row becomes: `Play`, `Sample`, `Arp/Fx`.
   reloads it. Menu/Edit cancels.
 
 The button handling lives in `EditorPreenSamp::buttonPressed()`
-([EditorPreenSamp.cpp:487](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L487)).
+([EditorPreenSamp.cpp:1474](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L1474)).
 The recorder request functions are called from the main loop, never from the
 audio ISR.
 
@@ -689,14 +690,14 @@ audio ISR.
 The recorder is reached through the PreenSamp engine descriptor's `mainLoop`
 hook, which `SynthEngineFactory::mainLoop()` calls once per `preenfm3Loop()`
 pass, after the per-timbre `mainLoopTask()` loop
-([preenfm3.cpp:196](../firmware/src/app/preenfm3.cpp#L196)):
+([preenfm3.cpp:203](../firmware/src/app/preenfm3.cpp#L203)):
 
 ```c
 SynthEngineFactory::mainLoop();   // -> preensampMainLoop() -> sampRecorderTask()
 ```
 
 The main loop already runs `usbTask()` then `preenfm3Loop()` in `main()`
-([main.c:197](../firmware/src/app/main.c#L197)). The recorder service is global,
+([main.c:228](../firmware/src/app/main.c#L228)). The recorder service is global,
 so it is independent of which timbre owns the PreenSamp engine and of the editor's
 page lifetime. The v1 UI policy still stops it when the Record page is left; the
 service can keep running in the background later if that policy changes.
@@ -712,7 +713,7 @@ Order and budget:
 
 During normal playback the loop can see an 8 KiB PreenSamp read. During sampler mode
 the only audio I/O is the recorder's 4 KiB write, which is why the recording
-ring can be 8 KiB. The editor's waveform overview build is paused in sampler
+ring can be 16 KiB (85 ms). The editor's waveform overview build is paused in sampler
 mode too, so it adds no SD reads during recording.
 
 ## Memory budget
@@ -729,7 +730,7 @@ Measured from the current ELF (after the feature was implemented):
 | FLASH | 741,538 / 1,966,080 B (38%) | ~1.2 MiB |
 
 RAM_D1 grew by the ring (368,124 → 384,508 B at the time of the measurement,
-with a 16 KiB stereo ring; it is 8 KiB mono now). RAM_D2C is now
+with a 16 KiB stereo ring; the ring is in RAM_D2 now). RAM_D2C is now
 the tightest region at ~1 KiB free; adding another FatFs handle would need the
 `FIL` count reviewed.
 
@@ -737,30 +738,29 @@ the tightest region at ~1 KiB free; adding another FatFs handle would need the
 
 | Item | Region | Size | Cost |
 |---|---|---:|---|
-| Common USB input ring (mono, 8 KiB now / 16 KiB stereo at the time) | RAM_D1 | 8,192 B | **new** |
+| Common USB input ring (stereo) | RAM_D2 | 16,384 B | **new** |
 | Ring cursors, drops, peak, flags | `.bss` | ~32 B | **new** |
 | Recorder 48 kHz stereo input staging | borrowed `sampStream` | 4,096 B | reused |
-| Recorder 32 kHz mono WAV staging | borrowed `sampStream` | 4,096 B | reused |
+| Recorder 32 kHz WAV staging | borrowed `sampStream` | 4,096 B | reused |
 | Recorder state + resampler | `.bss` | ~64 B | **new** |
 | `NameEditor` state + PreenSamp name buffer | `.bss` | ~40 B | **new** |
-| Tap staging (`tapFrames`, 144 mono frames) | `.bss` | 288 B | **new** |
+| Tap staging (`tapFrames`, 144 stereo frames) | `.bss` | 576 B | **new** |
 | Recorder `FIL` | RAM_D2C | ~552 B | **new** |
 | WAV header buffer | RAM_D2C | 512 B | **new** |
 | PreenSamp preload window (unchanged) | RAM_D1 | 4,096 B | existing |
 | PreenSamp voice stream area (unchanged) | RAM_D1 | 32,768 B | existing, borrowed in sampler mode |
 | Optional other-engine reader | `.bss` / RAM_D1 | ~0.5–1 KiB | only if used |
 
-**Net new RAM: 8 KiB in RAM_D1 + ~1.1 KiB in RAM_D2C + ~90 B in `.bss`.**
+**Net new RAM: 16 KiB in RAM_D2 + ~1.1 KiB in RAM_D2C + ~90 B in `.bss`.**
 
 The 8 KiB recorder staging is not additional: it is the first 8 KiB of the
 existing 32 KiB `sampStream` array
-([PreenSampSample.cpp:21](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L21)).
+([PreenSampSample.cpp:36](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L36)).
 The 4 KiB preload
-([PreenSampSample.cpp:20](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L20))
+([PreenSampSample.cpp:33](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L33))
 stays with the engine.
 
-If Phase 7.0 confirms an 8 KiB ring, the net new RAM_D1 drops to **8 KiB** and
-RAM_D1 has ~144 KiB free. The 32 KiB `sampStream` area is still 32 KiB; only
+The 32 KiB `sampStream` area is still 32 KiB; only
 8 KiB of it is used while sampler mode is active.
 
 ### Per-engine cost
@@ -785,16 +785,15 @@ Temporary console command, similar to the old `sdbench`:
 - Optionally repeat while reading a large WAV through the PreenSamp streamer to
   measure bus interaction; recording itself runs with streaming stopped.
 - Size the ring from the measured worst stall: `stall_ms × 192 B/ms × 1.5`,
-  rounded up to a power of two. The ring is mono, so it covers twice the
-  duration for the same bytes: 8 KiB is 4096 frames = 85 ms.
+  rounded up to a power of two. 16 KiB is 4096 stereo frames = 85 ms.
 - Remove the command after recording the numbers.
 
 **Exit:** measured write throughput and worst stall; chosen ring/chunk sizes.
 
 ### Phase 7.1 — Generic USB input tap
 
-- Add `usb_audio_input.h/.c`, ring, consumer cursors, peak, streaming flag.
-- Call `usbInputPushFrame()` from `usbAudioPlaybackPush()`.
+- Add `record_input.h/.c`, ring, consumer cursors, peak, streaming flag.
+- Call `recordInputPushUsb()` from `usbAudioPlaybackPush()`.
 - Add a temporary console command to dump `available`, `dropped`, `peak`,
   `streaming`.
 - Build/flash and confirm the tap sees host audio without disturbing playback.
@@ -888,8 +887,8 @@ Paths are relative to the repository root; firmware sources live under
 
 | File | Change |
 |---|---|
-| `firmware/src/app/synth/usb_audio_input.h/.c` | New generic tap ring + consumer API |
-| `firmware/src/app/synth/usb_audio.c` | Call `usbInputPushFrame()` from `usbAudioPlaybackPush()` |
+| `firmware/src/app/synth/record_input.h/.c` | New generic tap ring + consumer API |
+| `firmware/src/app/synth/usb_audio.c` | Call `recordInputPushUsb()` from `usbAudioPlaybackPush()` |
 | `firmware/src/app/ui/NameEditor.h/.cpp` | Reusable firmware-only text/name editor |
 | `firmware/src/app/ui/ScreenMenu.h/.cpp` | Refactor MENU create/rename to the shared `NameEditor` |
 | `firmware/src/app/engine/preensamp/PreenSampRecorder.h/.cpp` | New WAV recorder + 48→32 mono resampler || `firmware/src/app/engine/preensamp/EditorPreenSamp.h/.cpp` | Sample menu, Name/Record pages, status display, enter/leave sampler mode, rename workflow |
@@ -907,7 +906,7 @@ no CMake edit. `preen_lib` is untouched.
 
 | Risk | Mitigation |
 |---|---|
-| SD write stalls longer than the ring | 8 KiB mono covers 85 ms, more than twice the worst measured 39 ms stall; 16 KiB fallback |
+| SD write stalls longer than the ring | 16 KiB covers 85 ms, more than twice the worst measured 39 ms stall; 32 KiB fallback |
 | Recording while the PreenSamp engine streams | Prevented by sampler mode: entering the Record page stops `sampStreamTask()`, so the SD bus only carries the recorder's writes |
 | Overview builder reads SD during recording | Pause `EditorPreenSamp::mainLoopTask()` overview building in sampler mode; resume on exit |
 | Audio ISR reads the borrowed stream area | Gate `noteOn`, `voicesNextBlock` and `mainLoopTask`; wait two audio blocks after entering sampler mode before writing staging |
@@ -923,13 +922,12 @@ no CMake edit. `preen_lib` is untouched.
 | USB audio off / host not streaming | `WAIT USB` state + timeout; delete the empty file |
 | Power loss mid-recording | Optional periodic header patch every ~10 s; otherwise the file is recoverable up to the last patch |
 | Browser file cap | Raise `PREENSAMP_MAX_FILES` to 64; use `f_stat()` to avoid name collisions |
-| 48→32 linear aliasing | Baseline linear; upgrade to a 2-phase polyphase FIR if audible |
+| 48→32 aliasing | 32-tap low-pass filter |
 
 ## Out of scope
 
 - Renaming files other than the currently loaded sample.
 - Bootloader integration; the name editor is firmware-only.
-- Stereo recordings.
 - Recording the internal synth output (USB capture path).
 - More than one simultaneous recording.
 - Background recording with a global `REC` indicator after leaving the page.
