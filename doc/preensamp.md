@@ -122,7 +122,7 @@ Measured from the current ELF (free space after the current firmware):
 
 | Region | Free |
 |--------|------|
-| RAM_D2 | ~62 KiB (shared with the JT-8000 delay pool: the two engines cannot be built together) |
+| RAM_D2 | ~62 KiB (shared with the JT-8000 delay pool) |
 | RAM_D1 | ~51 KiB |
 | RAM_D2B | ~4 KiB |
 | RAM_D2C (non-cacheable) | ~5 KiB |
@@ -467,7 +467,7 @@ goes back to **Sound**.
 | Encoder | Control |
 |---|---|
 | E1 | **Sample browser** — steps through the `.wav` files in `0:/samples` and loads the selected one (main loop). Shows the full 8.3 base name. |
-| E3 | Root note |
+| E3 | **Root** — the key that plays the sample at its own pitch, shown as a note: `C-4` is 60. Same notation as the Mixer and the Sequencer |
 | E4 | **Voices** — polyphony of this timbre in the shared four-voice pool |
 | E5 | **Stereo** — `On` or `Off`, `-` for a mono file. See *Stereo* |
 | E6 | **Fine** — cents added to the pitch, -50 to +50. A new sample puts it back to 0 |
@@ -512,6 +512,10 @@ and `Fine` ([sampFindRoot()](../firmware/src/app/engine/preensamp/PreenSampAnaly
   ([sampDetectPitch()](../firmware/src/app/engine/preensamp/PreenSampAnalysis.cpp#L35)), then measured over up to 8 periods
   to get the cents.
 - Without a clear pitch, it shows `No pitch` and changes nothing.
+- Many sounds play an octave below their key. Press it again to set `Root` one octave
+  higher, and again to go back. The message `Again: +1 oct` or `Again: -1 oct` says what
+  the next press does
+  ([findRoot()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L1342)).
 - A chord can have a common period: a major chord is found two octaves below its root.
 - The PreenSamp instruments are silent meanwhile: the frames are read in the stream
   buffers.
@@ -622,7 +626,7 @@ the markers keep their proportions
 The zoom step depends on the current value: **0.1** below 2.0x, **0.5** from
 2.0x to 10.0x, **2.0** up to 100x, **20** up to 1000x, then 200 and 2000. The maximum
 is **one sample per pixel**: it depends on the length of the sample, for example 448x
-for 55624 frames ([maxZoomX10()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L459)).
+for 55624 frames ([maxZoomX10()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L460)).
 From 10000x the value is shown in thousands (`15kx`). Stepping down
 uses the band just below the current value, so 2.0x goes back to 1.9x and 10.0x
 back to 9.5x instead of jumping over the boundary.
@@ -697,7 +701,7 @@ first take if the card does not have it.
 and during a take: the instrument after its volume, compressor and effects, but
 before the pan and the reverb, or `Mix`. `Level` is the loudest peak of the last second;
 `CLIP` means that the take is distorted. The waveform is grey while listening and
-red while recording. A red vertical line shows where the drawing is. [updateRecordMonitor()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L2184) draws them 25 times per
+red while recording. A red vertical line shows where the drawing is. [updateRecordMonitor()](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp#L2197) draws them 25 times per
 second and stores nothing.
 
 **Mix.** It is the sum of the three stereo outputs, with the pan and the reverb, copied by

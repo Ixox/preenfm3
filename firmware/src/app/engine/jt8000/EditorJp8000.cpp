@@ -19,6 +19,7 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "core/dsp/Curves.h"
+#include "core/dsp/FxChain.h"
 #include "gen/ParamTable.h"
 
 namespace {
@@ -54,6 +55,40 @@ const JT::Params::ParamDesc* descOf(int index) {
 
 float normOf(const Jp8000Params* params, int index) {
     return (float)params->value[index] * (1.0f / 255.0f);
+}
+
+// Highest position the engine can play: the delay line is a little shorter than
+// the TIME scale.
+float maxNormOf(int index) {
+    const JT::Params::ParamDesc* d = index == JP8000_P100 ? descOf(index) : nullptr;
+    return d == nullptr ? 1.0f : JT::Curves::toNorm(*d, JT::FxChain::kLongestDelayMs);
+}
+
+// First JP-8000 option of fx.mod_effect. Those types ignore RATE and FB.
+constexpr int kFirstJpModType = 12;
+
+bool isModRateOrFeedback(int index) {
+    return index >= 0 && index < JP8000_PARAM_COUNT
+        && (kJp8000ParamIds[index] == JT::Params::ID::FX_MOD_RATE
+            || kJp8000ParamIds[index] == JT::Params::ID::FX_MOD_FEEDBACK);
+}
+
+// Text shown instead of the value of RATE or FB, nullptr to show the value.
+const char* modOverrideText(const Jp8000Params* params, int index) {
+    if (!isModRateOrFeedback(index)) {
+        return nullptr;
+    }
+    for (int i = 0; i < JP8000_PARAM_COUNT; i++) {
+        if (kJp8000ParamIds[i] == JT::Params::ID::FX_MOD_EFFECT) {
+            const JT::Params::ParamDesc* d = descOf(i);
+            if (d != nullptr && JT::Curves::toOptionIndex(*d, normOf(params, i)) >= kFirstJpModType) {
+                return "--";
+            }
+            break;
+        }
+    }
+    // 0 means the type's own value.
+    return params->value[index] == 0 ? "Auto" : nullptr;
 }
 
 // Plain integer digits, no padding.
@@ -276,6 +311,17 @@ void printValue(FirmwareTftDisplay* tft, const JT::Params::ParamDesc* d, float n
     tft->printSmallChars(text);
 }
 
+void printText(FirmwareTftDisplay* tft, const char* s) {
+    char text[kValueChars + 1];
+    int n = 0;
+    appendString(text, n, s);
+    while (n < kValueChars) {
+        text[n++] = ' ';
+    }
+    text[n] = '\0';
+    tft->printSmallChars(text);
+}
+
 } // namespace
 
 
@@ -427,7 +473,12 @@ void EditorJp8000::displayParamValueImpl(int encoder, bool changed) {
     }
 
     const Jp8000Params* params = (const Jp8000Params*)timbre()->getPatchMemory();
-    printValue(tft_, descOf(slot.id), normOf(params, slot.id));
+    const char* text = modOverrideText(params, slot.id);
+    if (text != nullptr) {
+        printText(tft_, text);
+        return;
+    }
+    printValue(tft_, descOf(slot.id), fminf(normOf(params, slot.id), maxNormOf(slot.id)));
 }
 
 void EditorJp8000::encoderTurned(int encoder, int ticks) {
@@ -461,23 +512,40 @@ void EditorJp8000::encoderTurned(int encoder, int ticks) {
         step = 1.0f;
     }
 
-    float newValue = oldValue + (float)ticks * step;
+    // Rounded up to a stored step, so that the limit itself can be reached.
+    const float maxValue = ceilf(maxNormOf(slot.id) * 255.0f) * (1.0f / 255.0f);
+    const float shownValue = fminf(oldValue, maxValue);
+    float newValue = shownValue + (float)ticks * step;
     if (newValue < 0.0f) {
         newValue = 0.0f;
-    } else if (newValue > 1.0f) {
-        newValue = 1.0f;
+    } else if (newValue > maxValue) {
+        newValue = maxValue;
     }
-    if (newValue != oldValue) {
+    if (newValue != shownValue) {
         synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, 0, oldValue, newValue);
     }
 }
 
 void EditorJp8000::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context,
                                        float oldValue, float newValue) {
-    // Engine parameters have no per-value redraw here (the screen's own flash
-    // timer handles them); shared ones are the base's job.
+    // The screen's own flash timer redraws the changed engine parameter; shared
+    // ones are the base's job.
     if (context == CONTEXT_COMMON) {
         EditorParamPage::newEngineParamValue(refreshStatus, timbre, paramId, context, oldValue, newValue);
+        return;
+    }
+    if (synthState_->fullState_.mainPage == -1 || paramId < 0 || paramId >= JP8000_PARAM_COUNT) {
+        return;
+    }
+    // The type decides how RATE and FB are shown.
+    if (kJp8000ParamIds[paramId] == JT::Params::ID::FX_MOD_EFFECT) {
+        for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
+            const EditorSlot slot = slotForEncoder(e);
+            if (slot.kind == EditorSlotKind::Param && slot.context != (uint8_t)CONTEXT_COMMON
+                && isModRateOrFeedback(slot.id)) {
+                displayParamValue(e);
+            }
+        }
     }
 }
 

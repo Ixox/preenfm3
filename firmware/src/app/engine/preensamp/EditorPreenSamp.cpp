@@ -17,6 +17,7 @@
 #include "PreenSampRecorder.h"
 #include "PreenSampSample.h"
 #include "ScreenEditor.h"
+#include "ScreenSequencer.h"
 #include "SynthState.h"
 #include "Timbre.h"
 #include "fatfs.h"
@@ -994,10 +995,14 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
         printFixed(tft_, buf, width);
         return;
     }
-    int value = 0;
     if (slot.id == 0) {
-        value = params->rootNote;
-    } else if (slot.id == 2) {
+        char buf[5];
+        formatNote(buf, params->rootNote);
+        printFixed(tft_, buf, width);
+        return;
+    }
+    int value = 0;
+    if (slot.id == 2) {
         value = params->attack;
     } else if (slot.id == 3) {
         value = params->release;
@@ -1332,7 +1337,8 @@ void EditorPreenSamp::newEngineParamValue(int& refreshStatus, int timbre, int pa
 }
 
 // Sets the root note and the fine tuning from the sound: the loop if there is one,
-// else what is between the markers.
+// else what is between the markers. When that is already done, one octave higher: many
+// sounds play an octave below their key.
 void EditorPreenSamp::findRoot() {
     const int t = currentTimbre();
     if (timbre()->getEngineMaxVoices() == 0) {
@@ -1345,6 +1351,13 @@ void EditorPreenSamp::findRoot() {
     if (!sampFindRoot(t, loop ? sampLoopStart(*patch) : patch->pos.start, patch->pos.end, note, cents)) {
         showMessage("No pitch");
         return;
+    }
+    if (note + 12 <= 127) {
+        const bool found = patch->rootNote == note && patch->tuning.fine == cents;
+        if (found) {
+            note += 12;
+        }
+        showMessage(found ? "Again: -1 oct" : "Again: +1 oct");
     }
     synthState_->propagateNewEngineParamValue(t, 0, 0, (float)patch->rootNote, (float)note);
     synthState_->propagateNewEngineParamValue(t, PREENSAMP_PARAM_FINE, 0, (float)patch->tuning.fine, (float)cents);

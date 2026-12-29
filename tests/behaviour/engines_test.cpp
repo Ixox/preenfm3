@@ -410,7 +410,7 @@ TEST_CASE("PreenSamp: LFO moves the filter at its speed") {
     CHECK(levelOver(h, 50) < 0.005);
 }
 
-TEST_CASE("PreenSamp: the modulation is saved, and absent from older presets") {
+TEST_CASE("PreenSamp: the modulation is saved and absent from older presets") {
     SynthHarness h;
     h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
     for (int id = PREENSAMP_PARAM_VELO; id < PREENSAMP_PARAM_LAST; id++) {
@@ -1984,4 +1984,62 @@ TEST_CASE("audio tap: records the selected instrument only") {
         REQUIRE(frames[2 * i + 1] == -(4400 - 4096 + i));
     }
     recordInputDetach(reader);
+}
+
+static SynthEngine* jt8000() {
+    return SynthEngineFactory::get(SYNTH_ENGINE_JT8000, 0);
+}
+
+static void setJt(int id, float value) {
+    synthState.propagateNewEngineParamValueFromExternal(0, id, 0, 0.0f, value);
+}
+
+TEST_CASE("JT8000: the preset format is the one of 1.99d") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_JT8000);
+    const uint8_t* patch = jt8000()->getPatchMemory();
+    TimbreSharedParams shared;
+    memset(&shared, 0, sizeof(shared));
+    uint8_t blob[1019];
+    memset(blob, 0x5A, sizeof(blob)); // the slot holds anything after the preset
+    const uint32_t magic = jt8000()->getStorageMagic();
+    CHECK(jt8000()->getStorageNameOffset(magic) == 191);
+
+    setJt(JP8000_P100, 1.0f);
+    CHECK(jt8000()->getStorageBlob(blob, sizeof(blob), shared) == 207 + sizeof(TimbreSharedParams));
+    CHECK(blob[2] == 187); // parameters
+    jt8000()->initNewPreset();
+    CHECK(patch[JP8000_P100] != 255);
+    REQUIRE(jt8000()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(patch[JP8000_P100] == 255);
+}
+
+// Start of the first echo of a short note, in ms.
+static double jtEchoMs(SynthHarness& h) {
+    h.clearAudio();
+    h.noteOn(69);
+    h.render(60);
+    h.noteOff(69);
+    h.render(1800);
+    const std::vector<float> audio = h.mono();
+    for (size_t i = (size_t)(0.35 * kSampleRate); i < audio.size(); i++) {
+        if (std::fabs(audio[i]) > 0.01f) {
+            return i * 1000.0 / kSampleRate;
+        }
+    }
+    return 0;
+}
+
+TEST_CASE("JT8000: the delay time is right, up to 1200 ms") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_JT8000);
+    setJt(JP8000_P99, 0.2f); // mono
+    setJt(JP8000_P101, 1.0f);
+    setJt(JP8000_P102, 0.0f);
+
+    setJt(JP8000_P100, 0.8f);
+    CHECK(jtEchoMs(h) == doctest::Approx(476).epsilon(0.02));
+    h.render(3000);
+    setJt(JP8000_P100, 1.0f);
+    CHECK(jtEchoMs(h) == doctest::Approx(1200).epsilon(0.01));
 }

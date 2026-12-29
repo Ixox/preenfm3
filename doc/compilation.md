@@ -479,12 +479,11 @@ The files are collected in `build/prod/`. Each firmware has its own build tree a
 
 | File | Engine list |
 |---|---|
-| `p3_<version>.bin` | [EngineList_prod.def](../firmware/src/app/engine/EngineList_prod.def): PFM3, PreenSamp, DX7, 909, TB-303, FMINI, BYOS |
+| `p3_<version>.bin` | [EngineList_prod.def](../firmware/src/app/engine/EngineList_prod.def): PFM3, PreenSamp, DX7, 909, TB-303, JT-8000, BYOS |
 | `p3_<version>_small.bin` | [EngineList_small.def](../firmware/src/app/engine/EngineList_small.def): BYOS |
-| `p3_<version>_jt8000.bin` | [EngineList_jt8000.def](../firmware/src/app/engine/EngineList_jt8000.def): PFM3, DX7, 909, TB-303, JT-8000 |
 | `p3_boot_<version>.bin` | bootloader, from the normal build |
 
-The JT-8000 firmware is built with `PRE_ENFM3_MEMORY_THRESHOLD=100`: its delay fills RAM_D2 above the 95% budget. [push_firmware_to_prod.sh](../scripts/push_firmware_to_prod.sh) takes its files from `build/prod/`.
+The full firmware has every engine except FMINI, which does not fit in RAM_D1 with the others. It is built with `PRE_ENFM3_MEMORY_THRESHOLD=100`: JT-8000 and PreenSamp fill RAM_D2 above the 95% budget. [push_firmware_to_prod.sh](../scripts/push_firmware_to_prod.sh) takes its files from `build/prod/`.
 
 The default `Release` build uses:
 

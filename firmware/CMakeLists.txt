@@ -15,9 +15,8 @@ list(FILTER FIRMWARE_SOURCES EXCLUDE REGEX "/src/app/engine/")
 
 option(PRE_ENFM3_FLASH_1MB "Build for 1 MB flash boards (896 KB app, own engine list, no logos)" OFF)
 
-# Used by the prod target: another engine list and a suffix for the .bin name.
+# Used by the prod target: another engine list.
 set(PRE_ENFM3_ENGINE_LIST "" CACHE STRING "Engine list file in src/app/engine to use instead of EngineList.def")
-set(PRE_ENFM3_BIN_SUFFIX "" CACHE STRING "Suffix of the p3_<version>_<suffix>.bin artifact")
 
 if(PRE_ENFM3_FLASH_1MB)
     set(ENGINE_DEF ${FIRMWARE_DIR}/src/app/engine/EngineList_1MB.def)
@@ -198,8 +197,6 @@ elseif(PRE_ENFM3_FLASH_1MB)
     set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_1mb.bin")
 elseif(PRE_ENFM3_SMALL)
     set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_small.bin")
-elseif(PRE_ENFM3_BIN_SUFFIX)
-    set(FIRMWARE_BIN_NAME "p3_${FIRMWARE_VERSION_FILE}_${PRE_ENFM3_BIN_SUFFIX}.bin")
 elseif(PRE_ENFM3_FW_VARIANT)
     set(FIRMWARE_BIN_NAME "p3_${PRE_ENFM3_FW_VARIANT}.bin")
 else()

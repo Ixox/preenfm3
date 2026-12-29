@@ -36,6 +36,7 @@ the engine is a thin adapter over `SynthCore`.
 |---|---|---|
 | `core/AudioConfig.h` | `kSampleRate` 48000 → **47916**, `kBlockSize` 128 → **32** | preenFM3's `PREENFM_FREQUENCY` and `BLOCK_SIZE` |
 | `core/AudioConfig.h` | `ceilU32` rewritten as a single-return `constexpr` | C++11-compatible form; the rest of the firmware builds at `-std=gnu++11` |
+| `core/FilterSection.*`, `core/dsp/OBXaCore.*`, `core/SynthCore.cpp` | the OBXa filter is behind `#ifdef JT_USE_OBXA`, off by default (switch in `OBXaCore.h`) | the JP-8000 has only the VA filters; saves RAM_D1 |
 | `core/FilterSection.cpp` | out-of-line definition of `DiodeLadder4::a0` | an odr-used `constexpr` static array member needs one before C++17 |
 | `gen/ParamTable.h` | `find()` / `findByCC()` are `inline` instead of `constexpr`, and the table self-check is a runtime `inline bool selfCheck()` | C++11 has no multi-statement `constexpr` |
 | `gen/ParamTable.h` | `kParams` is `inline constexpr` | as `static constexpr` every unit that calls `find()` carried its own 21 KB copy (three in the image) |
@@ -50,6 +51,7 @@ the engine is a thin adapter over `SynthCore`.
 | `core/JpMap.cpp` | `0x40` follows the measured JP time curve (0..1250 ms; a quarter for Panning Short, an eighth for Mono Short) and `0x42` is imported as it is; the export side does the inverse | matches the `FxChain` law above |
 | `core/JpMap.cpp` | `0x47` mono imports as option index 1 (Mono), not 64 | upstream sends 64 to a three-option Select, which clamps to **Unison** |
 | `core/dsp/FxChain.*`, `core/SynthCore.*` | `clearDelayLine()`, called on every preset load; it also ends the parameter ramps (`_snapSlews`) so the delay does not glide to its new time | upstream clears the delay line only when the delay type changes, so the previous preset kept echoing |
+| `core/dsp/FxChain.*` | the delay line keeps one sample out of two and holds 1200 ms | PreenSamp needs the RAM |
 | `core/dsp/FxChain.*` | one-pole low-pass (about 4 kHz) on the delay line input | the JP-8000 echoes lose highs at every repeat (measured on JE-8086) |
 | `core/SynthCore.cpp` | OSC2 fine tune spans ±50 cents (upstream ±100) | JE-8086 measured: fine 0 / 50 / 100 = -50 / 0 / +50 cents |
 | `core/JpMap.cpp` | JP OSC1 Feedback imports as JFBK (upstream: saw) | the saw got X-MOD, which turned into noise (Fire Guitar, compared with JE-8086) |

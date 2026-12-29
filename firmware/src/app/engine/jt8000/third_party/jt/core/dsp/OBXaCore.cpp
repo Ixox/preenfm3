@@ -9,6 +9,8 @@
 
 #include "core/dsp/OBXaCore.h"
 
+#ifdef JT_USE_OBXA
+
 namespace JT {
 
 // Verbatim v1/OB-Xf.  Each row mixes the five taps {y0, y1, y2, y3, y4}
@@ -32,3 +34,5 @@ const float kObxaPoleMix[15][5] JT_FLASH_DATA = {
 };
 
 } // namespace JT
+
+#endif // JT_USE_OBXA

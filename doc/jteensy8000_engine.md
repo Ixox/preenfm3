@@ -10,7 +10,7 @@ The engine is registered like any other: a folder under
 [add_new_engine.md](add_new_engine.md) for the general contract.
 
 **Status: phases 0-16 done.** 187 parameters: the voice, EQ/drive/chorus, the
-1250 ms JP delay, the arpeggiator, and JP-8000/JP-8080 SysEx import. Reverb
+1200 ms JP delay, the arpeggiator, and JP-8000/JP-8080 SysEx import. Reverb
 comes from the **host's global reverb**, fed by a per-preset send, so the
 engine carries no reverb of its own. Measured on the device, before the sound
 was matched to the JP (§6b): **71.9 % CPU with 8 voices** (74.6 % with the delay
@@ -151,7 +151,7 @@ per-instrument volume is the level control.
 | Piece | Size | Region |
 |---|---|---|
 | `jpCore` (engine state, comb and FX pools) | 58 560 B | RAM_D1 |
-| Delay line | 124 592 B | RAM_D2 |
+| Delay line | 57 508 B | RAM_D2 |
 
 The delay pool is declared in
 [JpCore.cpp](../firmware/src/app/engine/jt8000/JpCore.cpp). Region totals depend
@@ -159,9 +159,14 @@ on which engines are enabled in
 [EngineList.def](../firmware/src/app/engine/EngineList.def), so they are not
 repeated here.
 
-RAM_D2 is arbitrated: PreenSamp keeps its sample buffers (64 KB) in the same
-region, so a build with both engines is refused at compile time
-(`PreenSampSample.cpp`). Enabling one or the other is the intended choice.
+PreenSamp keeps its sample buffers in the same region. To leave room for them, the
+delay line stores one sample out of two, in every build:
+[writeHalf()](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/FxChain.cpp#L907). It
+holds 1200 ms, and the echoes lose a little above 6 kHz.
+
+The TIME scale stays 10..1250 ms, because a preset stores a position on it. The delay
+stops at 1200 ms, and so do the encoder and the value on the screen:
+[maxNormOf()](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L62).
 
 ## 5. Persistence
 
@@ -359,8 +364,8 @@ and every algorithm maps a knob to a corner frequency.
 
 ## 8. Delay
 
-**One int16 (Q14) line of 1300 ms, 124 592 B in RAM_D2.** The longest delay is
-1250 ms, the JP-8000 maximum.
+**One int16 (Q14) line of 1200 ms at half the sample rate, 57 508 B in RAM_D2** (see
+§4). The JP-8000 goes up to 1250 ms.
 
 The five types and their laws are the JP's
 ([FxChain.cpp](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/FxChain.cpp)):
@@ -392,12 +397,12 @@ object it names:
 | Page | Buttons → states |
 |---|---|
 | **OSC** | `O1` [WAVE·MOD·ARB] · `O2` [WAVE·MOD·ARB] · `MIX` · `XMOD` |
-| **FILTER** | `CUT` · `VA` · `TONE` |
+| **FILTER** | `VCF` · `TONE` |
 | **Env/Lfo** | `AMP` [TIME·SLOPE] · `FLT` [TIME·SLOPE] · `PIT` [TIME·SLOPE] · `LFO1` [RATE·DEPTH] · `LFO2` [RATE·DEPTH] |
-| **FX** | `DLY` [TIME·TAPE] · `MOD` · `REV` [SEND] · `OUT` |
+| **FX** | `DELAY` [main·TAPE] · `MOD` · `REV` [SEND] · `OUT` |
 | **GLOBAL** | `VOICE` · `GLIDE` · `BEND` · `VEL` · `TEMPO` · `ARP` [CTRL·FEEL·4 gate rows] |
 
-22 buttons, 9 of them stateful. The display allows six main pages
+21 buttons, 9 of them stateful. The display allows six main pages
 (`EditorMainMenu::editMenu[6]`); the sixth slot is not an engine page but the
 generic **Info** popup, which the editor exposes through `getInfo()` (the same
 mechanism as the DX7). Six buttons per page is `BUTTON_SWITCH_1..6`.
@@ -406,13 +411,23 @@ addressed through `BUTTONID_ENGINE_PAGE_1..16` — sixteen, not eight, because n
 buttons need a remembered state and a one-state button costs no slot.
 
 The page header prints the button's name, so a state reads "AMP TIME" rather
-than a bare "TIME" that three buttons share.
+than a bare "TIME" that three buttons share. A state without a name leaves the
+button alone: "DELAY", then "DELAY TAPE".
+
+The `MOD` button of the FX page opens "MOD FX", with `TYPE`, `MIX`, `RATE` and
+`FB`. Two values of `RATE` and `FB` are texts, see
+[modOverrideText()](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L77):
+
+- `--`: the type is one of the 12 JP-8000 types (`SChorus SLW` to
+  `Freeze Ph 2`), which ignore the parameter.
+- `Auto`: the value is 0, the type uses its own speed or feedback.
 
 ### What the editor does not expose
 
 | Hidden | Count | Why |
 |---|---|---|
 | The JP-8000 model constants (`mix.xmod_type`, `mix.pwm_law`, `filter.engine`, `lfo1/2.rate_law`, `voice.env_law`) | 6 | every factory program uses the JP value; they are defaults, not decisions |
+| The OB-Xa filter (`filter.mode`, `filter.obxa_multimode`, `filter.obxa_xpander_mode`) | 3 | the OB-Xa filter is not compiled ([JT_USE_OBXA](../firmware/src/app/engine/jt8000/third_party/jt/core/dsp/OBXaCore.h#L45)); the values stay in the presets |
 | `filter.drive` | 1 | a second drive next to `fx.drive` on the same page read as a duplicate |
 | `master.volume` | 1 | the mixer's per-instrument output already owns the level |
 | Arp accent and ratchet rows, plus upstream's step-edit scratch knobs | 36 | a 16-step grid is a different widget; the gate rows ship first |
@@ -450,7 +465,7 @@ declared in the enum *and* assigned in `tftPalette` — the array is a
 zero-initialised global, so an enum entry with no palette line silently renders
 black.
 
-[EditorJp8000.cpp:264](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L264)
+[EditorJp8000.cpp:328](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L328)
 sets the theme: `backgroundColor` black; every other background
 (`titleBackgroundColor`, `pageLabelBackground`, both button
 fills, `infoPopupBackground`) steel blue; all normal text cream.
@@ -470,7 +485,7 @@ the shared display code and are not the engine's to theme.
 ### Logo
 
 The main page shows a 240x60 logo instead of the title text
-([EditorJp8000.cpp:330](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L330)),
+([EditorJp8000.cpp:398](../firmware/src/app/engine/jt8000/EditorJp8000.cpp#L398)),
 from `Jp8000Logo.h` — generated like the DX7, PFM3, 909 and TB303 logos:
 
 ```sh

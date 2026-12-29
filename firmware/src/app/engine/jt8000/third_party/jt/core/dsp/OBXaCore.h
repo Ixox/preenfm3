@@ -40,6 +40,12 @@
 // =============================================================================
 #pragma once
 
+// preenFM3: the OBXa filter is not compiled, the JP-8000 has only the VA one.
+// Uncomment to build it again.
+// #define JT_USE_OBXA
+
+#ifdef JT_USE_OBXA
+
 #include <stdint.h>
 #include <math.h>
 
@@ -226,3 +232,5 @@ struct OBXaCore {
 };
 
 } // namespace JT
+
+#endif // JT_USE_OBXA

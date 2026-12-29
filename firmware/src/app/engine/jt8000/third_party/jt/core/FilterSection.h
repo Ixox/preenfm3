@@ -146,8 +146,10 @@ namespace JT {
 
 class FilterSection {
 public:
+#ifdef JT_USE_OBXA
     // Option indices of the generated sets — frozen with the table.
     enum class Engine : uint8_t { OBXa = 0, VA = 1 };
+#endif
 
     // filter.va_type option count, and where the JP-8000 modes start.
     //   0..16  the v1 VA bank (kShape rows, mapResonance)
@@ -182,7 +184,9 @@ public:
     static constexpr float kJpSatLinear = 0.5f * kJpSatKnee;     // 4.0
 
     // --- control plane (block boundaries) ---
+#ifdef JT_USE_OBXA
     void setEngine(int option);          // REAL switch now: reset on change
+#endif
     void setVaType(int option);          // 23 types; state reset on change (v1)
     // Cutoff carries both views: VA shapes the NORM under its per-type row
     // (v1 knob feel); OBXa consumes the Hz directly on the global curve
@@ -190,10 +194,12 @@ public:
     void setCutoff(float norm01, float hz);
     void setResonanceNorm(float r01);    // OBXa additionally caps at 0.97
 
+#ifdef JT_USE_OBXA
     // --- OBXa engine (option order == the generated 'filter_mode' set) ---
     void setObxaMode(int option);        // 4P / 2P / 2P BP / 2P Push / Xp / XpM
     void setObxaMultimode(float m01);    // pole morph (4P) / BP blend (2P BP)
     void setObxaXpanderMode(int option); // 0..14 into the pole-mix matrix
+#endif
 
     // --- Pass 6: cutoff modulation (control plane, block boundaries) ---
     // Depths only; the per-block combination lives in the audio plane below.
@@ -306,10 +312,14 @@ private:
     float computeModOctaves() const;     // (keyTrack + env) × octaveControl
     void  deriveCutoff(float modOct);    // fold mod into the engine coeffs
 
+#ifdef JT_USE_OBXA
     Engine _engine   = Engine::OBXa;     // table default — the v1 boot engine
+#endif
     int    _vaType   = 0;                // SVF LP2
     float  _cutNorm  = 1.0f;
+#ifdef JT_USE_OBXA
     float  _cutHz    = 20000.0f;         // OBXa view of the same knob
+#endif
     float  _resNorm  = 0.0f;
     bool   _dirty    = true;
 
@@ -372,10 +382,12 @@ private:
     MoogDV4      _moogdv;
     JpFilter     _jp;              // va_type 17..22
 
+#ifdef JT_USE_OBXA
     // --- OBXa engine state ---
     OBXaCore _obxa;
     float    _obxaG   = 0.0f;            // block-rate tanf (see OBXaCore hdr)
     float    _obxaLpc = 0.0f;
+#endif
 };
 
 } // namespace JT

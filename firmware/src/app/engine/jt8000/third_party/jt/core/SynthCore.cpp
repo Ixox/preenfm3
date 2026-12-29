@@ -654,12 +654,15 @@ void SynthCore::applyParam(size_t index, float norm, uint8_t layer)
         case ID::FILTER_RESONANCE:
             for (Voice& v : L.voices()) v.filter().setResonanceNorm(norm);
             break;
+#ifdef JT_USE_OBXA
         case ID::FILTER_ENGINE:
             for (Voice& v : L.voices()) v.filter().setEngine(opt);
             break;
+#endif
         case ID::FILTER_VA_TYPE:
             for (Voice& v : L.voices()) v.filter().setVaType(opt);
             break;
+#ifdef JT_USE_OBXA
         case ID::FILTER_MODE:
             for (Voice& v : L.voices()) v.filter().setObxaMode(opt);
             break;
@@ -669,6 +672,7 @@ void SynthCore::applyParam(size_t index, float norm, uint8_t layer)
         case ID::FILTER_OBXA_XPANDER_MODE:
             for (Voice& v : L.voices()) v.filter().setObxaXpanderMode(opt);
             break;
+#endif
         // Drive scales the signal INTO the VA topology so it meets that
         // section's output saturator harder.  There is deliberately NO output
         // compensation — the demo bank had none (AudioFilterVABank.cpp:334 is
@@ -1116,7 +1120,8 @@ void SynthCore::applyParam(size_t index, float norm, uint8_t layer)
         case ID::FX_MOD_FEEDBACK:                            // D-5: norm 0 = use preset (-1)
             _fx.setModFeedback(norm <= 0.0f ? -1.0f : norm * 0.99f); break;
         case ID::FX_DELAY_EFFECT:                            // Q3: opt-1 = v1 DelayEffectType
-            _fx.setDelayEffect(opt - 1); recomputeFxEngaged(); break;
+            // preenFM3 port: a type change forgets the time, give it back.
+            _fx.setDelayEffect(opt - 1); applyDelayTime(); recomputeFxEngaged(); break;
         case ID::FX_DELAY_TIME:
             // T2: this knob is now the FREE-RATE FALLBACK only — it is applied
             // through applyDelayTime(), which ignores it whenever a division is

@@ -556,7 +556,7 @@ Menu name `Sound`, 5 buttons.
 | 3 | Switch 3 | `page` | `Env`: volume of the note |
 | 4 | Switch 4 | `page` | `Mod`: `Env2`, press again for `Lfo` |
 | 5 | Switch 5 | `menu` | shared Arp/Fx (`mainPage = 6`). `Edit` or `Back` returns to `Sound` |
-| 6 | Switch 6 | `action` | on `Sample`: `Find`, sets Root and Fine from the sound. On `Env`: `Norm`, sets Gain from the loudest point, press again for 0 dB. On `Trim`: `Fit`, fits the view to start..end, press again for loop start..end. On `Loop`: `Snap`, moves LoopSt to the best place, press again to put it back |
+| 6 | Switch 6 | `action` | on `Sample`: `Find`, sets Root and Fine from the sound, press again for one octave higher. On `Env`: `Norm`, sets Gain from the loudest point, press again for 0 dB. On `Trim`: `Fit`, fits the view to start..end, press again for loop start..end. On `Loop`: `Snap`, moves LoopSt to the best place, press again to put it back |
 
 Encoder slots:
 

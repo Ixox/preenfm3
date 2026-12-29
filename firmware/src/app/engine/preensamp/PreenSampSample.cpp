@@ -22,11 +22,7 @@
 // Sample buffers live in RAM_D2, cacheable and CPU-only like RAM_D1: WAV bytes
 // are read via FatFs/DMA into a non-cacheable RAM_D2C chunk, then CPU-copied
 // here, so no cache maintenance is needed on the audio path. RAM_D2 is also
-// where the JT-8000 delay pool lives, so the two engines cannot be built
-// together (see the check below).
-#if defined(ENGINE_ENABLED_PREENSAMP) && defined(ENGINE_ENABLED_JT8000)
-#error "PreenSamp (sample buffers) and JT8000 (delay pool) both claim RAM_D2; enable only one in EngineList.def"
-#endif
+// where the JT-8000 delay pool lives.
 // Resident preload windows, so every PreenSamp timbre that plays can hold its own start
 // pointer without touching the card on note-on. See sampSetPreloads().
 __attribute__((section(".ram_d2"))) __attribute__((aligned(32)))

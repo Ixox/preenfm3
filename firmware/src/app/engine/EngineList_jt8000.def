@@ -1,6 +1,0 @@
-// Engines of the JT-8000 firmware of the "prod" target. The first one is the default.
-X(PFM3,    pfm3,    Preenfm3Engine, 0, pfm3)
-X(DX7,     dx7,     Dx7SynthEngine, 1, msfa)
-X(DRUM909, drum909, Drum909Engine,  3, drum909)
-X(TB303,   tb303,   Tb303Engine,    4, tb303)
-X(JT8000,  jt8000,  Jp8000Engine,   7, jt8000)

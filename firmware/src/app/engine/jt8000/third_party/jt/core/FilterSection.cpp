@@ -89,6 +89,7 @@ float FilterSection::mapResonance(float r, int type) const
 // -----------------------------------------------------------------------------
 // Control plane
 // -----------------------------------------------------------------------------
+#ifdef JT_USE_OBXA
 void FilterSection::setEngine(int option)
 {
     const Engine e = (option == 1) ? Engine::VA : Engine::OBXa;
@@ -97,6 +98,7 @@ void FilterSection::setEngine(int option)
     _dirty  = true;      // the two engines derive different coefficients
     reset();             // v1 FilterBlock reset both engines on switch
 }
+#endif
 
 void FilterSection::setVaType(int option)
 {
@@ -114,10 +116,15 @@ void FilterSection::setCutoff(float c01, float hz)
     if (c01 > 1.0f) c01 = 1.0f;
     if (c01 == _cutNorm) return;
     _cutNorm = c01;
+#ifdef JT_USE_OBXA
     _cutHz   = hz;
+#else
+    (void)hz;
+#endif
     _dirty   = true;
 }
 
+#ifdef JT_USE_OBXA
 void FilterSection::setObxaMode(int option)
 {
     // v1 SynthEngine::setFilterMode decode, verbatim: clear all flags,
@@ -147,6 +154,7 @@ void FilterSection::setObxaXpanderMode(int option)
     if (option > 14) option = 14;
     _obxa.xpanderMode = (uint8_t)option;
 }
+#endif
 
 void FilterSection::setResonanceNorm(float r01)
 {
@@ -259,7 +267,9 @@ void FilterSection::retrigger()
 
 void FilterSection::reset()
 {
+#ifdef JT_USE_OBXA
     _obxa.reset();
+#endif
     _tpt1.reset();
     _svf.reset();
     _moog.reset();
@@ -289,6 +299,7 @@ void FilterSection::updateBaseIfDirty()
     if (!_dirty) return;
     _dirty = false;
 
+#ifdef JT_USE_OBXA
     if (_engine == Engine::OBXa) {
         // Resonance + warp housekeeping (linear 0..1 with the 0.97 ceiling).
         // The cutoff tanf is mod-dependent, so it is derived in deriveCutoff.
@@ -296,6 +307,7 @@ void FilterSection::updateBaseIfDirty()
         _obxa.setResonance(va_clamp(_resNorm, 0.0f, OBXaCore::kResMax));
         return;
     }
+#endif
 
     if (isJp()) {
         // JP-8000 modes: the JE-fitted laws on the raw knob code.  The wire
@@ -391,6 +403,7 @@ void FilterSection::deriveCutoff(float modOct)
 {
     const float modMul = exp2f(modOct);
 
+#ifdef JT_USE_OBXA
     if (_engine == Engine::OBXa) {
         const float fc = va_clamp(_cutHz * modMul, 5.0f, 0.24f * kSampleRate);
         _obxaG   = tanf(fc * (1.0f / kSampleRate) * OBXaCore::kPi);
@@ -400,6 +413,7 @@ void FilterSection::deriveCutoff(float modOct)
 #endif
         return;
     }
+#endif
 
     // Integrator gain for the TPT family.
     // JP modes use their own ceiling (LP 0.49 fs = open at the top like the
@@ -451,6 +465,7 @@ void FilterSection::process(float* buf, size_t n)
     // on a topology always recomputes.
     const bool coeffChanged = baseChanged || (modOct != _lastModOct);
 
+#ifdef JT_USE_OBXA
     if (_engine == Engine::OBXa) {
         // OUT OF SCOPE — core maths untouched, and NO saturator: the demo bank
         // was VA-only, so OBXa has no demo behaviour to restore, and OBXaCore
@@ -473,6 +488,7 @@ void FilterSection::process(float* buf, size_t n)
             for (size_t i = 0; i < n; ++i) buf[i] = 0.0f;   // one quiet block
         return;
     }
+#endif
 
     const float g = _g;
     const float k = _k;

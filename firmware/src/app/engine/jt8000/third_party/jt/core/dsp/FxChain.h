@@ -95,9 +95,12 @@ public:
     // sample count follows kSampleRate.  +2 is the interpolation guard.
     // Unchanged at 44.1 kHz (441000+2=441002, 2205+2=2207); at 48 kHz these
     // become 480002 / 2402 so 10 s / 50 ms of buffer are still available.
-    // preenFM3 port: the delay LINE is int16 (see the pool note below), 1300 ms
-    // long; the pool also carries the two float modulation buffers.
-    static constexpr uint32_t kDelayLen = 2u * (msToSamples(650.0f) + 2u);
+    // preenFM3 port: the delay LINE is int16 (see the pool note below);
+    // the pool also carries the two float modulation buffers.
+    // It keeps one sample out of two, so it holds 1200 ms in the space of 600.
+    static constexpr uint32_t kDelayLen = 2u * (msToSamples(300.0f) + 2u);
+    static constexpr float kMaxTapSamples = 2.0f * (float)(kDelayLen - 2u);
+    static constexpr float kLongestDelayMs = kMaxTapSamples * 1000.0f / kSampleRate;
     static constexpr uint32_t kModLen   = msToSamples(kMaxModMs)   + 2u;
 
     // ---- D4 tape engine ----------------------------------------------------
@@ -249,8 +252,8 @@ public:
 
     // Delay: type -1 = OFF, 0..4 = preset (v1 DelayEffectType).
     void setDelayEffect(int v1Type);
-    // preenFM3 port: empty the line on a preset load. Control plane only:
-    // the memset is too long for the audio interrupt (see flushDelay()).
+    // preenFM3 port: empty the line on a preset load. No memset, see
+    // _delayValid.
     void clearDelayLine();
     // The next block takes the delay time as it is, without gliding to it.
     void snapDelayTime() { _dSampLCur = -1.0f; _dSampRCur = -1.0f; }
@@ -346,10 +349,7 @@ public:
     float debugDelayMs()  const { return _delayTimeOverrideL; }
     float debugModFb()    const { return _modFeedbackOverride; }
     float debugDelayFb()  const { return _delayFeedbackOverride; }
-    // Samples of wet-mute still owed after a preset change.  Exposed so the
-    // mute-clamp regression (10 s buffer -> 10 s dropout) has a test that
-    // fails loudly rather than only being audible on the bench.
-    uint32_t debugDelayMuteCounter() const { return _delayMuteCounter; }
+    uint32_t debugDelayValid() const { return _delayValid; }
     // D4: the single gate the per-sample tape work sits behind.  Exposed so a
     // test can prove the Digital path never enters it, and that a Tape patch
     // with every control at zero does not either.
@@ -609,7 +609,15 @@ private:
     float _delayFeedbackOverride = -1.0f;
     float _delayTimeOverrideL    = -1.0f;
     float _delayTimeOverrideR    = -1.0f;
-    uint32_t _delayMuteCounter   = 0;    // click-free preset transition
+    // preenFM3 port: samples written since the last reset. A tap further back
+    // than this reads silence, so 0 empties the line without a memset.
+    uint32_t _delayValid         = 0;
+    // preenFM3 port: half-rate line, see writeHalf().
+    bool     _halfPhase          = false; // true: this sample ends a pair, write it
+    float    _halfEven[6]        = {};    // decimator history, newest first
+    float    _halfOdd[3]         = {};
+    float readHalf(float delaySamples) const;
+    void  writeHalf(float v);
 
     // ---- D4 tape engine ------------------------------------------------------
     // CONTROL-PLANE values (written by the setters, read at block rate).

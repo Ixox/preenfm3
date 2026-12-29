@@ -82,7 +82,7 @@ constexpr uint8_t kSeqPatternText = 51;
 constexpr uint16_t kSeqSongHeaderLines = 7;
 
 constexpr uint16_t kMaxEngineParams = 256;
-constexpr uint16_t kMaxCommonParams = 164;
+constexpr uint16_t kMaxCommonParams = 165;
 constexpr uint16_t kMaxParamSlots = kMaxEngineParams + kMaxCommonParams;
 constexpr uint16_t kMapWords = (NUMBER_OF_TIMBRES * kMaxParamSlots + 31) / 32;
 

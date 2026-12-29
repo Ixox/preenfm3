@@ -281,9 +281,9 @@ About 400 KB would remain on V3, nearly two more engines the size of JT8000. V3 
 come out of that.
 
 **Internal RAM runs out first.** JT8000 adds 57 KB to RAM_D1, which has 51 KB left with
-all the other engines. It also needs the RAM_D2 space used by PreenSamp, so
-[the two cannot be built together](../firmware/src/app/engine/preensamp/PreenSampSample.cpp#L28)
-today. On V3:
+all the other engines. It also shares RAM_D2 with PreenSamp: the two can be built together,
+but only 572 bytes are left there
+([jpDelayPool](../firmware/src/app/engine/jt8000/JpCore.cpp#L20)). On V3:
 
 - The PreenSamp buffers move to SDRAM: RAM_D2 is free for JT8000.
 - About 6 KB are then missing in RAM_D1: another buffer has to move too, for example a delay line.

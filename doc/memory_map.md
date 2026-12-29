@@ -87,11 +87,8 @@ The macro definitions are duplicated between `TftDisplay.h` and
    delay and the global FX delays), and engine state arrays that are too big
    for DTCM.
 4. **RAM_D2** — audio data close to the SAI DMA: the three DAC waveform
-   buffers, then **either** the JT-8000 engine's 650 ms delay pool (121.7 KB)
-   **or** the PreenSamp sample buffers (64 KB: stream 32 KB, preloads 24 KB,
-   recorder ring 8 KB). The two engines both need this region and cannot be
-   built together; `PreenSampSample.cpp` fails the build with an `#error` for
-   that combination. Write-through cacheable, so CPU writes reach memory
+   buffers, then the JT-8000 engine's delay pool (56.2 KB) and the PreenSamp sample
+   buffers (68 KB). Write-through cacheable, so CPU writes reach memory
    without an explicit clean.
 5. **RAM_D2B** — CPU-only audio buffers for the global FX/reverb (delay,
    predelay, diffusers). Write-through cacheable; no DMA touches this region.
@@ -189,8 +186,8 @@ Largest symbols per region, from
 | 8,192 | `recInputRing` (PreenSamp recorder tap) |
 | 512 ×3 | `waveform1` … `waveform3` |
 
-The JT-8000 build replaces the three PreenSamp rows with `jpDelayPool`
-(124,592 B, 650 ms delay). The two cannot be enabled together.
+The JT-8000 adds `jpDelayPool` (57,508 B, 1200 ms at half the sample rate). A build
+with both engines has 572 B left in RAM_D2.
 
 **RAM_D2B** — 126,964 B
 
@@ -257,7 +254,7 @@ JT8000 build for the JT8000 rows.
 | FMINI | `tracks` (one per timbre) | 10,368 | RAM_D1 |
 | BYOS | `ByosEngine::voiceStates_` | 480 | DTCM |
 | PREENSAMP | `sampStream` (4 voices × 2 halves), `sampPreloads` (one window per timbre), `recInputRing` (USB tap) | 65,536 | RAM_D2 |
-| JT8000 | `jpDelayPool` (650 ms delay lines) | 124,592 | RAM_D2 |
+| JT8000 | `jpDelayPool` (1200 ms delay line, half rate) | 57,508 | RAM_D2 |
 | JT8000 | `jpCore` (`SynthCore` + `ParameterStore` + comb/FX pools) | 58,672 | RAM_D1 |
 
 PFM3 and DX7 are the only engines that place data in ITCM (PFM3's user
@@ -276,10 +273,8 @@ an engine: they are present whatever the engine list.
 
 Two independent limits, both hit by the current engine set:
 
-- **RAM_D2 is arbitrated.** JT8000 (121.7 KB of delay lines) and PreenSamp
-  (64 KB of sample buffers) both need it. `PreenSampSample.cpp` refuses the
-  combination with an `#error`, so the failure is a sentence rather than a
-  link arithmetic error.
+- **RAM_D2 is shared.** JT8000 (56.2 KB of delay line) and PreenSamp (68 KB of
+  sample buffers) both need it. With both in the build, 572 B are left.
 - **RAM_D1 overflows without PreenSamp.** With PFM3, DX7, 9W9, TB303, FMINI,
   BYOS and JT8000 the section needs 529,924 B in a 524,288 B region — 5,636 B
   over, so the link fails.
@@ -336,8 +331,8 @@ region, so the current budget is visible in every build.
 - **RAM_D2C is no longer empty**: it holds the non-cacheable SD/SPI2/FatFS DMA
   buffers (26,800 B, 81.79 %). **RAM_D2B** holds the global reverb's CPU-only
   buffers and is write-through cacheable; the FX2 delay lives in RAM_D1.
-- **RAM_D2 is arbitrated**: JT8000 and PreenSamp both need it and the build
-  refuses the combination, so a full-engine build has to leave one of them out.
+- **RAM_D2 is shared** by JT8000 and PreenSamp, and almost full with both. All the engines together still do not fit, because
+  of RAM_D1.
 - **`nullNames`** in `ScreenMixer.cpp` is a zero-length array used as an
   empty name table. It consumes no RAM despite the symbol size reported by
   `nm`.

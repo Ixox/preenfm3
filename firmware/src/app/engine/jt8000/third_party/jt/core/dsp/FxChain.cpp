@@ -9,6 +9,10 @@
 // =============================================================================
 #include "core/dsp/FxChain.h"
 
+#ifndef unlikely
+#define unlikely(x) __builtin_expect(!!(x), 0)
+#endif
+
 namespace JT {
 
 namespace {
@@ -455,21 +459,18 @@ void FxChain::setDelayEffect(int v1Type)
         _delayType = v1Type;
         _delayTimeOverrideL = -1.0f;
         _delayTimeOverrideR = -1.0f;
-        // Mute wet for one buffer lap on a real preset (input-only writes flush
-        // stale PSRAM before feedback can re-inject it — v1 :528-534).
-        _delayMuteCounter = (v1Type >= 0 && v1Type < (int)kNumDelayPresets)
-                          ? kDelayLen : 0u;
+        // preenFM3 port: the taps move, so drop the line and go straight there.
+        _delayValid = 0;
+        snapDelayTime();
     }
 }
 
 void FxChain::clearDelayLine()
 {
-    if (!_delayBufL) return;
-    memset(_delayBufL, 0, kDelayBytes);
+    _delayValid = 0;
     _delayDampState = 0.0f;
     // Snap to the new time: slewing from the old one sweeps the pitch.
-    _dSampLCur = -1.0f;
-    _dSampRCur = -1.0f;
+    snapDelayTime();
 }
 
 void FxChain::setDelayMix(float mix)
@@ -580,9 +581,7 @@ uint32_t FxChain::tailSamples() const
 
 void FxChain::flushDelay()
 {
-    // Same mute-and-overwrite as a preset change: a memset of the lines is too
-    // long for the audio interrupt.
-    if (_delayType >= 0) _delayMuteCounter = kDelayLen;
+    _delayValid = 0;
 }
 
 // preenFM3 port: the five delay types as measured on JE-8086 (JP-8000). One
@@ -608,9 +607,11 @@ void FxChain::prepareDelay()
     const DelayParams& p = kDelayPresets[_delayType];
 
     const float msToSamp = 0.001f * kSampleRate;
-    const float maxSamp  = (float)(kDelayLen - 2);
+    const float maxSamp  = kMaxTapSamples;
 
-    const float full = (_delayTimeOverrideL >= 0.0f) ? _delayTimeOverrideL : p.delayMsR;
+    // Clamped before the split, so the pan types keep their half way side.
+    const float wanted = (_delayTimeOverrideL >= 0.0f) ? _delayTimeOverrideL : p.delayMsR;
+    const float full   = clampf(wanted, 0.0f, maxSamp / msToSamp);
     const float timeMsL = (_delayType == 2) ? 0.5f * full : full;
     const float timeMsR = (_delayType >= 3) ? 0.5f * full : full;
 
@@ -626,30 +627,6 @@ void FxChain::prepareDelay()
 
     _delaySampLCached = dSampL;
     _delaySampRCached = dSampR;
-
-    // --- mute-lap clamp (regression fix, 10 s buffer) ------------------------
-    // setDelayEffect arms _delayMuteCounter with kDelayLen — "at most one full
-    // buffer lap".  That was 1.50 s when kDelayLen was 66152 and became 10.00 s
-    // when the buffer grew to 441002, which is audible as the delay dropping
-    // out for several seconds after a preset change.
-    //
-    // A full lap was always more than required.  begin() zeroes the pool, so
-    // the mute is not guarding against uninitialised PSRAM; it is stopping the
-    // PREVIOUS preset's audio, still resident in the buffer, from being read
-    // back and fed round the loop at the new preset's time.  The read head only
-    // ever reaches dSamp samples behind the write head, so flushing dSamp
-    // samples is sufficient — everything deeper is unreachable.
-    //
-    // Clamping HERE rather than at the set site covers every case in one place:
-    // preset changes, patch loads and knob moves all pass through prepareDelay,
-    // and the clamp re-evaluates whenever the time does.  Block rate, two
-    // compares — free.  At the 1500 ms preset the mute is now 1.5 s, exactly
-    // what it was before the buffer grew.
-    if (_delayMuteCounter > 0) {
-        const float    deepest = (dSampL > dSampR) ? dSampL : dSampR;
-        const uint32_t needed  = (uint32_t)deepest + 2u;   // +2: interpolation pair
-        if (_delayMuteCounter > needed) _delayMuteCounter = needed;
-    }
 
     const float fb = (_delayFeedbackOverride >= 0.0f) ? _delayFeedbackOverride / 0.99f : 0.0f;
     _delayFbCached    = kJpDelayFbMax * fb * fb;
@@ -922,6 +899,49 @@ static inline int16_t fxToLine(float v)
     return (int16_t)s;
 }
 
+// preenFM3 port: the line keeps one sample out of two, to hold twice the time. An
+// 11-tap half-band low-pass when writing, a cubic between the stored samples when
+// reading.
+constexpr float kHalfFilterDelay = 5.0f;   // samples
+
+inline void FxChain::writeHalf(float v)
+{
+    if (_halfPhase) {
+        for (int i = 5; i > 0; --i) _halfEven[i] = _halfEven[i - 1];
+        _halfEven[0] = v;
+        const float y = (  3.0f * (_halfEven[0] + _halfEven[5])
+                        - 25.0f * (_halfEven[1] + _halfEven[4])
+                       + 150.0f * (_halfEven[2] + _halfEven[3])
+                       + 256.0f * _halfOdd[2]) * (1.0f / 512.0f);
+        _delayBufL[_delayWriteIdx] = fxToLine(y);
+        _delayWriteIdx = (_delayWriteIdx + 1) % kDelayLen;
+        if (unlikely(_delayValid < kDelayLen)) ++_delayValid;
+    } else {
+        _halfOdd[2] = _halfOdd[1];
+        _halfOdd[1] = _halfOdd[0];
+        _halfOdd[0] = v;
+    }
+    _halfPhase = !_halfPhase;
+}
+
+inline float FxChain::readHalf(float delaySamples) const
+{
+    // Slots behind the write head. The newest one is 1 or 2 samples old, plus
+    // the delay of the filter. The delay is never short enough to reach it.
+    const float back = 0.5f * (delaySamples - kHalfFilterDelay + (_halfPhase ? 0.0f : 1.0f));
+    const uint32_t whole = (uint32_t)back;
+    if (unlikely(whole + 2u > _delayValid || whole < 2u)) return 0.0f;
+    const float f = back - (float)whole;       // 0 = newer slot, 1 = older one
+    auto at = [this](uint32_t b) {
+        return (float)_delayBufL[_delayWriteIdx >= b ? _delayWriteIdx - b : _delayWriteIdx + kDelayLen - b];
+    };
+    const float ym = at(whole - 1u), y0 = at(whole), y1 = at(whole + 1u), y2 = at(whole + 2u);
+    const float c1 = 0.5f * (y1 - ym);
+    const float c2 = ym - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+    const float c3 = 0.5f * (y2 - ym) + 1.5f * (y0 - y1);
+    return (((c3 * f + c2) * f + c1) * f + y0) * (1.0f / 16384.0f);
+}
+
 inline void FxChain::processDelay(float inL, float inR, float& outL, float& outR)
 {
     if (_delayType < 0 || !_delayBufL || !_delayBufR) { outL = inL; outR = inR; return; }
@@ -971,45 +991,13 @@ inline void FxChain::processDelay(float inL, float inR, float& outL, float& outR
         // The drift can push a short tap below the minimum or a near-maximum
         // tap past the end of the buffer; both would be an out-of-bounds read,
         // so clamp exactly as prepareDelay does for the un-drifted value.
-        const float maxSamp = (float)(kDelayLen - 2);
+        const float maxSamp = kMaxTapSamples;
         dSampL = clampf(dSampL, kMinDelaySamp, maxSamp);
         dSampR = clampf(dSampR, kMinDelaySamp, maxSamp);
     }
 
-    float readIdxL = (float)_delayWriteIdx - dSampL;
-    if (readIdxL < 0.0f) readIdxL += (float)kDelayLen;
-    const uint32_t iL0 = (uint32_t)readIdxL;
-    const uint32_t iL1 = (iL0 + 1) % kDelayLen;
-    const float fracL  = readIdxL - (float)iL0;
-    // int16 lines hold Q14; the chain works in float.
-    constexpr float kLine = 1.0f / 16384.0f;
-    float delayL = ((float)_delayBufL[iL0] + ((float)_delayBufL[iL1] - (float)_delayBufL[iL0]) * fracL) * kLine;
-
-    float readIdxR = (float)_delayWriteIdx - dSampR;
-    if (readIdxR < 0.0f) readIdxR += (float)kDelayLen;
-    const uint32_t iR0 = (uint32_t)readIdxR;
-    const uint32_t iR1 = (iR0 + 1) % kDelayLen;
-    const float fracR  = readIdxR - (float)iR0;
-    float delayR = ((float)_delayBufR[iR0] + ((float)_delayBufR[iR1] - (float)_delayBufR[iR0]) * fracR) * kLine;
-
-    // Sanitise PSRAM reads (v1 :870-882): clamp corruption/NaN, scrub source so
-    // it cannot re-enter the feedback loop on the next lap.
-    if (delayL > 2.0f || delayL < -2.0f || delayL != delayL) {
-        delayL = 0.0f; _delayBufL[iL0] = 0; _delayBufL[iL1] = 0;
-    }
-    if (delayR > 2.0f || delayR < -2.0f || delayR != delayR) {
-        delayR = 0.0f; _delayBufR[iR0] = 0; _delayBufR[iR1] = 0;
-    }
-
-    if (_delayMuteCounter > 0) {
-        // Building fresh buffer content — write input only, output dry only.
-        _delayDampState += kJpDelayDamp * (0.5f * (inL + inR) - _delayDampState);
-        _delayBufL[_delayWriteIdx] = fxToLine(_delayDampState);
-        _delayWriteIdx = (_delayWriteIdx + 1) % kDelayLen;
-        --_delayMuteCounter;
-        outL = inL; outR = inR;
-        return;
-    }
+    const float delayL = readHalf(dSampL);
+    const float delayR = readHalf(dSampR);
 
     // ---- D4: feedback-loop conditioning -------------------------------------
     // Order is the physical one: playback head -> electronics -> record head.
@@ -1028,8 +1016,7 @@ inline void FxChain::processDelay(float inL, float inR, float& outL, float& outR
 
     const float far = (_delayType == 2) ? fbR : fbL;
     _delayDampState += kJpDelayDamp * (0.5f * (inL + inR) + far * feedback - _delayDampState);
-    _delayBufL[_delayWriteIdx] = fxToLine(_delayDampState);
-    _delayWriteIdx = (_delayWriteIdx + 1) % kDelayLen;
+    writeHalf(_delayDampState);
 
     // No phase inversion on the 0..1 CC path (D-6).
     outL = dryLevel * inL + wetLevel * delayL;

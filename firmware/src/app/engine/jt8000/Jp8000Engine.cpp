@@ -408,6 +408,11 @@ void Jp8000Engine::engineParamChanged(int paramId, int context, float oldValue, 
     params_.value[paramId] = (uint8_t)(norm * 255.0f + 0.5f);
     if (ownsCore()) {
         jpCore.setParam(paramId, byteToNorm(params_.value[paramId]));
+        // Asleep, the delay cannot glide to its new time: the next note would
+        // play the glide, and bend.
+        if (paramId == JP8000_P100 && !awake_) {
+            jpCore.clearDelayLine();
+        }
     }
 }
 
