@@ -37,6 +37,7 @@ public:
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     void printPageHeader() override;
     void displayEditorTitle() override;
+    const TftLogo* getLogo() const override;
     void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
                             const struct EditorPageButton* page) override;
     void displayParamValueImpl(int encoder, bool changed) override;

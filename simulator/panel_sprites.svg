@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="80" viewBox="0 0 420 80"><!-- Pressed buttons (white, blue, red), border of a button kept down, LED, knob mark. Cells of 80 x 80. --><defs>
+<linearGradient id="plate" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b5957"/><stop offset=".55" stop-color="#464645"/><stop offset="1" stop-color="#3a3a3a"/></linearGradient>
+<linearGradient id="case" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b9bbc2"/><stop offset="1" stop-color="#94969f"/></linearGradient>
+<linearGradient id="side" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#17181b"/><stop offset=".25" stop-color="#33343a"/><stop offset=".6" stop-color="#202126"/><stop offset="1" stop-color="#0d0d10"/></linearGradient>
+<linearGradient id="top" x1="0" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#585858"/><stop offset="1" stop-color="#343435"/></linearGradient>
+<linearGradient id="screw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b9b9bd"/></linearGradient>
+<filter id="b3" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+<filter id="b6" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+<filter id="b12" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="12"/></filter>
+<linearGradient id="cw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7f7f9"/><stop offset="1" stop-color="#e4e4e8"/></linearGradient>
+<linearGradient id="cb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4468d8"/><stop offset="1" stop-color="#3457c4"/></linearGradient>
+<linearGradient id="cr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ec4a48"/><stop offset="1" stop-color="#d83a38"/></linearGradient>
+</defs>
+<rect x="6.0" y="6.0" width="68" height="68" rx="4" fill="#121214"/><rect x="11.0" y="11.0" width="58" height="58" rx="5" fill="url(#cw)"/><rect x="11.0" y="11.0" width="58" height="58" rx="5" fill="#000" opacity=".28"/><path d="M12.0 67.0v-50q0-4 4-4h50" fill="none" stroke="#000" stroke-opacity=".45" stroke-width="3"/>
+<rect x="86.0" y="6.0" width="68" height="68" rx="4" fill="#121214"/><rect x="91.0" y="11.0" width="58" height="58" rx="5" fill="url(#cb)"/><rect x="91.0" y="11.0" width="58" height="58" rx="5" fill="#000" opacity=".28"/><path d="M92.0 67.0v-50q0-4 4-4h50" fill="none" stroke="#000" stroke-opacity=".45" stroke-width="3"/>
+<rect x="166.0" y="6.0" width="68" height="68" rx="4" fill="#121214"/><rect x="171.0" y="11.0" width="58" height="58" rx="5" fill="url(#cr)"/><rect x="171.0" y="11.0" width="58" height="58" rx="5" fill="#000" opacity=".28"/><path d="M172.0 67.0v-50q0-4 4-4h50" fill="none" stroke="#000" stroke-opacity=".45" stroke-width="3"/>
+<rect x="245.0" y="5.0" width="70" height="70" rx="7" fill="none" stroke="#ffa000" stroke-width="4"/>
+<circle cx="360" cy="40" r="15" fill="#fff" opacity=".55" filter="url(#b6)"/><circle cx="360" cy="40" r="8.500" fill="#fff"/>
+<rect x="407.500" y="4" width="5" height="22" rx="1.500" fill="#fff"/></svg>

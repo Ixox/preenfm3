@@ -8,8 +8,8 @@
 // Draws the synth and turns the mouse into buttons and encoders.
 class FrontPanel {
 public:
-    static const int kWidth = 1140;
-    static const int kHeight = 680;
+    static const int kWidth = 1400;
+    static const int kHeight = 800;
 
     explicit FrontPanel(SDL_Renderer* renderer);
     ~FrontPanel();
@@ -27,12 +27,12 @@ private:
     int encoderAt(float x, float y) const;
     void updateButton(int button);
     void turn(int encoder, int notches);
-    void fill(float x, float y, float w, float h, uint32_t color);
-    void circle(float x, float y, float radius, uint32_t color);
-    void text(float centerX, float y, float scale, uint32_t color, const char* string);
+    void sprite(int cell, float centerX, float centerY);
 
     SDL_Renderer* renderer_;
     SDL_Texture* screen_;
+    SDL_Texture* panel_;
+    SDL_Texture* sprites_;
     int mouseButton_;
     int dragEncoder_;
     float dragY_;

@@ -53,6 +53,7 @@
  * The live-take action pool of v1..v3 is gone.
  */
 
+#include <cstring>
 #include "FirmwareTftDisplay.h"
 #include <SequenceBank.h>
 
@@ -62,6 +63,7 @@ __attribute__((section(".ram_d2c"))) struct PFM3File preenFMSequenceAlloc[NUMBER
 __attribute__((section(".ram_d2c"))) static FIL sequenceFile;
 
 extern StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
+static_assert(sizeof(stepNotes) % PROPERTY_FILE_SIZE == 0, "stepNotes is copied in blocks of storageBuffer");
 
 // Current (v4) record layout: state + step grid, no live-take pool.
 #define SEQ_STEPS_BYTES   (NUMBER_OF_STEP_SEQUENCES * MAX_STEPS * (int)sizeof(StepSeqValue))
@@ -240,7 +242,11 @@ void SequenceBank::loadSequenceDataVersion4(FIL* sequenceFile, int patchNumber) 
     f_read(sequenceFile, storageBuffer, 1024, &byteRead);
     sequencer_->setFullState((uint8_t*)storageBuffer);
 
-    f_read(sequenceFile, stepNotes, SEQ_STEPS_BYTES, &byteRead);
+    // stepNotes is cached: the SD DMA must not access it directly.
+    for (int offset = 0; offset < SEQ_STEPS_BYTES; offset += PROPERTY_FILE_SIZE) {
+        f_read(sequenceFile, storageBuffer, PROPERTY_FILE_SIZE, &byteRead);
+        memcpy((uint8_t*)stepNotes + offset, storageBuffer, byteRead);
+    }
     sequencer_->recomputeInstrumentTimers();
 }
 
@@ -430,7 +436,11 @@ bool SequenceBank::saveSequencerData(FIL* file) {
     // and save 1024 chars
     f_write(&sequenceFile, storageBuffer, 1024, &byteWritten);
 
-    f_write(&sequenceFile, stepNotes, SEQ_STEPS_BYTES, &byteWritten);
+    // stepNotes is cached: the SD DMA must not access it directly.
+    for (int offset = 0; offset < SEQ_STEPS_BYTES; offset += PROPERTY_FILE_SIZE) {
+        memcpy(storageBuffer, (uint8_t*)stepNotes + offset, PROPERTY_FILE_SIZE);
+        f_write(&sequenceFile, storageBuffer, PROPERTY_FILE_SIZE, &byteWritten);
+    }
 
     return true;
 }

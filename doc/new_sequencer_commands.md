@@ -45,6 +45,11 @@ Keep work files in the session scratchpad.
 
 - A step holds 1 to 3 notes with **one** velocity, gate, probability, ratchet
   and micro-timing for all of them.
+- These commands write **notes** only. A drum sequence, made on the Steps page of
+  a drum engine, has another step format
+  ([DrumStep.h](../firmware/src/app/midi/DrumStep.h)): `seq dump steps` returns
+  its raw bytes, and pushing them back does not restore it. `seq push steps` and
+  `seq clear` turn a drum sequence into notes.
 - A pattern always names 6 sequences. For a silent instrument, point it at an
   empty sequence.
 - One sequence cannot hold a chord while other notes play over it.

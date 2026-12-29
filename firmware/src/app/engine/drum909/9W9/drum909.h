@@ -17,12 +17,13 @@
 #include <stdint.h>
 #include "x0x_param.h"
 #include "drum909_dsp.h"
+#include "drum808.h"               /* preenFM3: the 808 models */
 
 enum { DR_BD, DR_SD, DR_LT, DR_MT, DR_HT, DR_RS, DR_CP, DR_CH, DR_OH, DR_CR, DR_RD, DR_NUM, DR_KIT = DR_NUM };
 
 #define DR_MAX_PARAMS 11         /* most params any voice (or the kit) has (X0X: + PAN, the SD's DECAY, the BD's sends) */
 #define DR_NZ_HIST 256           /* noise history kept across blocks (filter warm-up) */
-#define DR_NZ_BUF (DR_NZ_HIST + 2 * 256)
+#define DR_NZ_BUF (DR_NZ_HIST + 256)   /* preenFM3: one block (upstream 2), saves 1 KB per kit */
 
 /* BD and SD: 9W9's er99_bt_t */
 typedef struct {
@@ -103,8 +104,34 @@ struct drum909 {
     float nz_buf[DR_NZ_BUF];      /* noise, linear; the block plus >= DR_NZ_HIST before it */
     int32_t nz_pos;               /* where the next block's noise starts */
     uint8_t pots[DR_NUM + 1][DR_MAX_PARAMS];
+    drum808_t k808;               /* preenFM3 */
+    uint8_t model[DR_NUM];        /* preenFM3: 0 = 909, 1 = 808, 2 = conga, claves, maracas */
 };
 typedef struct drum909 drum909_t;
+
+/* preenFM3: the 808 drum of a voice, -1 when it has none */
+static inline int drum909_808(int voice)
+{
+#ifndef DRUM909_NO_808
+    switch (voice) {
+    case DR_BD: return D8_BD;
+    case DR_SD: return D8_SD;
+    case DR_LT: return D8_LT;
+    case DR_MT: return D8_MT;
+    case DR_HT: return D8_HT;
+    case DR_RS: return D8_RS;
+    case DR_CP: return D8_CP;
+    case DR_CH: return D8_CH;
+    case DR_OH: return D8_OH;
+    case DR_CR: return D8_CY;
+    case DR_RD: return D8_CB;
+    default: break;
+    }
+#else
+    (void)voice;
+#endif
+    return -1;
+}
 
 void drum909_init(drum909_t *d);
 void drum909_trigger(drum909_t *d, int voice, float vel);

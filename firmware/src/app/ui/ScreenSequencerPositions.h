@@ -59,23 +59,23 @@
 
 // --- Track page ---
 #define SEQ_TRACK_BODY_Y       68  // body clear rect, below the frame top
-#define SEQ_TRACK_BODY_H       195
+#define SEQ_TRACK_BODY_H       198
 #define SEQ_TRACK_TOP          71  // first row y
-#define SEQ_TRACK_ROW_PITCH    26  // row spacing
+#define SEQ_TRACK_ROW_PITCH    29  // row spacing
 #define SEQ_TRACK_NUM_X        5   // row number x
-#define SEQ_TRACK_NUM_DY       5   // number y offset in row
+#define SEQ_TRACK_NUM_DY       6   // number y offset in row
 #define SEQ_TRACK_SEQNUM_X     24  // "S01" x
-#define SEQ_TRACK_SEQNUM_DY    7
+#define SEQ_TRACK_SEQNUM_DY    8
 // Sequence strip: 4 bars of 8 columns.
 #define SEQ_TRACK_STRIP_X      58
-#define SEQ_TRACK_STRIP_DY     3   // strip top in the row, inside a 1 px frame
-#define SEQ_TRACK_STRIP_H      18
+#define SEQ_TRACK_STRIP_DY     4   // strip top in the row, inside a 1 px frame
+#define SEQ_TRACK_STRIP_H      21
 #define SEQ_TRACK_STRIP_COLS   32
 #define SEQ_TRACK_STRIP_COL_W  5
 #define SEQ_TRACK_METER_X      224 // meter rect x
-#define SEQ_TRACK_METER_DY     2   // meter y offset in row
+#define SEQ_TRACK_METER_DY     3   // meter y offset in row
 #define SEQ_TRACK_METER_W      10   // meter width
-#define SEQ_TRACK_METER_H      22  // meter height
+#define SEQ_TRACK_METER_H      23  // meter height
 
 // --- Steps page ---
 // One-line boxes above and below the grid: encoders 1 to 3, then 4 to 6.
@@ -88,7 +88,7 @@
 #define SEQ_STEP_TEXT_DY     3
 // Instrument colour bar, at the left edge.
 #define SEQ_STEP_BAR_W       8
-#define SEQ_GRID_X           14                               // grid left
+#define SEQ_GRID_X           12                               // grid left
 #define SEQ_GRID_W           224                              // grid width
 #define SEQ_GRID_TOP         95                              // grid top
 #define SEQ_GRID_BOTTOM      247                              // grid bottom
@@ -97,8 +97,6 @@
 #define SEQ_CURSOR_H         4                                // cursor height
 #define SEQ_CURSOR_Y_OFF     1                                // cursor / playhead y offset below baseline
 #define SEQ_TICK_Y_OFF       1                                // (unused; ticks drawn above baseline)
-#define SEQ_READOUT_LABEL_Y  234                              // parameter name row y
-#define SEQ_READOUT_VALUE_Y  248                              // value row y
 
 // --- Edit pages (Groove / Seq / Patt) ---
 // No page title: the top block header is the first line. A block is a header

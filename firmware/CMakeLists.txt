@@ -95,6 +95,7 @@ if(PRE_ENFM3_FLASH_1MB)
     add_compile_definitions(
         PFM3_ENGINE_LIST_FILE="engine/EngineList_1MB.def"
         PFM3_NO_IMAGES
+        DRUM909_NO_808
         DRUM909_NO_RIDE_NO_CRASH)
     set(DRUM909_NO_RIDE_NO_CRASH ON)
 endif()

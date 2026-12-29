@@ -12,11 +12,11 @@
 
 #include "EditorEngine.h"
 
-class Timbre;
+struct Drum909Params;
 
 /*
- * 9W9 editor. Phase 1: one empty "KIT" page so the engine can be selected.
- * The drum pages and parameters come in Phase 2.
+ * 909 / 808 editor. The model of a drum, 909 or 808, is the first parameter of
+ * its pages and decides the other ones.
  */
 class EditorDrum909 : public EditorEngine {
 public:
@@ -29,6 +29,7 @@ public:
     int getCommonPage(int page) const override;
     void drawAlgorithm() override;
     void displayEditorTitle() override;
+    const TftLogo* getLogo() const override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
                             const struct EditorPageButton* page) override;
@@ -41,7 +42,7 @@ public:
     EditorInfo getInfo() const override;
 
 private:
-    Timbre* timbre();
+    const Drum909Params& params() const;
 };
 
 #endif

@@ -1,34 +1,58 @@
 #include "FrontPanel.h"
 
-#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "TftDisplay.h"
 
-static const float kScreenX = 24, kScreenY = 20;
-static const float kButtonW = 84, kButtonH = 38;
-static const float kKnobRadius = 44;
+// Places on panel.svg, centers for the buttons, encoders and LEDs.
+static const float kScreenX = 92, kScreenY = 72;
+static const float kButtonSize = 68;
+static const float kKnobRadius = 47;
+// panel_sprites.svg: cells of this size, and the pictures are twice as large.
+static const float kCell = 80;
+static const float kPictureScale = 2;
 static const float kDragPixels = 8; // per notch
+// Buttons 1 to 6 drawn at the bottom of the screen, in pixels of the TFT:
+// two rows of three, 21 high, at y = 270 and 299.
+static const int kTftButtonsY = 268, kTftButtonsRow2Y = 295;
+
+enum Sprite { SPRITE_WHITE_DOWN, SPRITE_BLUE_DOWN, SPRITE_RED_DOWN, SPRITE_KEPT_DOWN, SPRITE_LED, SPRITE_KNOB_MARK };
 
 struct ButtonPlace {
     int button;
     float x, y;
-    uint32_t color;
-    const char* label;
+    Sprite down;
 };
 static const ButtonPlace kButtons[] = {
-    {BACK_BUTTON_INDEX, 536, 330, 0xc0282c, "BACK"},
-    {0, 536, 450, 0x202020, "1"},      {1, 640, 450, 0x202020, "2"},
-    {2, 744, 450, 0x202020, "3"},      {3, 536, 540, 0x202020, "4"},
-    {4, 640, 540, 0x202020, "5"},      {5, 744, 540, 0x202020, "6"},
-    {6, 852, 450, 0x2070c0, "MENU"},   {7, 946, 450, 0x8a8378, "<"},      {8, 1040, 450, 0x8a8378, ">"},
-    {9, 852, 540, 0x2070c0, "MIXER"}, {10, 946, 540, 0x2070c0, "EDIT"},
-    {11, 1040, 540, 0x2070c0, "SEQ"},
+    {BACK_BUTTON_INDEX, 676, 412, SPRITE_RED_DOWN},
+    {0, 676, 520, SPRITE_WHITE_DOWN},  {1, 784, 520, SPRITE_WHITE_DOWN},  {2, 892, 520, SPRITE_WHITE_DOWN},
+    {3, 676, 628, SPRITE_WHITE_DOWN},  {4, 784, 628, SPRITE_WHITE_DOWN},  {5, 892, 628, SPRITE_WHITE_DOWN},
+    {6, 1106, 520, SPRITE_BLUE_DOWN},  {7, 1212, 520, SPRITE_RED_DOWN},   {8, 1318, 520, SPRITE_RED_DOWN},
+    {9, 1106, 628, SPRITE_BLUE_DOWN},  {10, 1212, 628, SPRITE_BLUE_DOWN}, {11, 1318, 628, SPRITE_BLUE_DOWN},
 };
 
 static void encoderCenter(int encoder, float& x, float& y) {
-    x = 620 + 180.0f * (encoder % 3);
-    y = 90 + 130.0f * (encoder / 3);
+    x = 826 + 226.0f * (encoder % 3);
+    y = 160 + 175.0f * (encoder / 3);
+}
+
+// The LEDs are on the left of the encoders.
+static void ledCenter(int led, float& x, float& y) {
+    encoderCenter(led, x, y);
+    x -= 122;
+}
+
+static SDL_Texture* loadPicture(SDL_Renderer* renderer, const char* path) {
+    SDL_Surface* surface = SDL_LoadPNG(path);
+    SDL_Texture* texture = surface != nullptr ? SDL_CreateTextureFromSurface(renderer, surface) : nullptr;
+    SDL_DestroySurface(surface);
+    if (texture == nullptr) {
+        fprintf(stderr, "%s: %s\n", path, SDL_GetError());
+        exit(1);
+    }
+    return texture;
 }
 
 FrontPanel::FrontPanel(SDL_Renderer* renderer)
@@ -38,76 +62,83 @@ FrontPanel::FrontPanel(SDL_Renderer* renderer)
     memset(angle_, 0, sizeof(angle_));
     screen_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, TFT_WIDTH, TFT_HEIGHT);
     SDL_SetTextureScaleMode(screen_, SDL_SCALEMODE_NEAREST);
+    panel_ = loadPicture(renderer, PANEL_FOLDER "/panel.png");
+    sprites_ = loadPicture(renderer, PANEL_FOLDER "/panel_sprites.png");
 }
 
 FrontPanel::~FrontPanel() {
     SDL_DestroyTexture(screen_);
+    SDL_DestroyTexture(panel_);
+    SDL_DestroyTexture(sprites_);
 }
 
-void FrontPanel::fill(float x, float y, float w, float h, uint32_t color) {
-    SDL_SetRenderDrawColor(renderer_, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff, 255);
-    const SDL_FRect rect = {x, y, w, h};
-    SDL_RenderFillRect(renderer_, &rect);
-}
-
-void FrontPanel::circle(float x, float y, float radius, uint32_t color) {
-    for (float dy = -radius; dy <= radius; dy += 1.0f) {
-        const float dx = sqrtf(radius * radius - dy * dy);
-        fill(x - dx, y + dy, dx * 2, 1, color);
-    }
-}
-
-void FrontPanel::text(float centerX, float y, float scale, uint32_t color, const char* string) {
-    SDL_SetRenderDrawColor(renderer_, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff, 255);
-    SDL_SetRenderScale(renderer_, scale, scale);
-    SDL_RenderDebugText(renderer_, centerX / scale - strlen(string) * 4.0f, y / scale, string);
-    SDL_SetRenderScale(renderer_, 1, 1);
+void FrontPanel::sprite(int cell, float centerX, float centerY) {
+    const float size = kCell * kPictureScale;
+    const SDL_FRect source = {cell * size, 0, size, size};
+    const SDL_FRect area = {centerX - kCell / 2, centerY - kCell / 2, kCell, kCell};
+    SDL_RenderTexture(renderer_, sprites_, &source, &area);
 }
 
 void FrontPanel::draw() {
     // Clears the whole window, also the border around the panel.
-    SDL_SetRenderDrawColor(renderer_, 0xd8, 0xd0, 0xc0, 255);
+    SDL_SetRenderDrawColor(renderer_, 0x1d, 0x1d, 0x1f, 255);
     SDL_RenderClear(renderer_);
+    const SDL_FRect all = {0, 0, kWidth, kHeight};
+    SDL_RenderTexture(renderer_, panel_, nullptr, &all);
 
     SDL_UpdateTexture(screen_, nullptr, simScreen(), TFT_WIDTH * 2);
-    fill(kScreenX - 8, kScreenY - 8, TFT_WIDTH * 2 + 16, TFT_HEIGHT * 2 + 16, 0x101010);
     const SDL_FRect area = {kScreenX, kScreenY, TFT_WIDTH * 2, TFT_HEIGHT * 2};
     SDL_RenderTexture(renderer_, screen_, nullptr, &area);
 
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         float x, y;
         encoderCenter(e, x, y);
-        circle(x, y, kKnobRadius, 0x101860);
-        circle(x, y, kKnobRadius - 7, 0x2838a8);
-        const float angle = angle_[e] * 3.14159265f / 12;
-        circle(x + sinf(angle) * 26, y - cosf(angle) * 26, 5, 0xffffff);
+        // It turns around the center of the knob, 45 below the top of its picture.
+        const SDL_FRect source = {SPRITE_KNOB_MARK * kCell * kPictureScale, 0, 20 * kPictureScale, 30 * kPictureScale};
+        const SDL_FRect mark = {x - 10, y - 45, 20, 30};
+        const SDL_FPoint center = {10, 45};
+        SDL_RenderTextureRotated(renderer_, sprites_, &source, &mark, angle_[e] * 15.0, &center, SDL_FLIP_NONE);
     }
 
-    for (const ButtonPlace& b : kButtons) {
-        const bool down = b.button == mouseButton_ || latched_[b.button] || key_[b.button];
-        fill(b.x - 3, b.y - 3, kButtonW + 6, kButtonH + 6, latched_[b.button] ? 0xffa000 : 0x908878);
-        fill(b.x, b.y, kButtonW, kButtonH, down ? 0xf0f0f0 : b.color);
-        text(b.x + kButtonW / 2, b.y + 12, 1.75f, down ? 0x000000 : 0xffffff, b.label);
-        if (b.button < kLedCount) {
-            const uint32_t led = simLedColor(b.button);
-            uint32_t color = 0;
-            for (int shift = 0; shift <= 16; shift += 8) {
-                // Low levels are already bright on a real LED.
-                const float level = ((led >> shift) & 0xff) / 32.0f;
-                color |= (uint32_t)(255 * sqrtf(level < 1 ? level : 1)) << shift;
-            }
-            circle(b.x + kButtonW / 2, b.y - 17, 8, 0x605848);
-            circle(b.x + kButtonW / 2, b.y - 17, 6, color);
+    for (int led = 0; led < kLedCount; led++) {
+        const uint32_t color = simLedColor(led);
+        float level[3], brightest = 0;
+        for (int c = 0; c < 3; c++) {
+            // Low levels are already bright on a real LED.
+            level[c] = SDL_min(((color >> (16 - 8 * c)) & 0xff) / 32.0f, 1.0f);
+            level[c] = SDL_sqrtf(level[c]);
+            brightest = SDL_max(brightest, level[c]);
+        }
+        if (brightest > 0) {
+            float x, y;
+            ledCenter(led, x, y);
+            SDL_SetTextureColorModFloat(sprites_, level[0] / brightest, level[1] / brightest, level[2] / brightest);
+            SDL_SetTextureAlphaModFloat(sprites_, brightest);
+            sprite(SPRITE_LED, x, y);
         }
     }
-    text(830, 628, 1, 0x605848, "Wheel or drag: encoders - Right click: keep a button down - Letters: notes");
+    SDL_SetTextureColorMod(sprites_, 255, 255, 255);
+    SDL_SetTextureAlphaMod(sprites_, 255);
+
+    for (const ButtonPlace& b : kButtons) {
+        if (b.button == mouseButton_ || latched_[b.button] || key_[b.button]) {
+            sprite(b.down, b.x, b.y);
+        }
+        if (latched_[b.button]) {
+            sprite(SPRITE_KEPT_DOWN, b.x, b.y);
+        }
+    }
 }
 
 int FrontPanel::buttonAt(float x, float y) const {
     for (const ButtonPlace& b : kButtons) {
-        if (x >= b.x && x < b.x + kButtonW && y >= b.y && y < b.y + kButtonH) {
+        if (SDL_fabsf(x - b.x) < kButtonSize / 2 && SDL_fabsf(y - b.y) < kButtonSize / 2) {
             return b.button;
         }
+    }
+    const float tftX = (x - kScreenX) / 2, tftY = (y - kScreenY) / 2;
+    if (tftX >= 0 && tftX < TFT_WIDTH && tftY >= kTftButtonsY && tftY < TFT_HEIGHT) {
+        return (int)tftX / (TFT_WIDTH / 3) + (tftY >= kTftButtonsRow2Y ? 3 : 0);
     }
     return -1;
 }

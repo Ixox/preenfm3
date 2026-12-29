@@ -395,6 +395,14 @@ EditorInfo EditorJp8000::getInfo() const {
     return EditorInfo{"JT-8000", jt8000InfoLines};
 }
 
+const TftLogo* EditorJp8000::getLogo() const {
+#ifdef IMAGE_JT8000
+    return &jp8000Logo;
+#else
+    return nullptr;
+#endif
+}
+
 void EditorJp8000::displayEditorTitle() {
 #ifdef IMAGE_JT8000
     // 240x60 asset centred in the free title band (y=21..159).

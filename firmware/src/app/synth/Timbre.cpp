@@ -33,6 +33,7 @@
 // Engine state in RAM_D1.
 float midiNoteScale[2][NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d1")));
 TimbreSharedParams Timbre::sharedParams_[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
+Timbre::OriginalEngine Timbre::originalEngine_ __attribute__((section(".ram_d2")));
 #ifdef FX2_ENABLED
 // CPU-only, like the rest of the engine state: RAM_D1 has room for it now that
 // the plate reverb is gone, and RAM_D2B is left to the global reverb's buffers.
@@ -433,6 +434,24 @@ void Timbre::setEngine(SynthEngineType engine) {
     clampVoicesToEngineMax();
 }
 
+void Timbre::changeEngine(SynthEngineType engine) {
+    if (engine_ != engine) {
+        const uint8_t timbre = (uint8_t)(timbreNumber_ + 1);
+        // Leaving the original engine again: it may have been edited.
+        if (originalEngine_.timbre != timbre || originalEngine_.engine == (uint8_t)engine_) {
+            originalEngine_.params = sharedParams();
+            originalEngine_.engine = (uint8_t)engine_;
+            originalEngine_.timbre = timbre;
+        }
+    }
+    const bool back = engine_ != engine && originalEngine_.engine == (uint8_t)engine;
+    setEngine(engine);
+    if (back) {
+        sharedParams() = originalEngine_.params;
+        afterNewParamsLoad();
+    }
+}
+
 void Timbre::resetSharedSettings() {
     sharedParams().engineArp1 = preenMainPreset.engineArp1;
     sharedParams().engineArp2 = preenMainPreset.engineArp2;
@@ -465,6 +484,7 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
     sharedParams().effect2 = preenMainPreset.effect2;
 
     engineImpl_->loadDx7Patch(packedPatch);
+    presetReplaced();
 
     // Mirror the DX7 patch into the PFM3 preset so switching engines keeps the
     // sound. Resolved through SynthEngine so this links without PFM3.
@@ -1260,6 +1280,7 @@ bool Timbre::loadStorageBlob(const uint8_t* in, uint32_t size, SynthEngineType e
     // running while its params jump produces an unpleasant chirp (and the new
     // preset's envelopes would never release it).
     stopPlayingNow();
+    presetReplaced();
     return engineImpl_->loadStorageBlob(in, size, magic);
 }
 

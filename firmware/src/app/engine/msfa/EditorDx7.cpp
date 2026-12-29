@@ -383,10 +383,18 @@ void EditorDx7::drawAlgorithm() {
     tft_->drawAlgoTable(EditorDx7Algo::table(timbre()->getPatchMemory()[134]));
 }
 
+const TftLogo* EditorDx7::getLogo() const {
+#ifdef IMAGE_DX7
+    return &dx7Logo;
+#else
+    return nullptr;
+#endif
+}
+
 void EditorDx7::displayEditorTitle() {
 #ifdef IMAGE_DX7
-    // 240x52 asset centred in the free title band (y=21..159).
-    tft_->drawLogoAt(&dx7Logo, 0, 64);
+    // 240x104 asset centred in the free title band (y=21..159).
+    tft_->drawLogoAt(&dx7Logo, 0, 38);
 #else
     EditorEngine::displayEditorTitle();
 #endif

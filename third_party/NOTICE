@@ -40,6 +40,14 @@ doctest -- vendored under third_party/doctest
 - assets/909/{hh,ride,crash}.wav and tools/gen_drum_samples.py also come from
   X0X; see assets/909/README.txt for the sample credits.
 
+Plaits -- adapted in firmware/src/app/engine/drum909/drum808.c and drum808.h
+----------------------------------------------------------------------------
+- The TR-808 bass drum, snare and hats follow the models of Mutable
+  Instruments Plaits (pichenettes/eurorack, plaits/dsp/drums/), Copyright 2016
+  Emilie Gillet, MIT license. The code was rewritten in C for the preenFM3.
+- The MIT text is at the top of drum808.h. The changes and the other 808
+  drums, which do not come from Plaits, are GPL-3.0-or-later, Copyright 2026 Xavier Hosxe.
+
 Hexter -- vendored under firmware/src/app/engine/pfm3/hexter
 ------------------------------------------------------------
 - Hexter is Sean Bolton's DX7 patch loader, adapted for the PreenFM by

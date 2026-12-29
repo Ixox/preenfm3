@@ -364,6 +364,11 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
         // every engine carries one, edited from the shared "Reverb" page.
         fxBus->mixAdd(timbres_[timbre].getSampleBlock(), timbres_[timbre].sharedParams().reverbSend,
                       synthState_->mixerState_.reverbLevel_);
+        const float* reverbSend = timbres_[timbre].getReverbSendBlock();
+        if (reverbSend != nullptr) {
+            fxBus->mixAddMono(reverbSend, smoothVolume_[timbre] * TIMBRE_CHAIN_REF * outputTrim,
+                              synthState_->mixerState_.reverbLevel_);
+        }
     }
 
     // fxBus - mixing block process
@@ -618,6 +623,7 @@ void Synth::reclampSharedVoices(int changedTimbre) {
 void Synth::afterNewMixerLoad() {
 
     voicePool_.init();
+    Timbre::forgetOriginalEngine();
 
     // Set to 0 before rebuilding all voices/timbre relation
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
@@ -695,7 +701,7 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
         allNoteOff(timbre);
         break;
     case MIXER_VALUE_ENGINE:
-        timbres_[timbre].setEngine((SynthEngineType)((int)newValue));
+        timbres_[timbre].changeEngine((SynthEngineType)((int)newValue));
         allNoteOff(timbre);
         if (oldValue != newValue) {
             // Engines sharing a pool start small (PreenSamp takes one voice);

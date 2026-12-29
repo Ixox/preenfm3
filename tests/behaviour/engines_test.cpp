@@ -6,14 +6,17 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include <string>
 
 #include "AudioAnalysis.h"
 #include "FminiParams.h"
+#include "ScreenMixer.h"
 #include "Jp8000ParamTable.h"
 #include "Pfm3Param.h"
 #include "Synth.h"
 #include "SynthEngineFactory.h"
 #include "SynthHarness.h"
+#include "engine/drum909/Drum909Params.h"
 #include "engine/preensamp/PreenSampAnalysis.h"
 #include "engine/preensamp/PreenSampDefaultSample.h"
 #include "engine/preensamp/PreenSampParams.h"
@@ -23,6 +26,7 @@
 #include "record_input.h"
 
 extern Synth synth;
+extern ScreenMixer displayMixer;
 
 // The bass drum of the 909, a plain note for the others.
 static int testNote(SynthEngineType engine) {
@@ -2042,4 +2046,411 @@ TEST_CASE("JT8000: the delay time is right, up to 1200 ms") {
     h.render(3000);
     setJt(JP8000_P100, 1.0f);
     CHECK(jtEchoMs(h) == doctest::Approx(1200).epsilon(0.01));
+}
+
+// Drums and 808 parameters by number, as in drum909.h and drum808.h.
+enum { kBd = 0, kSd = 1, kLt = 2, kMt = 3, kHt = 4, kRs = 5, kCp = 6, kCh = 7, kOh = 8, kCr = 9, kRd = 10, kDrums = 11 };
+enum { k808Tune = 0, k808Decay = 1, k808Noise = 2 };
+
+static SynthEngine* drums() {
+    return SynthEngineFactory::get(SYNTH_ENGINE_DRUM909, 0);
+}
+
+static const Drum909Params& drumParams() {
+    return *(const Drum909Params*)drums()->getPatchMemory();
+}
+
+static void setDrum(int id, int context, int value) {
+    synthState.propagateNewEngineParamValueFromExternal(0, id, context, 0.0f, (float)value);
+}
+
+static void setModel(int drum, int model) {
+    setDrum(drum, DRUM909_CONTEXT_MODEL, model);
+}
+
+static std::vector<float> drumHit(SynthHarness& h, int note, double ms = 400, int velocity = 100) {
+    h.render(4000);
+    h.clearAudio();
+    h.noteOn(note, velocity);
+    h.render(ms);
+    h.noteOff(note);
+    return h.mono();
+}
+
+static float drumLevel(SynthHarness& h, int note, int velocity = 100) {
+    const std::vector<float> audio = drumHit(h, note, 200, velocity);
+    return rmsDb(audio.data(), audio.size());
+}
+
+static const int kDrumNotes[kDrums] = {36, 38, 41, 45, 48, 37, 39, 42, 46, 49, 51};
+
+static bool hasThirdModel(int drum) {
+    return drum >= kLt && drum <= kCp;
+}
+
+TEST_CASE("909/808: every 808 drum sounds, stops, and is as loud as the 909") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    for (int drum = 0; drum < kDrums; drum++) {
+        const int note = kDrumNotes[drum];
+        setModel(drum, 0);
+        const float level909 = drumLevel(h, note);
+        for (int model = 1; model <= (hasThirdModel(drum) ? 2 : 1); model++) {
+            CAPTURE(drum);
+            CAPTURE(model);
+            setModel(drum, model);
+            CHECK(drumParams().model[drum] == model);
+            CHECK(drumLevel(h, note) == doctest::Approx(level909).epsilon(0.2));
+            CHECK(drumLevel(h, note, 30) < drumLevel(h, note, 127) - 6.0f);
+            CHECK(h.allFinite());
+
+            h.render(4000);
+            CHECK(h.playingVoices() == 0);
+            h.clearAudio();
+            h.render(100);
+            CHECK(h.peak() == 0.0f);
+        }
+    }
+}
+
+TEST_CASE("909/808: going back to the 909 gives the same sound") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    setDrum(2, kBd, 40); // Decay of the 909
+    setModel(kBd, 1);
+    setDrum(k808Decay, DRUM909_CONTEXT_808 + kBd, 100);
+    CHECK(drumParams().pots[kBd][2] == 40);
+    CHECK(drumParams().pots808[kBd][k808Decay] == 100);
+    const std::vector<float> long808 = drumHit(h, 36, 800);
+    setModel(kBd, 0);
+    CHECK(drumParams().pots[kBd][2] == 40);
+    const std::vector<float> short909 = drumHit(h, 36, 800);
+    const size_t half = long808.size() / 2;
+    CHECK(rmsDb(&long808[half], half) > rmsDb(&short909[half], half) + 20.0f);
+}
+
+TEST_CASE("909/808: the pitch of the 808 bass drum, toms, congas and claves") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    setModel(kBd, 1);
+    setDrum(k808Decay, DRUM909_CONTEXT_808 + kBd, 100);
+    std::vector<float> audio = drumHit(h, 36, 900);
+    audio.erase(audio.begin(), audio.begin() + audio.size() / 3);
+    CHECK(measurePitch(audio, kSampleRate, 52.0) == doctest::Approx(52.0).epsilon(0.06));
+
+    static const struct {
+        int drum;
+        int model;
+        double hz;
+    } sounds[] = {{kLt, 1, 90}, {kMt, 1, 135}, {kHt, 1, 190}, {kLt, 2, 190}, {kMt, 2, 280}, {kHt, 2, 410}, {kRs, 2, 2500}};
+    for (const auto& sound : sounds) {
+        CAPTURE(sound.drum);
+        CAPTURE(sound.model);
+        setModel(sound.drum, sound.model);
+        setDrum(k808Decay, DRUM909_CONTEXT_808 + sound.drum, 127);
+        setDrum(k808Noise, DRUM909_CONTEXT_808 + sound.drum, 0);
+        audio = drumHit(h, kDrumNotes[sound.drum], 300);
+        audio.erase(audio.begin(), audio.begin() + audio.size() / 3);
+        CHECK(measurePitch(audio, kSampleRate, sound.hz) == doctest::Approx(sound.hz).epsilon(0.03));
+    }
+}
+
+TEST_CASE("909/808: the model is set drum by drum") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    const Drum909Params& p = drumParams();
+    for (int drum = 0; drum < kDrums; drum++) {
+        CAPTURE(drum);
+        setModel(drum, 9);
+        CHECK(p.model[drum] == (hasThirdModel(drum) ? 2 : 1));
+        for (int other = drum + 1; other < kDrums; other++) {
+            CHECK(p.model[other] == 0);
+        }
+    }
+    const Drum909Params before = p;
+    setModel(kDrums, 0); // no such drum
+    CHECK(memcmp(&p, &before, sizeof(before)) == 0);
+}
+
+TEST_CASE("909/808: the closed hat stops the open one, whatever their models") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    setDrum(k808Decay, DRUM909_CONTEXT_808 + kOh, 127);
+    setDrum(k808Decay, DRUM909_CONTEXT_808 + kCh, 0);
+    setDrum(0, kOh, 127); // Decay of the 909
+    setDrum(0, kCh, 0);
+    for (int models = 0; models < 4; models++) {
+        CAPTURE(models);
+        setModel(kOh, models & 1);
+        setModel(kCh, models >> 1);
+        const std::vector<float> open = drumHit(h, 46, 200);
+        h.noteOn(42);
+        h.render(100);
+        h.clearAudio();
+        h.render(50);
+        const std::vector<float> choked = h.mono();
+        CHECK(rmsDb(choked.data(), choked.size()) < rmsDb(open.data(), open.size()) - 30.0f);
+    }
+}
+
+TEST_CASE("909/808: the notes of the 808 percussions, silent on another model") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    static const struct {
+        int note;
+        int drum;
+        int model;
+    } notes[] = {{56, kRd, 1}, {62, kHt, 2}, {63, kMt, 2}, {64, kLt, 2}, {70, kCp, 2}, {75, kRs, 2}};
+    for (const auto& n : notes) {
+        CAPTURE(n.note);
+        for (int model = 0; model < n.model; model++) {
+            setModel(n.drum, model);
+            CHECK(drumLevel(h, n.note) <= kFloorDb);
+        }
+        setModel(n.drum, n.model);
+        CHECK(drumLevel(h, n.note) > -50.0f);
+        setModel(n.drum, 0);
+    }
+}
+
+TEST_CASE("909/808: a preset from before the 808 still loads, a new one keeps everything") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    TimbreSharedParams shared = synth.getTimbre(0)->sharedParams();
+    strcpy(shared.presetName, "Old kit");
+    const Drum909Params defaults = drumParams();
+
+    const uint32_t oldMagic = 0x44393039;
+    REQUIRE(drums()->getStorageNameOffset(oldMagic) == 132);
+    uint8_t blob[1019];
+    memset(blob, 0x5A, sizeof(blob)); // the slot holds anything after the preset
+    memcpy(blob, defaults.pots, 132);
+    blob[2] = 33;
+    memcpy(blob + 132, shared.presetName, 13);
+    memcpy(blob + 148, &shared, sizeof(shared));
+    for (int drum = 0; drum < kDrums; drum++) {
+        setModel(drum, 1);
+    }
+    setDrum(k808Tune, DRUM909_CONTEXT_808 + kBd, 1);
+    REQUIRE(drums()->loadStorageBlob(blob, sizeof(blob), oldMagic));
+    CHECK(drumParams().pots[kBd][2] == 33);
+    CHECK(memcmp(drumParams().model, defaults.model, sizeof(defaults.model)) == 0);
+    CHECK(memcmp(drumParams().pots808, defaults.pots808, sizeof(defaults.pots808)) == 0);
+
+    setModel(kSd, 1);
+    setModel(kLt, 2);
+    setDrum(k808Tune, DRUM909_CONTEXT_808 + kSd, 99);
+    const Drum909Params saved = drumParams();
+    const uint32_t magic = drums()->getStorageMagic();
+    CHECK(magic != oldMagic);
+    REQUIRE(drums()->getStorageBlob(blob, sizeof(blob), shared) > 0);
+    CHECK(strcmp((const char*)blob + drums()->getStorageNameOffset(magic), "Old kit") == 0);
+    drums()->initNewPreset();
+    CHECK(drumParams().model[kSd] == 0);
+    REQUIRE(drums()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(memcmp(&drumParams(), &saved, sizeof(saved)) == 0);
+
+    // Damaged values are brought back in range.
+    memset(blob, 0xFF, sizeof(Drum909Params));
+    REQUIRE(drums()->loadStorageBlob(blob, sizeof(blob), magic));
+    CHECK(drumParams().model[kLt] == 2);
+    CHECK(drumParams().model[kBd] == 1);
+    CHECK(drumParams().pots808[kBd][k808Tune] == 127);
+}
+
+// Reverb send of each drum, by its 909 parameter number.
+static const int kRevParam[kDrums] = {8, 7, 6, 6, 6, 4, 5, 5, 5, 5, 5};
+
+// Level of what is heard after the drums have stopped.
+static float reverbTail(SynthHarness& h, int note, double hitMs = 500) {
+    drumHit(h, note, hitMs);
+    h.clearAudio();
+    h.render(200);
+    const std::vector<float> tail = h.mono();
+    return rmsDb(tail.data(), tail.size());
+}
+
+TEST_CASE("909/808: the reverb of one drum only") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    synthState.mixerState_.reverbLevel_ = 1.0f;
+    // Decay of the long 909 drums: all have stopped before the tail is read.
+    static const int decays[][2] = {{kBd, 2}, {kLt, 1}, {kMt, 1}, {kHt, 1}, {kCr, 2}, {kRd, 2}};
+    for (const auto& decay : decays) {
+        setDrum(decay[1], decay[0], 20);
+    }
+    for (int model = 0; model <= 2; model++) {
+        for (int drum = 0; drum < kDrums; drum++) {
+            if (model == 2 && !hasThirdModel(drum)) {
+                continue;
+            }
+            CAPTURE(model);
+            CAPTURE(drum);
+            const int other = drum == kRs ? kCh : kRs;
+            setModel(drum, model);
+            setModel(other, 0);
+            setDrum(k808Decay, DRUM909_CONTEXT_808 + drum, 30);
+            CHECK(reverbTail(h, kDrumNotes[drum]) <= kFloorDb);
+            setDrum(kRevParam[drum], drum, 127);
+            CHECK(reverbTail(h, kDrumNotes[drum]) > kFloorDb + 2.0f);
+            CHECK(reverbTail(h, kDrumNotes[other]) <= kFloorDb);
+            CHECK(h.allFinite());
+
+            // Asleep at once when the last send is back to 0.
+            setDrum(kRevParam[drum], drum, 0);
+            CHECK(reverbTail(h, kDrumNotes[drum]) <= kFloorDb);
+            setModel(drum, 0);
+        }
+    }
+}
+
+TEST_CASE("909/808: the reverb send of a drum follows the volume, and is saved") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DRUM909);
+    synthState.mixerState_.reverbLevel_ = 1.0f;
+    setDrum(kRevParam[kCp], kCp, 127);
+    const float loud = reverbTail(h, 39);
+    h.setMixerValue(0, MIXER_VALUE_VOLUME, synthState.mixerState_.instrumentState_[0].volume - 12.0f);
+    CHECK(reverbTail(h, 39) == doctest::Approx(loud - 12.0f).epsilon(0.05));
+
+    TimbreSharedParams shared = synth.getTimbre(0)->sharedParams();
+    uint8_t blob[1019];
+    REQUIRE(drums()->getStorageBlob(blob, sizeof(blob), shared) > 0);
+    drums()->initNewPreset();
+    h.render(10);
+    CHECK(drums()->getReverbSendBlock() == nullptr);
+    REQUIRE(drums()->loadStorageBlob(blob, sizeof(blob), drums()->getStorageMagic()));
+    h.render(10);
+    CHECK(drums()->getReverbSendBlock() != nullptr);
+}
+
+// As the Engine page of the Mixer does.
+static void changeEngine(int timbre, SynthEngineType engine) {
+    MixerInstrumentState& instrument = synthState.mixerState_.instrumentState_[timbre];
+    const uint8_t old = instrument.engine;
+    instrument.engine = (uint8_t)engine;
+    synthState.propagateNewMixerValue(MIXER_VALUE_ENGINE, (uint8_t)timbre, old, (float)engine);
+}
+
+static std::string soundName(int timbre) {
+    return synthState.getTimbreName(timbre);
+}
+
+// A named sound, with an arpeggiator and an effect.
+static void prepareSound(SynthHarness& h, int timbre, SynthEngineType engine, const char* name) {
+    h.setEngine(timbre, engine);
+    synth.getTimbre(timbre)->setPresetName(name);
+    h.setCommonParam(timbre, SHARED_PARAM_ARP_CLOCK, 1);
+    h.setCommonParam(timbre, SHARED_PARAM_EFFECT1_PARAM1, 0.25f);
+    synth.getTimbre(timbre)->sharedParams().reverbSend = 0.5f;
+}
+
+static bool hasSettings(int timbre) {
+    const TimbreSharedParams& shared = synth.getTimbre(timbre)->sharedParams();
+    return shared.engineArp1.clock == 1 && shared.effect1.param1 == 0.25f && shared.reverbSend == 0.5f;
+}
+
+TEST_CASE("engine change: the original engine gets its name and settings back") {
+    SynthHarness h;
+    prepareSound(h, 0, SYNTH_ENGINE_PFM3, "My sound");
+    REQUIRE(hasSettings(0));
+    changeEngine(0, SYNTH_ENGINE_DRUM909);
+    CHECK(soundName(0) == "New R909");
+    CHECK_FALSE(hasSettings(0));
+    changeEngine(0, SYNTH_ENGINE_DX7);
+    CHECK(soundName(0) == "New YDX7");
+    changeEngine(0, SYNTH_ENGINE_PFM3);
+    CHECK(soundName(0) == "My sound");
+    CHECK(hasSettings(0));
+
+    // Edited after coming back: the last version is remembered.
+    synth.getTimbre(0)->setPresetName("Edited");
+    changeEngine(0, SYNTH_ENGINE_DX7);
+    changeEngine(0, SYNTH_ENGINE_PFM3);
+    CHECK(soundName(0) == "Edited");
+    CHECK(hasSettings(0));
+    h.noteOn(60);
+    h.render(200);
+    CHECK(h.peak() > 0.01f);
+    CHECK(h.allFinite());
+}
+
+TEST_CASE("engine change: only the last instrument is remembered") {
+    SynthHarness h;
+    prepareSound(h, 0, SYNTH_ENGINE_PFM3, "First");
+    prepareSound(h, 1, SYNTH_ENGINE_PFM3, "Second");
+    changeEngine(0, SYNTH_ENGINE_DRUM909);
+    changeEngine(1, SYNTH_ENGINE_DRUM909);
+    changeEngine(0, SYNTH_ENGINE_PFM3);
+    CHECK(soundName(0) == "New PFM3");
+    CHECK_FALSE(hasSettings(0));
+    // The change above took the place of the instrument 2.
+    changeEngine(1, SYNTH_ENGINE_PFM3);
+    CHECK(soundName(1) == "New PFM3");
+}
+
+TEST_CASE("engine change: a loaded preset is the new original") {
+    SynthHarness h;
+    Timbre* timbre = synth.getTimbre(0);
+    prepareSound(h, 0, SYNTH_ENGINE_DRUM909, "My kit");
+    static uint8_t blob[4096];
+    const uint32_t magic = timbre->getStorageMagic();
+    const uint32_t size = timbre->getStorageBlob(blob, sizeof(blob));
+    REQUIRE(size > 0);
+
+    prepareSound(h, 0, SYNTH_ENGINE_PFM3, "My sound");
+    changeEngine(0, SYNTH_ENGINE_DRUM909);
+    REQUIRE(timbre->loadStorageBlob(blob, size, magic));
+    CHECK(soundName(0) == "My kit");
+    changeEngine(0, SYNTH_ENGINE_PFM3);
+    CHECK(soundName(0) == "New PFM3");
+    changeEngine(0, SYNTH_ENGINE_DRUM909);
+    CHECK(soundName(0) == "My kit");
+    CHECK(hasSettings(0));
+}
+
+TEST_CASE("Mixer: the logo of the engine covers the three rows next to the instrument") {
+    SynthHarness h;
+    synthState.buttonPressed(BUTTON_SWITCH_MIXER);
+    synthState.buttonPressed(BUTTON_SWITCH_2);
+    auto covered = [&]() {
+        int rows = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            rows |= displayMixer.isUnderLogo(t) ? 1 << t : 0;
+        }
+        return rows;
+    };
+    REQUIRE(displayMixer.isEnginePage());
+    CHECK(covered() == 0);
+    const int expected[NUMBER_OF_TIMBRES] = {0x0e, 0x1c, 0x38, 0x07, 0x0e, 0x1c};
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CAPTURE(t);
+        const uint8_t before = synthState.mixerState_.instrumentState_[t].engine;
+        synthState.encoderTurned(t, 1);
+        if (synthState.mixerState_.instrumentState_[t].engine == before) {
+            synthState.encoderTurned(t, -1);
+        }
+        REQUIRE(synthState.mixerState_.instrumentState_[t].engine != before);
+        CHECK(covered() == expected[t]);
+        Rect rect;
+        CHECK(displayMixer.getMeterGeometry(t, rect));
+        CHECK_FALSE(displayMixer.getMeterGeometry(t < 3 ? t + 1 : t - 1, rect));
+    }
+    // About one second.
+    for (int i = 0; i < 4; i++) {
+        displayMixer.slowTick();
+        CHECK(covered() != 0);
+    }
+    displayMixer.slowTick();
+    CHECK(covered() == 0);
+
+    // A button removes it.
+    const uint8_t engine = synthState.mixerState_.instrumentState_[0].engine;
+    synthState.encoderTurned(0, 1);
+    if (synthState.mixerState_.instrumentState_[0].engine == engine) {
+        synthState.encoderTurned(0, -1);
+    }
+    CHECK(covered() != 0);
+    synthState.buttonPressed(BUTTON_SWITCH_2);
+    CHECK(covered() == 0);
 }

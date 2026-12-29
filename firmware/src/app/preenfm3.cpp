@@ -204,6 +204,7 @@ void preenfm3Loop() {
 
     // Always process actions if any from the encoders and button
     encoders.processActions();
+    displaySequencer.setHeldButton(encoders.getHeldButton());
 
     // Slow UI/menu tick: countdowns (highlight and value flashes, temporary
     // menu), the SD Load gauge and the recorder status. Purely cosmetic timing,

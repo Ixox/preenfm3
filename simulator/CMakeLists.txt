@@ -36,5 +36,8 @@ target_include_directories(preenfm3_simulator PRIVATE
     ${ROOT}/preen_lib/src/leds
 )
 target_compile_options(preenfm3_simulator PRIVATE ${PRE_ENFM3_OPT_FLAGS} -Wall)
-target_compile_definitions(preenfm3_simulator PRIVATE DEFAULT_SD_FOLDER="${CMAKE_CURRENT_SOURCE_DIR}/sdcard")
+target_compile_definitions(preenfm3_simulator PRIVATE
+    DEFAULT_SD_FOLDER="${CMAKE_CURRENT_SOURCE_DIR}/sdcard"
+    PANEL_FOLDER="${CMAKE_CURRENT_SOURCE_DIR}"
+)
 target_link_libraries(preenfm3_simulator PRIVATE preenfm3_firmware ${SDL3_LIBRARY} ${ALSA_LIBRARY})

@@ -24,6 +24,10 @@ static EditorEngine* drum909EditorFactory() {
 
 static const PresetMagicInfo drum909Magics[] = {
     {
+        DRUM909_PRESET_MAGIC_V2,
+        SYNTH_ENGINE_DRUM909,
+    },
+    {
         DRUM909_PRESET_MAGIC,
         SYNTH_ENGINE_DRUM909,
     },
@@ -33,7 +37,7 @@ extern const EngineDescriptor drum909EngineDescriptor = {
     SYNTH_ENGINE_DRUM909,
     "R909",
     drum909Magics,
-    1,
+    2,
     0,
     0,
     drum909EngineFor,

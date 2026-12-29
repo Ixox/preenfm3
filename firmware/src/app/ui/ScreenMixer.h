@@ -76,7 +76,10 @@ public:
     bool isGlobalPage();
     // All, Inst, Midi and Scala: one row per instrument.
     bool isRowPage();
+    bool isEnginePage();
     void drawInstrumentNumber(int timbre, bool playing);
+    // The logo of the engine just selected covers this row.
+    bool isUnderLogo(int timbre) const;
     void refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus);
     void slowTick();
     void newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, float newValue, int& refreshStatus);
@@ -108,6 +111,13 @@ public:
     }
 
 private:
+    void showEngineLogo(int timbre);
+    void hideEngineLogo();
+    void drawLogoLines();
+    TFT_COLOR getNumberBackground(int timbre) const;
+    TFT_COLOR getGapColor(int timbre) const;
+    void drawSelectedFrame(int timbre, int y, int height);
+    int getLogoFirstRow() const;
     void refreshMixerRowGlobalOptions(int page, int row);
     void editValue(int instrument, const Pfm3MixerButtonStateParam* buttonStateParam, uint8_t mixerValueType, int ticks);
     void drawMixRow(int timbre, int currentTimbre);
@@ -139,6 +149,10 @@ private:
     bool reverbParamVisible_;
     // Mix page: the setting listed for the six instruments, per state.
     uint8_t mixColumn_[2];
+    // Logo of the engine selected on the Engine page.
+    uint8_t logoTicks_;
+    uint8_t logoTimbre_;    // whose engine changed
+    uint8_t logoSelected_;  // selected instrument when it appeared
 };
 
 #endif

@@ -47,7 +47,7 @@ Dfl -> Load Save Delete
 
 Preset -> Load Save DX7  Rand
 
-Seq -> Load Save Dfl
+Seq -> Load Save Dfl New
 Dfl -> Load Save Delete
 
  */
@@ -146,8 +146,8 @@ const struct MenuItem allMenus[]  = {
                 MENU_SEQUENCER,
                 "Seq",
                 MENUTYPE_WITHSUBMENU,
-                3,
-                { MENU_SEQUENCER_LOAD_SELECT, MENU_SEQUENCER_SAVE_SELECT, MENU_DEFAULT_SEQUENCER}
+                4,
+                { MENU_SEQUENCER_LOAD_SELECT, MENU_SEQUENCER_SAVE_SELECT, MENU_DEFAULT_SEQUENCER, MENU_SEQUENCER_NEW}
         },
         {
                 MENU_SEQUENCER_SAVE_SELECT,
@@ -168,6 +168,13 @@ const struct MenuItem allMenus[]  = {
                 "Load",
                 MENUTYPE_FILESELECT_LOAD,
                 NUMBEROFPREENFMSEQUENCES,
+                {MENU_DONE}
+        },
+        {
+                MENU_SEQUENCER_NEW,
+                "New",
+                MENUTYPE_CONFIRM,
+                1,
                 {MENU_DONE}
         },
         // == DEFAULT MIXER

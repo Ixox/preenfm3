@@ -142,8 +142,8 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_YELLOW] = reducedColor(0xffff00);
     tftPalette[COLOR_YELLOW_LIGHT] = reducedColor(0xffffa0);
 
-    tftPalette[COLOR_GREEN_VERY_DARK] = reducedColor(0x145226);
-    tftPalette[COLOR_GREEN_DARK] = reducedColor(0x246036);
+    tftPalette[COLOR_GREEN_VERY_DARK] = reducedColor(0x10302a);
+    tftPalette[COLOR_GREEN_DARK] = reducedColor(0x1c4a3a);
     tftPalette[COLOR_GREEN] = reducedColor(0x40ca64);
     tftPalette[COLOR_GREEN_LIGHT] = reducedColor(0x70f994);
     tftPalette[COLOR_MUTED_TEAL] = reducedColor(0x81b2ac);

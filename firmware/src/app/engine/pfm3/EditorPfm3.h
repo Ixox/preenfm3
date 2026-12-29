@@ -37,6 +37,7 @@ public:
     SynthEngineType getEngineType() const override;
     const char* getTitleText() const override;
     void displayEditorTitle() override;
+    const TftLogo* getLogo() const override;
     const struct EditorMenu* getEngineMenu(int page) const override;
     int getCommonPage(int page) const override;
     void drawAlgorithm() override;

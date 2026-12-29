@@ -516,6 +516,23 @@ void FxBus::mixAdd(float* inStereo, float send, float reverbLevel) {
 }
 
 /**
+ * add a mono block whose sends are already applied
+ */
+void FxBus::mixAddMono(const float* inMono, float volume, float reverbLevel) {
+    const float level = -0.0625f * reverbLevel;
+
+    // Without the volume: an instrument turned down keeps its tail
+    totalSent_ += level;
+
+    sample_ = getSampleBlock();
+    for (int s = 0; s < BLOCK_SIZE; s++) {
+        const float in = inMono[s] * volume * level;
+        *(sample_++) += in;
+        *(sample_++) += in;
+    }
+}
+
+/**
  * process fx on bus mix
  */
 void FxBus::processBlock(int32_t* outBuff) {

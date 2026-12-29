@@ -18,6 +18,7 @@
 #include "ScreenMenu.h"
 #include "PersistenceMagic.h"
 #include "PreenFMFileType.h"
+#include "Sequencer.h"
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
@@ -27,6 +28,7 @@
 #include "version.h"
 
 extern int getLength(const char* str);
+extern Sequencer sequencer;
 
 struct TimbreBackup {
     SynthEngineType engine;
@@ -115,6 +117,8 @@ static const char* statusDoneMessage(MenuState state) {
         return "Mixer loaded";
     case MENU_SEQUENCER_LOAD_SELECT:
         return "Sequence loaded";
+    case MENU_SEQUENCER_NEW:
+        return "New sequence";
     case MENU_PRESET_NEW:
         return "New preset";
     case MENU_CONFIG_SETTINGS:
@@ -278,7 +282,7 @@ static const char* menuDescription(MenuState state) {
     case MENU_PRESET:
         return "Sounds of one instrument";
     case MENU_SEQUENCER:
-        return "Load, save, boot seq";
+        return "Load, save, boot, new";
     case MENU_SD:
         return "Create, rename";
     case MENU_CONFIG_SETTINGS:
@@ -303,6 +307,8 @@ static const char* menuDescription(MenuState state) {
         return "Load a sequence";
     case MENU_SEQUENCER_SAVE_SELECT:
         return "Save the sequence";
+    case MENU_SEQUENCER_NEW:
+        return "Clear all sequences";
     case MENU_DEFAULT_SEQUENCER:
         return "Seq loaded at startup";
     case MENU_DEFAULT_MIXER_LOAD:
@@ -1378,6 +1384,10 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
         case MENU_DEFAULT_SEQUENCER_LOAD:
             synthState_->getStorage()->getSequenceBank()->loadDefaultSequence();
             break;
+        case MENU_SEQUENCER_NEW:
+            sequencer.newSequence();
+            synthState_->updateInstrumentLeds();
+            break;
         case MENU_PRESET_NEW:
             synthState_->initNewPreset(currentTimbre);
             break;
@@ -1767,6 +1777,9 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
         break;
     case MENU_DEFAULT_SEQUENCER_DELETE:
         drawConfirmBox(tft_, "Clear startup seq?", nullptr, "The preenFM will start", "without a startup seq.");
+        break;
+    case MENU_SEQUENCER_NEW:
+        drawConfirmBox(tft_, "New sequence?", synthState_->getSequenceName(), "All 32 sequences and", "patterns are cleared.");
         break;
     case MENU_PRESET_NEW:
         drawConfirmBox(tft_, "Start from scratch?", synthState_->getTimbre(synthState_->getCurrentTimbre())->getPresetName(),

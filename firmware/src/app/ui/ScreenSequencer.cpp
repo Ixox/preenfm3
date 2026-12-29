@@ -76,6 +76,7 @@ ScreenSequencer::ScreenSequencer() {
     editState_ = 0;
     grooveBottom_ = 0;
     editAltMode_ = 0;
+    shownSequence_ = 0;
     stepSize_ = 1;
     stepCursor_ = 0;
     stepRedrawSequenceIndex_ = 0;
@@ -97,6 +98,23 @@ ScreenSequencer::ScreenSequencer() {
     pendingDraw_ = 0;
     pendingFirstStep_ = 0;
     pendingLastStep_ = 0;
+    drum_ = 0;
+    drawnDrum_ = 0;
+    drumGridKey_ = 0;
+    drumDirtyLanes_ = 0;
+    stepMenu_ = STEP_MENU_NONE;
+    menuDrum_ = 0;
+    menuStep_ = 0;
+    actionAmount_ = 0;
+    actionBoxes_ = false;
+    actionEdit_ = false;
+    heldButton_ = -1;
+    heldLabels_ = 0;
+    beatBlocks_ = 0;
+    heldSince_ = 0;
+    popupY_ = SEQ_POPUP_Y;
+    helpSecondPage_ = false;
+    actionSeed_ = 0;
 }
 
 // Drawing requested from an interrupt, done by mainLoopTask().
@@ -138,13 +156,7 @@ void ScreenSequencer::refresh(int startRefreshStatus, int endRefreshStatus) {
 
 void ScreenSequencer::mainLoopTask() {
     if (unlikely(popupText_[0] != 0) && visible() && *refreshStatusP_ == 0) {
-        uint8_t length = 0;
-        while (popupText_[length] != 0) {
-            length++;
-        }
-        drawPopupBox(SEQ_COLOR_ON, popupText_, length, 76);
-        popupText_[0] = 0;
-        popupTicks_ = 4;
+        drawPendingPopup();
     }
     // The header follows pattern, loop and swing changes, wherever they come from.
     if (visible() && seqPage_ != SEQ_PAGE_HELP && *refreshStatusP_ == 0 && tft_->getNumberOfPendingActions() < 100) {
@@ -153,6 +165,9 @@ void ScreenSequencer::mainLoopTask() {
             headerKey_ = key;
             drawHeaderClock();
             drawHeaderPattern();
+        }
+        if (unlikely(beatBlocks() != beatBlocks_)) {
+            displayBeat();
         }
     }
     if (likely(pendingDraw_ == 0)) {
@@ -226,9 +241,12 @@ void ScreenSequencer::muteChanged() {
 void ScreenSequencer::newTimbre(int instrument, int& refreshStatus, int& endRefreshStatus) {
     // Exclusive recording follows the selected instrument.
     sequencer_->followRecording((uint8_t)instrument);
+    shownSequence_ = sequencer_->getInstrumentStepSeq(instrument);
     if (seqPage_ == SEQ_PAGE_STEPS) {
+        // A popup of the page closes: its buttons are drawn again too.
+        endRefreshStatus = (stepMenu_ != STEP_MENU_NONE || refreshStatus != 0) ? 0 : 7;
         refreshStatus = 16;
-        endRefreshStatus = 7;
+        stepMenu_ = STEP_MENU_NONE;
     } else {
         refreshStatus = 21;
         endRefreshStatus = 0;
@@ -301,16 +319,14 @@ void ScreenSequencer::refreshTrackByStep(int instrument, int& refreshStatus, int
         // on the rows instead: no cells, only the name of the state.
         if (trackState_ == 0) {
             for (int i = 0; i < 3; i++) {
-                tft_->fillArea(cellX(i) + SEQ_EDIT_BOX_DX, SEQ_READOUT_LABEL_Y + SEQ_EDIT_BOX_DY, SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H,
+                tft_->fillArea(SEQ_STEP_BOX_X + i * SEQ_STEP_BOX_DX, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H,
                                COLOR_BLUE_VERY_DARK);
             }
         } else {
-            const int top = SEQ_READOUT_LABEL_Y + SEQ_EDIT_BOX_DY;
             const int length = 4;
-            tft_->fillArea(cellX(0) + SEQ_EDIT_BOX_DX, top, 2 * SEQ_EDIT_COLUMN_DX + SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H, SEQ_COLOR_BG);
-            // Centred on the middle cell.
-            tft_->setCursorInPixel(cellX(1) + (SEQ_EDIT_VALUE_W - length * Font_Large.stepX) / 2,
-                                   top + (SEQ_EDIT_BOX_H - Font_Large.height) / 2);
+            tft_->fillArea(SEQ_BODY_X, SEQ_STEP_BOTTOM_Y, SEQ_BODY_W, SEQ_STEP_BOX_H, SEQ_COLOR_BG);
+            tft_->setCursorInPixel((SEQ_SCREEN_W - length * Font_Large.stepX) / 2,
+                                   SEQ_STEP_BOTTOM_Y + (SEQ_STEP_BOX_H - Font_Large.height) / 2);
             tft_->print(trackState_ == 1 ? "SOLO" : "MUTE", SEQ_COLOR_ACCENT, SEQ_COLOR_BG);
         }
         break;
@@ -326,16 +342,28 @@ void ScreenSequencer::refreshTrackByStep(int instrument, int& refreshStatus, int
 }
 
 void ScreenSequencer::drawTrackRow(int instrument, int inst) {
-    int rowY = SEQ_TRACK_TOP + inst * SEQ_TRACK_ROW_PITCH;
+    const int rowY = SEQ_TRACK_TOP + inst * SEQ_TRACK_ROW_PITCH;
+    const int rowH = SEQ_TRACK_ROW_PITCH;
     bool muted = !sequencer_->isInstrumentAudible(inst);
     bool current = (inst == instrument);
 
-    tft_->fillArea(SEQ_BODY_X, rowY, SEQ_BODY_W, SEQ_TRACK_ROW_PITCH, SEQ_COLOR_BG);
+    tft_->fillArea(SEQ_BODY_X, rowY, SEQ_BODY_W, rowH, SEQ_COLOR_BG);
     tft_->setCharBackgroundColor(SEQ_COLOR_BG);
 
     // Black number on the instrument's colour, gray on dark gray when silenced.
     const TFT_COLOR numberBackground = muted ? COLOR_GRAY_DARK : (TFT_COLOR)(COLOR_INSTRUMENT_1 + inst);
-    tft_->fillArea(SEQ_TRACK_NUM_X - 3, rowY + 1, 16, SEQ_TRACK_ROW_PITCH - 2, numberBackground);
+    // The last line of a row is a gap. The number and the frame of the selected
+    // instrument also cover the gaps above and below them.
+    const TFT_COLOR frameColor =
+        sequencer_->isInstrumentAudible(instrument) ? (TFT_COLOR)(COLOR_INSTRUMENT_1 + instrument) : COLOR_GRAY;
+    if (current) {
+        tft_->fillArea(SEQ_TRACK_NUM_X - 3, rowY - 1, 16, rowH + 1, numberBackground);
+    } else {
+        tft_->fillArea(SEQ_TRACK_NUM_X - 3, rowY, 16, rowH - 1, numberBackground);
+    }
+    if (inst + 1 == instrument) {
+        tft_->fillArea(SEQ_BODY_X, rowY + rowH - 1, SEQ_BODY_W, 1, frameColor);
+    }
     tft_->setCharBackgroundColor(numberBackground);
     tft_->setCharColor(muted ? COLOR_GRAY : COLOR_BLACK);
     tft_->setCursorInPixel(SEQ_TRACK_NUM_X + 1, rowY + SEQ_TRACK_NUM_DY);
@@ -375,6 +403,13 @@ void ScreenSequencer::drawTrackRow(int instrument, int inst) {
         drawTimbreMeter(tft_, synthState_, inst, meterRect, MeterColors{}, true);
     }
 
+    if (current) {
+        // Frame of the selected instrument, closed on the left by the number.
+        tft_->fillArea(SEQ_BODY_X, rowY - 1, SEQ_BODY_W, 1, frameColor);
+        tft_->fillArea(SEQ_BODY_X, rowY + rowH - 1, SEQ_BODY_W, 1, frameColor);
+        tft_->fillArea(SEQ_BODY_X + SEQ_BODY_W - 1, rowY, 1, rowH, frameColor);
+    }
+
     if (current && trackState_ == 0) {
         drawTrackCells(inst);
     }
@@ -387,11 +422,10 @@ void ScreenSequencer::drawTrackStrip(int inst) {
     int stepsPerColumn = sequencer_->getInstrumentResolution(inst) / 8;
     int length = sequencer_->getInstrumentLength(inst);
     bool muted = !sequencer_->isInstrumentAudible(inst);
-    int top = SEQ_TRACK_TOP + inst * SEQ_TRACK_ROW_PITCH + SEQ_TRACK_STRIP_DY;
+    const int top = SEQ_TRACK_TOP + inst * SEQ_TRACK_ROW_PITCH + SEQ_TRACK_STRIP_DY;
 
     const int frameW = SEQ_TRACK_STRIP_COLS * SEQ_TRACK_STRIP_COL_W + 2;
-    // The frame of the selected instrument is brighter.
-    const TFT_COLOR frameColor = inst == synthState_->getCurrentTimbre() ? COLOR_GRAY : SEQ_COLOR_BORDER;
+    const TFT_COLOR frameColor = SEQ_COLOR_BORDER;
     tft_->fillArea(SEQ_TRACK_STRIP_X - 1, top - 1, frameW, 1, frameColor);
     tft_->fillArea(SEQ_TRACK_STRIP_X - 1, top + SEQ_TRACK_STRIP_H, frameW, 1, frameColor);
     tft_->fillArea(SEQ_TRACK_STRIP_X - 1, top, 1, SEQ_TRACK_STRIP_H, frameColor);
@@ -402,11 +436,22 @@ void ScreenSequencer::drawTrackStrip(int inst) {
         tft_->fillArea(SEQ_TRACK_STRIP_X + bar * 8 * SEQ_TRACK_STRIP_COL_W - 1, top, 1, SEQ_TRACK_STRIP_H, SEQ_COLOR_BORDER);
     }
 
+    const bool drums = sequencer_->isDrumSequence(inst);
     for (int col = 0; col < SEQ_TRACK_STRIP_COLS; col++) {
         int step = col * stepsPerColumn;
         int velocity = -1;
         for (int k = 0; k < stepsPerColumn; k++) {
             const StepSeqValue& value = sequence[(step + k) % length];
+            if (drums) {
+                // The loudest drum.
+                DrumHit hit;
+                for (int d = 0; d < DRUM_STEP_MAX_DRUMS; d++) {
+                    if (drumStepGet(value.full, d, hit) && drumLevelToVelocity(hit.level) > velocity) {
+                        velocity = drumLevelToVelocity(hit.level);
+                    }
+                }
+                continue;
+            }
             if (value.values[3] != 0 && value.values[2] > velocity) {
                 velocity = value.values[2];
             }
@@ -417,7 +462,7 @@ void ScreenSequencer::drawTrackStrip(int inst) {
         int height = 2 + velocity * (SEQ_TRACK_STRIP_H - 2) / 127;
         int next = (step + stepsPerColumn) % length;
         // A tied note has no gap before its next column.
-        int width = (next != 0 && stepTiedToPrevious(sequence, next)) ? SEQ_TRACK_STRIP_COL_W : SEQ_TRACK_STRIP_COL_W - 1;
+        int width = (!drums && next != 0 && stepTiedToPrevious(sequence, next)) ? SEQ_TRACK_STRIP_COL_W : SEQ_TRACK_STRIP_COL_W - 1;
         TFT_COLOR color = muted ? SEQ_COLOR_TEXT_DISABLED : (step < length ? SEQ_COLOR_STEP_NOTE : COLOR_BLUE_DARK);
         tft_->fillArea(SEQ_TRACK_STRIP_X + col * SEQ_TRACK_STRIP_COL_W, top + SEQ_TRACK_STRIP_H - height, width, height, color);
     }
@@ -565,29 +610,42 @@ void ScreenSequencer::drawHeaderPattern() {
                    encoders ? COLOR_BLUE_VERY_DARK : SEQ_COLOR_BG, true);
 }
 
+// Steps page without its grid.
+void ScreenSequencer::drawStepFrame(int instrument) {
+    tft_->pauseRefresh();
+    tft_->fillArea(SEQ_BODY_X, SEQ_BODY_Y, SEQ_BODY_W, SEQ_BODY_H, SEQ_COLOR_BG);
+
+    // Which instrument is edited: a strip of its colour left of the bars and a
+    // frame around them, gray when muted. Same margin to the boxes above and below.
+    const TFT_COLOR instrumentColor =
+        !sequencer_->isInstrumentAudible(instrument) ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + instrument);
+    const int barTop = SEQ_STEP_TOP_Y + SEQ_STEP_BOX_H + 2;
+    const int barHeight = SEQ_STEP_BOTTOM_Y - 2 - barTop;
+    const int frameRight = SEQ_BODY_X + SEQ_BODY_W;
+    tft_->fillArea(0, barTop, SEQ_STEP_BAR_W, barHeight, instrumentColor);
+    tft_->fillArea(0, barTop, frameRight, 1, instrumentColor);
+    tft_->fillArea(0, barTop + barHeight - 1, frameRight, 1, instrumentColor);
+    tft_->fillArea(frameRight - 1, barTop, 1, barHeight, instrumentColor);
+    // The boxes: drawStepPosition() and drawStepReadout() fill them.
+    for (int i = 0; i < 3; i++) {
+        const int x = SEQ_STEP_BOX_X + i * SEQ_STEP_BOX_DX;
+        tft_->fillArea(x, SEQ_STEP_TOP_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
+        tft_->fillArea(x, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
+    }
+}
+
 void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshStatus, int& endRefreshStatus) {
+    if (isDrumPage()) {
+        refreshDrumsByStep(instrument, refreshStatus);
+        return;
+    }
     int bars = sequencer_->getNumberOfBars(instrument);
 
     switch (refreshStatus) {
     case 16: {
-        tft_->pauseRefresh();
-        tft_->fillArea(SEQ_BODY_X, SEQ_BODY_Y, SEQ_BODY_W, SEQ_BODY_H, SEQ_COLOR_BG);
-
+        drawStepFrame(instrument);
         for (int r = 0; r < bars; r++) {
             drawRowFrame(instrument, r);
-        }
-        // Which instrument is edited: a strip of its colour left of the bars,
-        // gray when muted. Same margin to the boxes above and below.
-        const TFT_COLOR instrumentColor =
-            !sequencer_->isInstrumentAudible(instrument) ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + instrument);
-        const int barTop = SEQ_STEP_TOP_Y + SEQ_STEP_BOX_H + 4;
-        const int barHeight = SEQ_STEP_BOTTOM_Y - 4 - barTop;
-        tft_->fillArea(0, barTop, SEQ_STEP_BAR_W, barHeight, instrumentColor);
-        // The boxes: drawStepPosition() and drawStepReadout() fill them.
-        for (int i = 0; i < 3; i++) {
-            const int x = SEQ_STEP_BOX_X + i * SEQ_STEP_BOX_DX;
-            tft_->fillArea(x, SEQ_STEP_TOP_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
-            tft_->fillArea(x, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
         }
         break;
     }
@@ -624,6 +682,7 @@ void ScreenSequencer::refreshStepSequencerByStep(int instrument, int& refreshSta
         playheadStep_ = (sequencer_->getPrecount() > 0) ? -1 : sequencer_->getCurrentStep(instrument);
         drawCursorColumn(stepCursor_);
         drawPlayheadColumn(playheadStep_);
+        drawStepPopups();
         break;
     }
     }
@@ -976,7 +1035,7 @@ void ScreenSequencer::drawSeqValue(int instrument, int encoder) {
         return;
     }
     int topRow1Y = SEQ_EDIT_TOP_HEADER_Y + SEQ_EDIT_ROW_HEADER_ROW1_DY;
-    int seq = sequencer_->getInstrumentStepSeq(instrument);
+    int seq = shownSequence_;
 
     switch (encoder) {
     case 0:
@@ -990,6 +1049,9 @@ void ScreenSequencer::drawSeqValue(int instrument, int encoder) {
     }
     case 2:
         redrawCellValue(tft_, cellX(2), topRow1Y, sequencer_->getSequenceResolution(seq) == 32 ? "32/bar" : "16/bar");
+        break;
+    case 3:
+        redrawCellValue(tft_, cellX(0), topRow1Y + SEQ_EDIT_ROW_ROW1_ROW2_DY, sequencer_->isDrumSequence(instrument, seq) ? "Drums" : "Notes");
         break;
     default:
         break;
@@ -1078,18 +1140,20 @@ void ScreenSequencer::drawSeqPage(int instrument, bool bottom) {
     int row2Y = row1Y + SEQ_EDIT_ROW_ROW1_ROW2_DY;
 
     if (!bottom) {
-        int seq = sequencer_->getInstrumentStepSeq(instrument);
+        int seq = shownSequence_;
         char buf[12];
         drawBlock(tft_, headerY, "Sequence", active);
         drawCellLabel(tft_, cellX(0), row1Y, "Sequence", active);
         drawCellLabel(tft_, cellX(1), row1Y, "Length", active);
         drawCellLabel(tft_, cellX(2), row1Y, "Resol", active);
+        drawCellLabel(tft_, cellX(0), row2Y, "Type", active);
 
         formatSuffix(buf, seq + 1, "");
         drawCellValue(tft_, cellX(0), row1Y, buf, active);
         formatSuffix(buf, sequencer_->getSequenceBars(seq), " bars");
         drawCellValue(tft_, cellX(1), row1Y, buf, active);
         drawCellValue(tft_, cellX(2), row1Y, sequencer_->getSequenceResolution(seq) == 32 ? "32/bar" : "16/bar", active);
+        drawCellValue(tft_, cellX(0), row2Y, sequencer_->isDrumSequence(instrument, seq) ? "Drums" : "Notes", active);
         return;
     }
 
@@ -1198,6 +1262,8 @@ void ScreenSequencer::drawPatternPage(bool bottom) {
 void ScreenSequencer::drawHelpPage(int step) {
     static const char* const kButtons = "BUTTONS";
     static const char* const kEncoders = "ENCODERS";
+    static const char* const kHoldSteps = "HOLD STEPS AND";
+    static const char* const kHoldEdit = "HOLD EDIT AND";
     // Drawn as the button 5 arrow and its action.
     static const char* const kSwitch = "Edit other block";
     static const char* const trackMainLines[] = {kButtons,
@@ -1236,9 +1302,6 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                  "Pattern+E3  Pattern"};
     static const char* const seqNoteLines[] = {kButtons,
                                                "Steps       Next state",
-                                               "Steps+Pattern/Edit Bar -/+",
-                                               "Steps+Del   Undo/Redo",
-                                               "Steps+Play  Rec on/off",
                                                "Del         Clear/Next step",
                                                "Hold Del    Clear sequence",
                                                "Hold - / +  Copy/Paste notes",
@@ -1246,13 +1309,9 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                kEncoders,
                                                "E1 Position     E2 Size",
                                                "E3 Sequence     E4 Note",
-                                               "E5 Velocity     E6 Ratchet",
-                                               "Steps+E1/E2 Scrub"};
+                                               "E5 Velocity     E6 Ratchet"};
     static const char* const seqGateLines[] = {kButtons,
                                                "Steps       Next state",
-                                               "Steps+Pattern/Edit Bar -/+",
-                                               "Steps+Del   Undo/Redo",
-                                               "Steps+Play  Rec on/off",
                                                "Del         Clear/Next step",
                                                "Hold Del    Clear sequence",
                                                "Hold - / +  Copy/Paste notes",
@@ -1260,8 +1319,41 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                kEncoders,
                                                "E1 Position     E2 Size",
                                                "E3 Sequence     E4 Start",
-                                               "E5 End          E6 Proba",
-                                               "Steps+E1/E2 Scrub"};
+                                               "E5 End          E6 Proba"};
+    // Not static: the last line follows the state of the page.
+    const char* const seqDrumLines[] = {kButtons,
+                                        "Steps       Next state",
+                                        "Del         Clear/Next step",
+                                        "Hold Del    Clear this drum",
+                                        "Hold - / +  Copy/Paste steps",
+                                        "",
+                                        kEncoders,
+                                        "E1 Position     E2 Size",
+                                        "E3 Sequence     E4 Drum",
+                                        stepState_ == 0 ? "E5 Level        E6 Proba" : "E5 Level        E6 Ratchet"};
+    static const char* const stepsNoteLines2[] = {kHoldSteps,
+                                                  "Pattern/Edit  Bar -/+",
+                                                  "Play          Rec on/off",
+                                                  "Del           Undo/Redo",
+                                                  "E1 / E2       Scrub",
+                                                  "E3 Vary       E4 Shift",
+                                                  "E5 Human      E6 Fill",
+                                                  "",
+                                                  kHoldEdit,
+                                                  "E1            Length x2",
+                                                  "E3 to E6      Same as Steps"};
+    static const char* const stepsDrumLines2[] = {kHoldSteps,
+                                                  "Pattern/Edit  Bar -/+",
+                                                  "Play          Rec on/off",
+                                                  "Del           Undo/Redo",
+                                                  "E1 / E2       Scrub",
+                                                  "E3 Vary       E4 Shift",
+                                                  "E5 Human      E6 Fill",
+                                                  "",
+                                                  kHoldEdit,
+                                                  "E1            Length x2",
+                                                  "E3 to E5      All drums",
+                                                  "E6            Fill a beat"};
     // Name on one line, sentence below. No room for blank lines: 14 lines max.
     static const char* const clockLines[] = {"Clock",      "  Internal or external MIDI",
                                              "Tempo",      "  Speed in BPM (Int only)",
@@ -1282,9 +1374,10 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                "Next",    "  Pattern played after",    "  this one.",
                                                "",        kSwitch};
     static const char* const playedLines[] = {"Inst 1 to 6", "  Sequence each instrument", "  plays in this pattern", "", kSwitch};
-    static const char* const seqLines[] = {"Sequence",   "  Played by this instrument",
+    static const char* const seqLines[] = {"Sequence",   "  Shown here, any of the 32",
                                            "Length",     "  1, 2 or 4 bars",
                                            "Resolution", "  16 or 32 steps per bar",
+                                           "Type",       "  Notes or drums (converts)",
                                            "",           kSwitch};
     static const char* const defaultLines[] = {"Values for new notes:",
                                                "Velo M",  "  Velocity set by encoder",
@@ -1340,10 +1433,18 @@ void ScreenSequencer::drawHelpPage(int step) {
         HELP_PAGE("Help", helpLines);
         break;
     default:
-        if (stepState_ == 0) {
-            HELP_PAGE("STEPS NOTE", seqNoteLines);
+        if (sequencer_->isDrumSequence(synthState_->getCurrentTimbre())) {
+            if (helpSecondPage_) {
+                HELP_PAGE("STEPS DRUMS 2/2", stepsDrumLines2);
+            } else {
+                HELP_PAGE("STEPS DRUMS 1/2", seqDrumLines);
+            }
+        } else if (helpSecondPage_) {
+            HELP_PAGE("STEPS 2/2", stepsNoteLines2);
+        } else if (stepState_ == 0) {
+            HELP_PAGE("STEPS 1/2", seqNoteLines);
         } else {
-            HELP_PAGE("STEPS GATE", seqGateLines);
+            HELP_PAGE("STEPS 1/2", seqGateLines);
         }
         break;
     }
@@ -1373,7 +1474,7 @@ void ScreenSequencer::drawHelpPage(int step) {
         // the headers.
         bool named = (lines == clockLines || lines == metroLines || lines == patternLines || lines == playedLines ||
                       lines == seqLines || lines == defaultLines);
-        bool header = (lines[i] == kButtons || lines[i] == kEncoders) || (named && lines[i][0] != ' ' && lines[i] != kSwitch);
+        bool header = (lines[i] == kButtons || lines[i] == kEncoders || lines[i] == kHoldSteps || lines[i] == kHoldEdit) || (named && lines[i][0] != ' ' && lines[i] != kSwitch);
         tft_->setCharColor(header ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT);
         int x = SEQ_HELP_LINE_X;
         int y = top + i * SEQ_HELP_LINE_STEP;
@@ -1441,8 +1542,50 @@ void ScreenSequencer::drawPlayButton() {
     tft_->print(playIcon);
 }
 
+// Steps or Edit held: what each button does then, empty when it does nothing.
+void ScreenSequencer::drawHeldButton(int index, uint8_t labels) {
+    static const char recIcon[2] = {(char)130, 0};
+    const char* label = nullptr;
+    TFT_COLOR text = SEQ_COLOR_TEXT;
+    TFT_COLOR border = SEQ_COLOR_BORDER;
+
+    if (labels & HELD_LABEL_EDIT) {
+        if (index == 2) {
+            label = "Edit";
+            border = SEQ_COLOR_ACCENT;
+        }
+    } else if (index == 0) {
+        label = "Bar -";
+    } else if (index == 1) {
+        label = "Steps";
+        border = SEQ_COLOR_ACCENT;
+    } else if (index == 2) {
+        label = "Bar +";
+    } else if (index == 3) {
+        // Red starts recording, gray stops it.
+        label = recIcon;
+        text = (labels & HELD_LABEL_ARMED) ? SEQ_COLOR_OFF : SEQ_COLOR_ALERT;
+    } else if (index == 4) {
+        label = (labels & HELD_LABEL_REDO) ? "Redo" : "Undo";
+        text = (labels & HELD_LABEL_SAVED) ? SEQ_COLOR_TEXT : SEQ_COLOR_TEXT_FAINT;
+    }
+    // "Pattern" is wider than its button.
+    tft_->fillArea((index % 3) * 80, SEQ_TABS_Y + (index > 2 ? SEQ_TABS_DY : 0), 80, 21, SEQ_COLOR_BG);
+    tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, (uint8_t)index, text, border);
+}
+
 void ScreenSequencer::drawBottomButton(int index) {
     if (index < 0 || index >= SEQ_TAB_COUNT) {
+        return;
+    }
+
+    if (isStepMenuOpen()) {
+        drawCopyMenuButton(index);
+        return;
+    }
+    const uint8_t labels = heldLabels();
+    if (labels != 0) {
+        drawHeldButton(index, labels);
         return;
     }
 
@@ -1825,13 +1968,24 @@ void ScreenSequencer::refreshStepReadout() {
 }
 
 // Transient confirmation popup (like the pfm3 editor's displayPopup).
-void ScreenSequencer::showPopup(const char* text) {
+void ScreenSequencer::showPopup(const char* text, int y) {
+    popupY_ = (uint8_t)y;
     int n = 0;
     while (text[n] != 0 && n < (int)sizeof(popupText_) - 1) {
         popupText_[n] = text[n];
         n++;
     }
     popupText_[n] = 0;
+}
+
+void ScreenSequencer::drawPendingPopup() {
+    uint8_t length = 0;
+    while (popupText_[length] != 0) {
+        length++;
+    }
+    drawPopupBox(SEQ_COLOR_ON, popupText_, length, popupY_);
+    popupText_[0] = 0;
+    popupTicks_ = 4;
 }
 
 void ScreenSequencer::undo() {
@@ -1849,6 +2003,10 @@ void ScreenSequencer::undo() {
     }
     text[6] = (char)('0' + ((sequence + 1) / 10) % 10);
     text[7] = (char)('0' + (sequence + 1) % 10);
+    // Without the bars added by Bars.
+    if (stepCursor_ >= sequencer_->getInstrumentLength(synthState_->getCurrentTimbre())) {
+        stepCursor_ = 0;
+    }
     refresh(16, 0);
     showPopup(text);
 }
@@ -1868,38 +2026,9 @@ void ScreenSequencer::displayPopup(int color, const char* text, uint8_t length) 
     refresh(21, 0);
 }
 
-// Centres the text in a readout cell and clears only the margins around it, so
-// a value can change without repainting the cell.
-static void drawReadoutText(TftDisplay* tft, int cell, int y, const char* text, TFT_COLOR color) {
-    while (*text == ' ') {
-        text++;
-    }
-    char trimmed[SEQ_EDIT_CELL_CHARS + 1];
-    int length = 0;
-    while (text[length] != 0 && length < SEQ_EDIT_CELL_CHARS) {
-        trimmed[length] = text[length];
-        length++;
-    }
-    while (length > 0 && trimmed[length - 1] == ' ') {
-        length--;
-    }
-    trimmed[length] = 0;
-
-    const int left = cellX(cell);
-    const int right = left + SEQ_EDIT_VALUE_W;
-    const int x = left + (SEQ_EDIT_VALUE_W - length * Font_Small.stepX) / 2;
-    const int end = x + length * Font_Small.stepX;
-    if (x > left) {
-        tft->fillArea(left, y, x - left, Font_Small.height, COLOR_BLUE_VERY_DARK);
-    }
-    if (right > end) {
-        tft->fillArea(end, y, right - end, Font_Small.height, COLOR_BLUE_VERY_DARK);
-    }
-    printCell(tft, trimmed, x, y, color, true);
-}
-
 // One box of the Steps page: "label value" on one line, 9 characters at most.
-static void drawStepCell(TftDisplay* tft, int cell, int y, const char* label, const char* value, TFT_COLOR color) {
+static void drawStepCell(TftDisplay* tft, int cell, int y, const char* label, const char* value, TFT_COLOR color,
+                         TFT_COLOR labelColor = SEQ_COLOR_ACCENT) {
     char text[SEQ_EDIT_CELL_CHARS + 1];
     int valueLength = 0;
     while (value[valueLength] != 0) {
@@ -1933,12 +2062,37 @@ static void drawStepCell(TftDisplay* tft, int cell, int y, const char* label, co
     tft->fillArea(left, textY, x - left, Font_Small.height, COLOR_BLUE_VERY_DARK);
     tft->fillArea(valueX - Font_Small.stepX, textY, Font_Small.stepX, Font_Small.height, COLOR_BLUE_VERY_DARK);
     tft->fillArea(x + width, textY, left + SEQ_STEP_BOX_W - x - width, Font_Small.height, COLOR_BLUE_VERY_DARK);
-    printCell(tft, label, x, textY, SEQ_COLOR_ACCENT, true);
+    printCell(tft, label, x, textY, labelColor, true);
     printCell(tft, text, valueX, textY, color, true);
+}
+
+void ScreenSequencer::drawStepBox(int cell, int y, const char* label, const char* value, int color) {
+    drawStepCell(tft_, cell, y, label, value, (TFT_COLOR)color, actionBoxes_ ? (actionEdit_ ? COLOR_CYAN : SEQ_COLOR_ON) : SEQ_COLOR_ACCENT);
+}
+
+// Cursor size as a note value: a step is 1/16 or 1/32 of a bar.
+void ScreenSequencer::formatStepSize(char* size, int resolution) const {
+    int numerator = stepSize_;
+    int denominator = resolution;
+    while (numerator % 2 == 0 && denominator % 2 == 0) {
+        numerator /= 2;
+        denominator /= 2;
+    }
+    formatIntPadded(size, numerator, 1);
+    int length = 0;
+    while (size[length] != 0) {
+        length++;
+    }
+    size[length++] = '/';
+    formatIntPadded(size + length, denominator, 1);
 }
 
 // Cursor position, cursor size and sequence: encoders 1 to 3.
 void ScreenSequencer::drawStepPosition() {
+    if (actionBoxes_) {
+        drawActionBoxes(false);
+        return;
+    }
     int instrument = synthState_->getCurrentTimbre();
     // Cursor as bar.beat.step, counted from 1, with 4 beats to a bar.
     const int resolution = sequencer_->getInstrumentResolution(instrument);
@@ -1947,21 +2101,8 @@ void ScreenSequencer::drawStepPosition() {
                               (char)('1' + (stepCursor_ % resolution) / stepsPerBeat), '.',
                               (char)('1' + stepCursor_ % stepsPerBeat), 0};
     drawStepCell(tft_, 0, SEQ_STEP_TOP_Y, "Pos", position, SEQ_COLOR_TEXT);
-    // Cursor size as a note value: a step is 1/16 or 1/32 of a bar.
-    int numerator = stepSize_;
-    int denominator = resolution;
-    while (numerator % 2 == 0 && denominator % 2 == 0) {
-        numerator /= 2;
-        denominator /= 2;
-    }
     char size[8];
-    formatIntPadded(size, numerator, 1);
-    int length = 0;
-    while (size[length] != 0) {
-        length++;
-    }
-    size[length++] = '/';
-    formatIntPadded(size + length, denominator, 1);
+    formatStepSize(size, resolution);
     drawStepCell(tft_, 1, SEQ_STEP_TOP_Y, "Size", size, SEQ_COLOR_TEXT);
     int seq = sequencer_->getInstrumentStepSeq(instrument) + 1;
     char seqText[4] = {'S', (char)('0' + (seq / 10) % 10), (char)('0' + seq % 10), 0};
@@ -1971,20 +2112,19 @@ void ScreenSequencer::drawStepPosition() {
 
 // Sequence, solo and mute of the instrument: encoders 4 to 6.
 void ScreenSequencer::drawTrackCells(int instrument) {
-
-    drawReadoutText(tft_, 0, SEQ_READOUT_LABEL_Y, "Seq", SEQ_COLOR_ACCENT);
-    drawReadoutText(tft_, 1, SEQ_READOUT_LABEL_Y, "Solo", SEQ_COLOR_ACCENT);
-    drawReadoutText(tft_, 2, SEQ_READOUT_LABEL_Y, "Mute", SEQ_COLOR_ACCENT);
-
     int seq = sequencer_->getInstrumentStepSeq(instrument) + 1;
     char seqText[4] = {'S', (char)('0' + (seq / 10) % 10), (char)('0' + seq % 10), 0};
-    drawReadoutText(tft_, 0, SEQ_READOUT_VALUE_Y, seqText, SEQ_COLOR_TEXT);
-
-    drawReadoutText(tft_, 1, SEQ_READOUT_VALUE_Y, sequencer_->isSoloed(instrument) ? "On" : "Off", SEQ_COLOR_TEXT);
-    drawReadoutText(tft_, 2, SEQ_READOUT_VALUE_Y, sequencer_->isMuted(instrument) ? "On" : "Off", SEQ_COLOR_TEXT);
+    const char instrumentText[3] = {'I', (char)('1' + instrument), 0};
+    drawStepCell(tft_, 0, SEQ_STEP_BOTTOM_Y, instrumentText, seqText, SEQ_COLOR_TEXT);
+    drawStepCell(tft_, 1, SEQ_STEP_BOTTOM_Y, "Solo", sequencer_->isSoloed(instrument) ? "On" : "Off", SEQ_COLOR_TEXT);
+    drawStepCell(tft_, 2, SEQ_STEP_BOTTOM_Y, "Mute", sequencer_->isMuted(instrument) ? "On" : "Off", SEQ_COLOR_TEXT);
 }
 
 void ScreenSequencer::drawStepReadout() {
+    if (actionBoxes_) {
+        drawActionBoxes(true);
+        return;
+    }
     // Relative changes only belong to one cursor window.
     checkStepDeltas();
 
@@ -2133,8 +2273,8 @@ void ScreenSequencer::redrawRow(int row) {
     int rowTop = SEQ_GRID_TOP + row * rowH;
 
     // Clear this row's whole band (blocks reach one px above rowTop; both
-    // markers live low in the gap below the baseline).
-    tft_->fillArea(SEQ_GRID_X, rowTop - 1, SEQ_GRID_W, rowH + 1, SEQ_COLOR_BG);
+    // markers live low in the gap below the baseline). Stop above the frame.
+    tft_->fillArea(SEQ_GRID_X, rowTop - 1, SEQ_GRID_W, rowH - 1, SEQ_COLOR_BG);
 
     drawRowFrame(instrument, row);
     redrawRowBlocks(row);
@@ -2153,6 +2293,10 @@ void ScreenSequencer::refreshEditedSteps(int firstStep, int lastStep) {
         }
         pendingDraw_ |= SEQ_PENDING_STEPS;
         __enable_irq();
+        return;
+    }
+    if (isDrumPage()) {
+        refresh(13, 8);
         return;
     }
     // Direct draw only when no state-machine refresh is in flight and the
@@ -2181,6 +2325,48 @@ void ScreenSequencer::refreshEditedSteps(int firstStep, int lastStep) {
     drawStepReadout();
 }
 
+// Drums show one bar of the sequence, notes all of them.
+uint8_t ScreenSequencer::beatBlocks() const {
+    if (seqPage_ != SEQ_PAGE_STEPS) {
+        return 0;
+    }
+    const int instrument = synthState_->getCurrentTimbre();
+    const int bars = sequencer_->getNumberOfBars(instrument);
+    const bool drums = isDrumPage();
+    const int drumBar = stepCursor_ / sequencer_->getInstrumentResolution(instrument);
+    int blocks = 0;
+    for (int b = 0; b < 4; b++) {
+        const int bar = b % bars;
+        if (!drums) {
+            blocks |= (bar > 0 ? 0x11 : 0x01) << b;
+        } else if (bar == drumBar) {
+            blocks |= 0x01 << b;
+        }
+    }
+    return (uint8_t)blocks;
+}
+
+// A green border around each pass of what the grid shows, 2 px from the bar marks.
+void ScreenSequencer::drawBeatBlocks(uint8_t blocks) {
+    int first = 0;
+    while (first < 4) {
+        if (!(blocks & (0x01 << first))) {
+            first++;
+            continue;
+        }
+        int last = first + 1;
+        while (last < 4 && (blocks & (0x10 << last))) {
+            last++;
+        }
+        const int x = SEQ_BEATBAR_X + first * SEQ_BEATBAR_BAR_W + SEQ_BEATBAR_TICK_W;
+        const int w = (last - first) * SEQ_BEATBAR_BAR_W - SEQ_BEATBAR_TICK_W;
+        tft_->fillArea(x, SEQ_BEATBAR_Y - 2, w, SEQ_BEATBAR_H + 4, SEQ_COLOR_BG);
+        tft_->fillArea(x + 2, SEQ_BEATBAR_Y - 2, w - 4, SEQ_BEATBAR_H + 4, SEQ_COLOR_ON);
+        tft_->fillArea(x + 3, SEQ_BEATBAR_Y - 1, w - 6, SEQ_BEATBAR_H + 2, SEQ_COLOR_BORDER);
+        first = last;
+    }
+}
+
 void ScreenSequencer::displayBeat() {
     if (inInterrupt()) {
         __atomic_fetch_or(&pendingDraw_, SEQ_PENDING_BEAT, __ATOMIC_RELAXED);
@@ -2197,6 +2383,13 @@ void ScreenSequencer::displayBeat() {
         // Track page: 1 px marks on the strips' bar lines.
         const int tickX = track ? barX - 1 : barX;
         const int tickW = track ? 1 : SEQ_BEATBAR_TICK_W;
+        // Steps page: 1 px higher on each side, inside the borders of the blocks.
+        beatBlocks_ = beatBlocks();
+        const int barY = SEQ_BEATBAR_Y - (beatBlocks_ != 0 ? 1 : 0);
+        const int barH = SEQ_BEATBAR_H + (beatBlocks_ != 0 ? 2 : 0);
+        if (beatBlocks_ != 0) {
+            tft_->fillArea(barX, barY - 1, barW, barH + 2, SEQ_COLOR_BG);
+        }
         if (precount > 0) {
             // Count in bar by bar, ending on bar 4. A 1-bar precount shows
             // "bar 4 beat 1..4" then playback starts.
@@ -2216,12 +2409,12 @@ void ScreenSequencer::displayBeat() {
             }
             int visualBar = 4 - countInBars + 1 + countInBarIndex; // 1..4
             int beatInBar = beatsElapsed % 4;                      // 0..3
-            tft_->fillArea(barX, SEQ_BEATBAR_Y, barW, SEQ_BEATBAR_H, SEQ_COLOR_BORDER);
+            tft_->fillArea(barX, barY, barW, barH, SEQ_COLOR_BORDER);
             for (int b = 0; b < 4; b++) {
-                tft_->fillArea(tickX + b * barW / 4, SEQ_BEATBAR_Y, tickW, SEQ_BEATBAR_H, SEQ_COLOR_STEP_CHORD);
+                tft_->fillArea(tickX + b * barW / 4, barY, tickW, barH, SEQ_COLOR_STEP_CHORD);
             }
             int cell = (visualBar - 1) * 4 + beatInBar;
-            tft_->fillArea(barX + cell * barW / 16, SEQ_BEATBAR_Y, barW / 16, SEQ_BEATBAR_H, SEQ_COLOR_ALERT);
+            tft_->fillArea(barX + cell * barW / 16, barY, barW / 16, barH, SEQ_COLOR_ALERT);
         } else {
             int cell = sequencer_->getMeasure() * 4 + (sequencer_->getBeat() - 1);
             int cellW = barW / 16;
@@ -2232,11 +2425,14 @@ void ScreenSequencer::displayBeat() {
                 cellX = barX + beatColumn_ * cellW;
             }
 
-            tft_->fillArea(barX, SEQ_BEATBAR_Y, barW, SEQ_BEATBAR_H, SEQ_COLOR_BORDER);
+            tft_->fillArea(barX, barY, barW, barH, SEQ_COLOR_BORDER);
+            drawBeatBlocks(beatBlocks_);
             for (int b = 0; b < 4; b++) {
-                tft_->fillArea(tickX + b * barW / 4, SEQ_BEATBAR_Y, tickW, SEQ_BEATBAR_H, SEQ_COLOR_STEP_CHORD);
+                // A bar line inside a block is not the start of a repeat.
+                const bool inside = (beatBlocks_ & (0x10 << b)) != 0;
+                tft_->fillArea(tickX + b * barW / 4, barY, tickW, barH, inside ? COLOR_GREEN_DARK : SEQ_COLOR_STEP_CHORD);
             }
-            tft_->fillArea(cellX, SEQ_BEATBAR_Y, cellW, SEQ_BEATBAR_H, SEQ_COLOR_ACCENT);
+            tft_->fillArea(cellX, barY, cellW, barH, SEQ_COLOR_ACCENT);
         }
 
     }
@@ -2327,6 +2523,10 @@ void ScreenSequencer::saveStepUndo(int instrument, int encoder) {
 }
 
 void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
+    if (isStepMenuOpen()) {
+        closeStepMenu();
+        return;
+    }
     switch (seqPage_) {
     case SEQ_PAGE_TRACK:
         applyTrackAction(encoder, ticks);
@@ -2545,12 +2745,15 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         }
         switch (encoder) {
         case 0: {
-            int index = sequencer_->getInstrumentStepSeq(instrument) + (ticks > 0 ? 1 : -1);
+            // Only browses: the instrument keeps its sequence.
+            int index = shownSequence_ + (ticks > 0 ? 1 : -1);
             index = index < 0 ? 0 : (index >= NUMBER_OF_STEP_SEQUENCES ? NUMBER_OF_STEP_SEQUENCES - 1 : index);
-            if (index != sequencer_->getInstrumentStepSeq(instrument)) {
-                sequencer_->setInstrumentStepSeq(instrument, index);
+            if (index != shownSequence_) {
+                shownSequence_ = (uint8_t)index;
                 if (canDirectDraw()) {
-                    drawSeqValue(instrument, 0);
+                    for (int i = 0; i < 4; i++) {
+                        drawSeqValue(instrument, i);
+                    }
                 } else {
                     refresh(16, 7);
                 }
@@ -2558,7 +2761,7 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
             break;
         }
         case 1: {
-            int seq = sequencer_->getInstrumentStepSeq(instrument);
+            int seq = shownSequence_;
             int bars = sequencer_->getSequenceBars(seq);
             int next = ticks > 0 ? (bars == 1 ? 2 : (bars == 2 ? 4 : 1)) : (bars == 1 ? 4 : (bars == 2 ? 1 : 2));
             sequencer_->setSequenceBars(seq, next);
@@ -2570,7 +2773,7 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
             break;
         }
         case 2: {
-            int seq = sequencer_->getInstrumentStepSeq(instrument);
+            int seq = shownSequence_;
             sequencer_->setSequenceResolution(seq, sequencer_->getSequenceResolution(seq) == 16 ? 32 : 16);
             if (canDirectDraw()) {
                 drawSeqValue(instrument, 2);
@@ -2579,6 +2782,14 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
             }
             break;
         }
+        case 3:
+            sequencer_->setDrumSequence(instrument, ticks > 0, shownSequence_);
+            if (canDirectDraw()) {
+                drawSeqValue(instrument, 3);
+            } else {
+                refresh(16, 7);
+            }
+            break;
         default:
             break;
         }
@@ -2587,6 +2798,10 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
         // The page stays editable while the transport runs: the green cursor is
         // independent from the yellow playhead, and live recording keeps
         // writing at the playhead.
+        if (isDrumPage() && encoder > 2) {
+            drumEncoderTurned(instrument, encoder, ticks);
+            return;
+        }
         break;
     default:
         return;
@@ -2722,6 +2937,17 @@ void ScreenSequencer::encoderTurned(int instrument, int encoder, int ticks) {
 
 void ScreenSequencer::buttonPressed(int instrument, int button) {
     stepBaseEncoder_ = -1;
+    if (isStepMenuOpen()) {
+        if (button >= BUTTON_SWITCH_1 && button <= BUTTON_SWITCH_6) {
+            copyMenuButton(instrument, button - BUTTON_SWITCH_1);
+            return;
+        }
+        closeStepMenu();
+    }
+    // Released after its encoder actions were shown: not a click.
+    if (actionBoxes_ && button == (actionEdit_ ? BUTTON_SWITCH_3 : BUTTON_SWITCH_2)) {
+        return;
+    }
     // The SEQ key no longer toggles play/stop; use the Play button (4).
     if (button == BUTTON_SWITCH_SEQUENCER) {
         return;
@@ -2762,6 +2988,7 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
             }
             editAltMode_ = 0;
             seqPage_ = editPageForState(editState_);
+            shownSequence_ = sequencer_->getInstrumentStepSeq(instrument);
             sequencer_->cleanCurrentState();
             refresh(21, 0);
             return;
@@ -2784,6 +3011,8 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
                 synthState_->updateInstrumentLeds();
                 // The arm is exclusive: every row can change.
                 refresh(14, 1);
+            } else if (isDrumPage()) {
+                deleteDrumOrMove(instrument);
             } else if (seqPage_ == SEQ_PAGE_STEPS) {
                 // Nothing under the cursor: use the press to move forward one
                 // block instead, like E1 turned right.
@@ -2821,11 +3050,15 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
         case 5: // Help
             if (seqPage_ != SEQ_PAGE_HELP) {
                 helpPage_ = seqPage_;
+                helpSecondPage_ = false;
                 seqPage_ = SEQ_PAGE_HELP;
                 sequencer_->cleanCurrentState();
                 refresh(21, 0);
+            } else if (helpPage_ == SEQ_PAGE_STEPS && !helpSecondPage_) {
+                helpSecondPage_ = true;
+                refresh(21, 0);
             } else {
-                // Second press closes the popup.
+                // The last page closes the popup.
                 seqPage_ = helpPage_;
                 refresh(21, 0);
             }
@@ -2851,6 +3084,13 @@ void ScreenSequencer::rewindToStart() {
 
 void ScreenSequencer::buttonLongPressed(int instrument, int button) {
     stepBaseEncoder_ = -1;
+    if (isStepMenuOpen()) {
+        if (button >= BUTTON_SWITCH_1 && button <= BUTTON_SWITCH_6) {
+            buttonPressed(instrument, button);
+            return;
+        }
+        closeStepMenu();
+    }
     if (button == BUTTON_SWITCH_SEQUENCER) {
         rewindToStart();
         return;
@@ -2864,16 +3104,21 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
             displayPopup(SEQ_COLOR_ON, "Copy Patt", 9);
             return;
         }
+        if (isDrumPage()) {
+            openStepMenu(STEP_MENU_COPY);
+            return;
+        }
         int copyStart = 0;
         int copyCount = 0;
-        int length = sequencer_->getInstrumentLength(instrument);
+        const int sequence = (seqPage_ == SEQ_PAGE_SEQ) ? shownSequence_ : sequencer_->getInstrumentStepSeq(instrument);
+        int length = sequencer_->getSequenceBars(sequence) * sequencer_->getSequenceResolution(sequence);
         if (seqPage_ == SEQ_PAGE_STEPS) {
             copyStart = stepCursor_;
             copyCount = stepSize_;
         } else {
             copyCount = length;
         }
-        sequencer_->copySequence(instrument, copyStart, copyCount);
+        sequencer_->copySequence(instrument, copyStart, copyCount, sequence);
         displayPopup(SEQ_COLOR_ON, "Notes copied", 12);
         return;
     }
@@ -2890,8 +3135,17 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
             return;
         }
         int pasteStep = (seqPage_ == SEQ_PAGE_STEPS) ? stepCursor_ : 0;
-        sequencer_->pasteSequence(instrument, pasteStep);
+        bool full = false;
+        if (!sequencer_->pasteSequence(instrument, pasteStep, seqPage_ == SEQ_PAGE_SEQ ? shownSequence_ : -1,
+                                       isDrumPage() ? selectedDrum() : -1, &full)) {
+            // Notes into drums, or drums into notes.
+            displayPopup(SEQ_COLOR_ALERT, "Cannot", 6);
+            return;
+        }
         refresh(16, 7);
+        if (full) {
+            showPopup("6 max");
+        }
         return;
     }
 
@@ -2902,14 +3156,22 @@ void ScreenSequencer::buttonLongPressed(int instrument, int button) {
             // Play button long press: stop + rewind.
             rewindToStart();
         } else if (index == 4 && seqPage_ == SEQ_PAGE_STEPS) {
-            // Delete button long press: clear the whole sequence.
-            sequencer_->stepClearAll(instrument);
+            // Delete button long press: clear the whole sequence, or one drum.
+            if (isDrumPage()) {
+                sequencer_->clearDrum(instrument, selectedDrum());
+            } else {
+                sequencer_->stepClearAll(instrument);
+            }
             refreshStepSeq();
         }
     }
 }
 
 void ScreenSequencer::encoderTurnedWhileButtonPressed(int encoder, int ticks, int button) {
+    if (isStepMenuOpen()) {
+        closeStepMenu();
+        return;
+    }
     if (button == BUTTON_SWITCH_1 && seqPage_ == SEQ_PAGE_TRACK && encoder == 2) {
         // Track + E3: change the current pattern (wrap 1..NUMBER_OF_PATTERNS).
         int slot = sequencer_->getSelectedPattern() + (ticks > 0 ? 1 : -1);
@@ -2924,6 +3186,11 @@ void ScreenSequencer::encoderTurnedWhileButtonPressed(int encoder, int ticks, in
     }
 
     if (button == BUTTON_SWITCH_2 && seqPage_ == SEQ_PAGE_STEPS) {
+        showActionBoxes(true, false);
+        if (encoder >= 2) {
+            actionEncoderTurned(synthState_->getCurrentTimbre(), encoder, ticks);
+            return;
+        }
         if (encoder == 0) {
             // SEQ + E1: scrub the playhead one beat (1/16 bar).
             sequencer_->movePosition(synthState_->getCurrentTimbre(), ticks * 64);
@@ -2933,11 +3200,25 @@ void ScreenSequencer::encoderTurnedWhileButtonPressed(int encoder, int ticks, in
         }
         syncPlayhead();
         displayBeat();
+        return;
+    }
+
+    if (button == BUTTON_SWITCH_3 && seqPage_ == SEQ_PAGE_STEPS) {
+        showActionBoxes(true, true);
+        if (encoder == 0) {
+            changeBars(synthState_->getCurrentTimbre(), ticks);
+        } else if (encoder >= 2) {
+            actionEncoderTurned(synthState_->getCurrentTimbre(), encoder, ticks);
+        }
     }
 }
 
 // Combos with the SEQ button (button 2) held first.
 void ScreenSequencer::twoButtonsPressed(int button1, int button2) {
+    if (isStepMenuOpen()) {
+        closeStepMenu();
+        return;
+    }
     if (button2 == BUTTON_SWITCH_5) {
         // SynthState only forwards SEQ, MENU and BACK as first button.
         undo();
@@ -3049,6 +3330,10 @@ void ScreenSequencer::syncPlayhead() {
     }
     int oldStep = playheadStep_;
     playheadStep_ = step;
+    if (isDrumPage()) {
+        drawDrumMarkers();
+        return;
+    }
     int resolution = sequencer_->getInstrumentResolution(instrument);
     if (oldStep >= 0) {
         int oldRow = oldStep / resolution;
@@ -3059,6 +3344,10 @@ void ScreenSequencer::syncPlayhead() {
         }
     }
     redrawStepBand(step / resolution);
+    // The bands of the lower bars go through the popup.
+    if (isStepMenuOpen()) {
+        drawStepPopups();
+    }
 }
 
 void ScreenSequencer::sequencerStepTic() {
@@ -3083,14 +3372,22 @@ void ScreenSequencer::newNoteEntered() {
     if (!isStepRecording()) {
         return;
     }
-    sequencer_->stepRecordNotes(synthState_->getCurrentTimbre(), stepCursor_, stepSize_);
+    // The drums are already in the step: only move on.
+    const bool drums = isDrumPage();
+    if (!drums) {
+        sequencer_->stepRecordNotes(synthState_->getCurrentTimbre(), stepCursor_, stepSize_);
+    }
 
     int length = sequencer_->getInstrumentLength(synthState_->getCurrentTimbre());
     stepCursor_ += stepSize_;
     if (stepCursor_ >= length) {
         stepCursor_ = 0;
     }
-    refreshStepSeq();
+    if (drums) {
+        refreshEditedSteps(stepCursor_, stepCursor_ + 1);
+    } else {
+        refreshStepSeq();
+    }
 }
 
 const char* ScreenSequencer::getSequenceName() {
@@ -3120,6 +3417,7 @@ void ScreenSequencer::cleanCurrentState() {
     seqPage_ = SEQ_PAGE_TRACK;
     editAltMode_ = 0;
     grooveBottom_ = 0;
+    stepMenu_ = STEP_MENU_NONE;
     sequencer_->cleanCurrentState();
 }
 
@@ -3164,9 +3462,9 @@ void ScreenSequencer::refreshPlayButton() {
         __atomic_fetch_or(&pendingDraw_, SEQ_PENDING_PLAY_BUTTON, __ATOMIC_RELAXED);
         return;
     }
-    if (this->synthState_->fullState_.synthMode != SYNTH_MODE_SEQUENCER) {
+    if (this->synthState_->fullState_.synthMode != SYNTH_MODE_SEQUENCER || isStepMenuOpen()) {
         return;
     }
-    drawPlayButton();
+    drawBottomButton(3);
 }
 

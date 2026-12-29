@@ -133,3 +133,97 @@ TEST_CASE("sequencer: the internal clock ignores the MIDI song position") {
     CHECK(notes[0].note == 62);
     CHECK(std::fabs(notes[0].ms - 400.0) < 10.0);
 }
+
+// Menu > Seq > New, up to the question.
+static void openNew() {
+    synthState.buttonPressed(BUTTON_SWITCH_MENU);
+    synthState.fullState_.currentMenuItem = MenuItemUtil::getMenuItem(MENU_SEQUENCER);
+    synthState.buttonPressed(BUTTON_SWITCH_4);
+    REQUIRE(synthState.fullState_.currentMenuItem->menuState == MENU_SEQUENCER_NEW);
+}
+
+TEST_CASE("menu: New clears the sequences and keeps the settings") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    writeBeat(h, 0);
+    writeBeat(h, 31);
+    sequencer.setSequenceBars(0, 1);
+    sequencer.setSequenceResolution(31, 32);
+    sequencer.setDrumSequence(0, true, 5);
+    const uint8_t assignment[NUMBER_OF_TIMBRES] = {0, 7, 7, 7, 7, 31};
+    sequencer.setPatternAssignment(0, assignment);
+    sequencer.setPatternAssignment(3, assignment);
+    sequencer.setPatternNext(0, 3);
+    sequencer.setPatternLoops(0, 2);
+    sequencer.setSequenceName("My long song");
+    sequencer.setMuted(1, true);
+    sequencer.setSolo(0, true);
+    sequencer.setRecording(0, true);
+    sequencer.setTempo(97);
+    sequencer.setSwing(20);
+    sequencer.setChangeMode(SEQ_CHANGE_SEQ);
+    sequencer.metronome().setVolume(55);
+    sequencer.noteDefaults().setVelocity(80);
+    sequencer.saveUndo(0, sequencer.newUndoKey());
+    sequencer.copySequence(0, 0, 16);
+    sequencer.selectPattern(0);
+    sequencer.start();
+    h.render(20);
+    REQUIRE(h.heldVoices(0) == 1);
+    // Waits for the end of the sequence.
+    sequencer.selectPattern(3);
+
+    openNew();
+    synthState.buttonPressed(BUTTON_SWITCH_1);
+    h.render(20);
+    CHECK_FALSE(sequencer.isRunning());
+    CHECK(sequencer.getTimerPosition() == 0);
+    CHECK(h.heldVoices(0) == 0);
+    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        const uint8_t* data = sequencer.getSequenceData(s);
+        bool empty = true;
+        for (int i = 0; i < MAX_STEPS * 8; i++) {
+            empty = empty && data[i] == 0;
+        }
+        CHECK(empty);
+        CHECK(sequencer.getSequenceBars(s) == 4);
+        CHECK(sequencer.getSequenceResolution(s) == 16);
+        CHECK_FALSE(sequencer.isDrumSequence(0, s));
+    }
+    CHECK(sequencer.getSelectedPattern() == 0);
+    CHECK_FALSE(sequencer.isPatternPending());
+    for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
+        CHECK(sequencer.getPattern(p).assignment[5] == 5);
+        CHECK(sequencer.getPatternNext(p) == p);
+        CHECK(sequencer.getPatternLoops(p) == 1);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CHECK(sequencer.getInstrumentStepSeq(t) == t);
+        CHECK(sequencer.isInstrumentAudible(t));
+        CHECK_FALSE(sequencer.isRecording(t));
+    }
+    CHECK_FALSE(sequencer.isAnySolo());
+    CHECK(strcmp(sequencer.getSequenceName(), "Seq 00") == 0);
+    bool redone;
+    CHECK(sequencer.undo(redone) == -1);
+
+    CHECK(sequencer.getTempo() == 97);
+    CHECK(sequencer.getSwing() == 20);
+    CHECK(sequencer.getChangeMode() == SEQ_CHANGE_SEQ);
+    CHECK(sequencer.metronome().volume == 55);
+    CHECK(sequencer.noteDefaults().velocity == 80);
+    // The copied steps can be pasted back, and play.
+    CHECK(sequencer.pasteSequence(0, 0));
+    sequencer.start();
+    CHECK_FALSE(h.recordNotes(0, 100).empty());
+}
+
+TEST_CASE("menu: New does nothing before Yes") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    writeBeat(h, 0);
+    openNew();
+    synthState.buttonPressed(BUTTON_SWITCH_MENU);
+    CHECK(synthState.fullState_.currentMenuItem->menuState == MENU_SEQUENCER);
+    CHECK(sequencer.getSequenceData(0)[3] == 60);
+}

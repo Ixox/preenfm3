@@ -22,6 +22,7 @@ class Timbre;
 class Voice;
 class VoicePool;
 class SynthState;
+struct DrumInfo;
 
 // How an SD file changed (notified to engines by the console).
 enum class FileChangeType : uint8_t { Added, Deleted, Updated };
@@ -104,6 +105,13 @@ public:
     // Render one block for all voices of the timbre.
     // Returns the number of voices that were playing.
     virtual uint8_t voicesNextBlock() = 0;
+
+    // Mono block for the global reverb, of an engine with its own sends. Read
+    // after voicesNextBlock(). nullptr when no send is used; a block, even
+    // silent, keeps the reverb running for the tail.
+    virtual const float* getReverbSendBlock() const {
+        return nullptr;
+    }
 
     // Called once per block before voicesNextBlock(): update per-block state
     // such as the voice matrices.
@@ -363,6 +371,22 @@ public:
     // not change.
     virtual float voiceSumGain() const {
         return 0.2f;
+    }
+
+    // Drums of a drum engine, for the drum steps page of the sequencer: 12 at
+    // most (DRUM_STEP_MAX_DRUMS), 0 when the engine is not a drum engine. All
+    // three are called from the audio ISR.
+    virtual uint8_t getDrumCount() const {
+        return 0;
+    }
+    virtual void getDrum(int drum, DrumInfo& info) const {
+        (void)drum;
+        (void)info;
+    }
+    // The drum that a MIDI note plays, -1 when it plays none.
+    virtual int getDrumOfNote(uint8_t note) const {
+        (void)note;
+        return -1;
     }
 
     virtual bool supportsStepSequencer() const {

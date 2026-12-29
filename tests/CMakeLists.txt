@@ -204,5 +204,7 @@ add_synth_tests(behaviour_tests
     behaviour/midi_test.cpp
     behaviour/arp_test.cpp
     behaviour/sequencer_test.cpp
+    behaviour/drum_sequencer_test.cpp
+    behaviour/sequencer_actions_test.cpp
 )
 add_synth_tests(sound_tests sound/golden_test.cpp)

@@ -53,8 +53,8 @@ static const d9_pspec_t d9_bd_p[] = {
     LIN("P.Dpth", F_PDEPTH, 0, 0.0f, 1.0f), EXP("Pitch", F_PITCH, 45, BD_PITCH), DRIVE(0), DIST, SENDS, PAN,
 };
 static const d9_pspec_t d9_sd_p[] = {
-    EXP("Tune", F_TUNE, 64, SD_TUNE), EXP("Tone", F_TONE, 68, SD_TONE),
-    LIN("Snappy", F_SNAPPY, 64, 0.0f, 1.0f), LIN("Decay", F_DECAY, 41, 120.0f, 800.0f),   /* X0X: 9W9's fixed 340 ms */
+    EXP("Tune", F_TUNE, 64, SD_TUNE), EXP("NzDec", F_TONE, 68, SD_TONE),
+    LIN("Snappy", F_SNAPPY, 64, 0.0f, 1.0f), LIN("Body", F_DECAY, 41, 120.0f, 800.0f),   /* X0X: 9W9's fixed 340 ms */
     LEVEL(58), DRIVE(36), DIST, SENDS, PAN,
 };
 static const d9_pspec_t d9_lt_p[] = {
@@ -263,6 +263,7 @@ void drum909_init(drum909_t *d)
         p[i] = 0;
     for (int v = 0; v < DR_NUM; ++v)
         d->pan_l[v] = d->pan_r[v] = d->pan_lc[v] = d->pan_rc[v] = 1.0f;   /* centre */
+    drum808_init(&d->k808);
     d->noise = 0xC0FFEEu;
     d->nz_pos = DR_NZ_HIST;
 
@@ -433,6 +434,25 @@ void drum909_trigger(drum909_t *d, int voice, float vel)
     if (!(vel >= 0.0f)) vel = 0.0f;
     if (vel > 1.0f) vel = 1.0f;
     const float vgain = d->accent * (1.0f - d->vel_depth * (1.0f - vel));
+
+    /* preenFM3: the 808 models. The two hats choke each other, whatever their models. */
+    const int d8 = d->model[voice] ? drum909_808(voice) : -1;
+    if (voice == DR_CH || voice == DR_OH)
+        drum808_choke(&d->k808, voice == DR_CH ? D8_OH : D8_CH);
+    if (d8 >= 0) {
+        if (voice == DR_CH || voice == DR_OH) {
+            d9_smp_t *o = &d->smp[voice == DR_CH ? DR_OH - DR_CH : 0];
+            if (o->mute > 0) {
+                d9_env_exp(&o->out, 0.00001f, 3.0f * 0.001f * D9_SR);
+                o->mute = d9_ceil(6.0f * 0.001f * D9_SR);
+            }
+        }
+        const float level = voice <= DR_HT ? d->bt[voice].level
+                          : voice == DR_RS ? d->rim.level
+                          : voice == DR_CP ? d->clap.level : d->smp[voice - DR_CH].volume;
+        drum808_trigger(&d->k808, d8, d->model[voice] == 2, vel, vgain * level);
+        return;
+    }
 
     switch (voice) {
     case DR_BD: {
@@ -840,6 +860,21 @@ static void d9_render(drum909_t *d, float *dry, float *rev, float *dly, int n)
             d9_render_smp(s, &bus, n);
         }
     }
+
+    /* preenFM3: the 808 models */
+    for (int v = 0; v < DR_NUM; ++v) {
+        const int d8 = drum909_808(v);
+        if (d8 < 0 || !drum808_active(&d->k808, d8))
+            continue;
+        d9_bus(&bus, d, v, dry, rev, dly);
+        for (int o = 0; o < n && drum808_active(&d->k808, d8); o += D8_BLOCK) {
+            float y[D8_BLOCK];
+            const int m = n - o < D8_BLOCK ? n - o : D8_BLOCK;
+            drum808_render(&d->k808, d8, nz + o, y, m);
+            for (int i = 0; i < m; ++i)
+                d9_emit(&bus, o + i, y[i]);
+        }
+    }
 }
 
 void drum909_render(drum909_t *d, float *dry, float *rev, float *dly, int n)
@@ -878,6 +913,9 @@ int drum909_active(const drum909_t *d)
         return 1;
     for (int i = 0; i < 4; ++i)
         if (d->smp[i].mute > 0 && d->smp[i].playing)
+            return 1;
+    for (int i = 0; i < D8_NUM; ++i)
+        if (drum808_active(&d->k808, i))
             return 1;
     return 0;
 }

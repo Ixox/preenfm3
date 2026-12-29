@@ -128,7 +128,7 @@ button, numbered 1..5. Button 6 repeats the last choice.
 | Top | Mixer | Preset | Seq | Files | Config |
 | Mixer | Load | Save | Boot | | |
 | Preset | Load | Save | DX7 | Random | New |
-| Seq | Load | Save | Boot | | |
+| Seq | Load | Save | Boot | New | |
 | Mixer > Boot, Seq > Boot | Reload | Save | Clear | | |
 | Files | Create | Rename | | | |
 | Files > Create, Files > Rename | Mixer | Preset | Seq | | |
@@ -208,6 +208,17 @@ the button again cycles:
 | `Midi` | Channel, First note, Last note, Note shift |
 | `Scala` | Enable, Mapping, Scale |
 | `Global` | Options, User CC, Reverb pages |
+
+Changing the engine of an instrument (`Inst` > Engine) shows the logo of the new
+engine for about one second, on the three rows just below the instrument (1 to 3)
+or just above it (4 to 6). Turning again shows the next logo, a button of the page
+removes it. See [showEngineLogo()](../firmware/src/app/ui/ScreenMixer.cpp#L867).
+
+A new engine starts with a `New ...` name and default arpeggiator, effects and
+reverb send. The ones of the original engine are remembered and come back with it.
+Only one instrument is remembered: changing the engine of another one, or loading
+a mixer, forgets it. A preset loaded on the new engine becomes the original. See
+[changeEngine()](../firmware/src/app/synth/Timbre.cpp#L437).
 
 ## 3. DX7
 
@@ -466,31 +477,32 @@ Menu name: `Parts`, 6 page buttons.
 
 | # | Button | Kind | States | Result |
 |--:|--------|------|-------:|--------|
-| 1 | Switch 1 | `page` | 2 | `BD`: Bass Drum 1/2 <-> 2/2 |
-| 2 | Switch 2 | `page` | 1 | `Snare`: Snare Drum |
+| 1 | Switch 1 | `page` | 2 | `BD`: sound <-> drive |
+| 2 | Switch 2 | `page` | 2 | `Snare`: sound <-> drive |
 | 3 | Switch 3 | `page` | 3 | `Tom`: Low Tom, Mid Tom, High Tom |
 | 4 | Switch 4 | `page` | 2 | `Perc`: Rimshot, Clap |
 | 5 | Switch 5 | `page` | 2 | `Hat`: Closed Hat, Open Hat |
-| 6 | Switch 6 | `page` | 2 | `Ride`: Crash, Ride |
+| 6 | Switch 6 | `page` | 2 | `Cymbal`: Crash, Ride or Cowbell |
 | 7 | Menu | `mode` | — | system MENU |
 | 11 | Edit | `back` | — | back to Main page |
 
-Page state labels and encoder slots (parameter index inside the drum voice):
+Encoder 1 is always `Model`: `909` or `808`. It decides the other parameters and
+the page label (`Bass Drum 909`, `Bass Drum 808`). Each model keeps its own values.
+The toms, the rimshot and the clap have a third model, `Conga`, `Claves` and
+`Maracas`, which shares the values of the 808.
 
-| Button | State | Encoder slots |
-|--------|-------|---------------|
-| BD | `Bass Drum 1/2` | BD params 0, 1, 2, 4, 5, 6 |
-| BD | `Bass Drum 2/2` | BD param 7, empty ×5 |
-| Snare | `Snare Drum` | SD params 0, 1, 2, 3, 5, 6 |
-| Tom | `Low Tom` | LT params 0, 1, 3, 4, 5, empty |
-| Tom | `Mid Tom` | MT params 0, 1, 3, 4, 5, empty |
-| Tom | `High Tom` | HT params 0, 1, 3, 4, 5, empty |
-| Perc | `Rimshot` | RS params 1..3, empty ×3 |
-| Perc | `Clap` | CP params 1..4, empty ×2 |
-| Hat | `Closed Hat` | CH params 0, 2, 3, 4, empty ×2 |
-| Hat | `Open Hat` | OH params 0, 2, 3, 4, empty ×2 |
-| Ride | `Crash` | CR params 0, 2, 3, 4, empty ×2 |
-| Ride | `Ride` | RD params 0, 2, 3, 4, empty ×2 |
+| Button | State | Encoders 1..6 with the 909 | with the 808 |
+|--------|-------|----------------------------|--------------|
+| BD | 1 | Model, Tune, Decay, Attack, P.Dpth, Pitch | Model, Tune, Decay, Tone |
+| BD | 2 | Model, Drive, Dist | the same |
+| Snare | 1 | Model, Tune, Body (decay of the drum), NzDec (decay of the noise), Snappy | Model, Tune, Tone, Snappy |
+| Snare | 2 | Model, Drive, Dist | the same |
+| Tom | Low, Mid, High | Model, Tune, Decay, Attack, Drive, Dist | Model, Tune, Decay, Noise, Drive, Dist (no Noise for the congas) |
+| Perc | Rimshot / Claves | Model, Tune, Drive, Dist | Model, Tune, Decay, Drive, Dist |
+| Perc | Clap / Maracas | Model, Tune, Tail, Drive, Dist | Model, Tune, Decay, Drive, Dist |
+| Hat | Closed, Open | Model, Tune, Decay, Drive, Dist | Model, Tune, Decay, Tone, Drive, Dist |
+| Cymbal | Crash / Cymbal | Model, Tune, Decay, Drive, Dist | Model, Tune, Decay, Tone, Drive, Dist |
+| Cymbal | Ride / Cowbell | Model, Tune, Decay, Drive, Dist | the same |
 
 Level and pan are on the Mix pages.
 
@@ -510,21 +522,23 @@ Menu name: `Kit`, 1 page button.
 | 7 | Menu | `mode` | — | system MENU |
 | 11 | Edit | `back` | — | back to Main page |
 
-State `Kit properties`: encoder slots `DR_KIT 0`, `DR_KIT 1`, empty ×4.
+State `Kit properties`: `Accent`, `Veloc`, empty ×4.
 
 ### 5.5 Mix (`mainPage = 1`)
 
-Menu name: `Mix`, 6 page buttons with one state each. Encoders 1..3 are levels,
-4..6 the matching pans.
+Menu name: `Mix`, 6 page buttons. One drum per row: level, pan, reverb send.
 
 | # | Button | State | Encoders 1..3 | Encoders 4..6 |
 |--:|--------|-------|---------------|---------------|
-| 1 | Switch 1 | `Bass Drum Mix` | Level | Pan |
-| 2 | Switch 2 | `Snare Mix` | Level | Pan |
-| 3 | Switch 3 | `Tom Mix` | LoLvl, MidLvl, HiLvl | LoPan, MidPan, HiPan |
-| 4 | Switch 4 | `Perc Mix` | RsLvl, CpLvl | RsPan, CpPan |
-| 5 | Switch 5 | `Hat Mix` | ChLvl, OhLvl | ChPan, OhPan |
-| 6 | Switch 6 | `Ride Mix` | CrLvl, RdLvl | CrPan, RdPan |
+| 1 | Switch 1 | `Bass Drum Mix` | Level, Pan, Rev | — |
+| 2 | Switch 2 | `Snare Mix` | Level, Pan, Rev | — |
+| 3 | Switch 3 | `Tom Mix 1/2` | LoLvl, LoPan, LoRev | MidLvl, MidPan, MdRev |
+| 3 | Switch 3 again | `Tom Mix 2/2` | HiLvl, HiPan, HiRev | — |
+| 4 | Switch 4 | `Perc Mix` | RsLvl, RsPan, RsRev | CpLvl, CpPan, CpRev |
+| 5 | Switch 5 | `Hat Mix` | ChLvl, ChPan, ChRev | OhLvl, OhPan, OhRev |
+| 6 | Switch 6 | `Cymbal Mix` | CrLvl, CrPan, CrRev | RdLvl, RdPan, RdRev (`Cb...` for the cowbell) |
+
+The reverb of the whole kit is in the shared Arp/Fx, `Rev`. It adds to these sends.
 
 ---
 
@@ -688,14 +702,14 @@ desired state label appears.
 
 | Target | Buttons (script numbers) |
 |--------|--------------------------|
-| Parts / BD 1/2, 2/2 | `1`, `1`; `1`, `1`, `1` |
-| Parts / Snare | `1`, `2` |
+| Parts / BD, sound and drive | `1`, `1`; `1`, `1`, `1` |
+| Parts / Snare, sound and drive | `1`, `2`; press `2` again |
 | Parts / Low, Mid, High Tom | `1`, `3`; press `3` again to cycle |
 | Parts / Rimshot, Clap | `1`, `4`; press `4` again |
 | Parts / Closed Hat, Open Hat | `1`, `5`; press `5` again |
-| Parts / Crash, Ride | `1`, `6`; press `6` again |
-| Mix / BD, Snare, Tom | `2`, `1`; `2`, `2`; `2`, `3` |
-| Mix / Perc, Hat, Ride | `2`, `4`; `2`, `5`; `2`, `6` |
+| Parts / Crash, Ride or Cowbell | `1`, `6`; press `6` again |
+| Mix / BD, Snare, Tom | `2`, `1`; `2`, `2`; `2`, `3`; press `3` again for the High Tom |
+| Mix / Perc, Hat, Cymbal | `2`, `4`; `2`, `5`; `2`, `6` |
 | Kit / Kit properties | `3`, `1` |
 | Arp/Fx / Arp1, Arp2, Arp Feel | `4`, `1`; `4`, `1`, `1`; `4`, `1`, `1`, `1` |
 | Arp/Fx / Fx1, Fx2 | `4`, `2`; `4`, `3` |
@@ -709,6 +723,22 @@ desired state label appears.
 | Mixer mode | `10` |
 | Sequencer mode | `12` |
 | Previous / next timbre | `8` / `9` |
+
+### Sequencer Steps page
+
+From Sequencer mode, `2` opens the Steps page; `2` again changes its state.
+
+| Input | Result |
+|-------|--------|
+| Hold `2` + encoder 1 / 2 | move the playhead |
+| Hold `2` + `1` / `3` | one bar back / forward |
+| Hold `2` + encoder 3 / 4 / 5 / 6 | Vary / Shift / Human / Fill, selected drum |
+| Hold `3` + encoder 1 | Bars |
+| Hold `3` + encoder 3 / 4 / 5 / 6 | Vary / Shift / Human / Fill a beat, all drums |
+| Hold `2` + `5` | undo / redo |
+| Long `8` (drums) | copy popup: `1` the selected drum, `2` All, others cancel |
+| Long `9` | paste at the cursor |
+| `6` | help 1/2, then 2/2, then closed |
 
 Example:
 
@@ -724,7 +754,8 @@ scripts/ui_simulation.sh encoder 1 -3  # encoder 1, 3 ticks back
 
 ## 8. Caveats
 
-- **Long press** actions (copy/paste operator, envelope, matrix row, LFO) are
+- **Long press** actions (copy/paste operator, envelope, matrix row, LFO,
+  Steps page copy) and buttons held with an encoder are
   not reachable with `ui button`; it only calls
   `SynthState::buttonPressed()`. Long press comes from `buttonLongPressed()` in
   the physical encoder path.
@@ -748,9 +779,9 @@ scripts/ui_simulation.sh encoder 1 -3  # encoder 1, 3 ticks back
 | PFM3 page states/buttons/menus | `firmware/src/app/engine/pfm3/EditorPfm3.cpp:57-500` |
 | PFM3 button behaviour | `firmware/src/app/engine/pfm3/EditorPfm3.cpp:595-607,840-862,1040-1051` |
 | PFM3 element patching | `firmware/src/app/engine/pfm3/EditorPfm3.cpp:502-571` |
-| 909 page states/buttons/menus | `firmware/src/app/engine/drum909/EditorDrum909.cpp:107-292` |
-| 909 button behaviour | `firmware/src/app/engine/drum909/EditorDrum909.cpp:482-518` |
-| 909 shared Arp/Fx entry | `firmware/src/app/engine/drum909/EditorDrum909.cpp:356-374` |
+| 909 page states/buttons/menus | [EditorDrum909.cpp:98-381](../firmware/src/app/engine/drum909/EditorDrum909.cpp#L98-L381) |
+| 909 button behaviour | [EditorDrum909.cpp:609-644](../firmware/src/app/engine/drum909/EditorDrum909.cpp#L609-L644) |
+| 909 shared Arp/Fx entry | [EditorDrum909.cpp:484-489](../firmware/src/app/engine/drum909/EditorDrum909.cpp#L484-L489) |
 | Main page selection | `firmware/src/app/ui/ScreenEditor.cpp:368-398` |
 | Generic page button behaviour | `firmware/src/app/ui/EditorParamPage.cpp:850-885` |
 | Operator selector | `firmware/src/app/ui/EditorEngine.cpp:85-118` |

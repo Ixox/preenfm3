@@ -698,6 +698,14 @@ void EditorPreenSamp::drawAlgorithm() {
     }
 }
 
+const TftLogo* EditorPreenSamp::getLogo() const {
+#ifdef IMAGE_PREENSAMP
+    return &preensampLogo;
+#else
+    return nullptr;
+#endif
+}
+
 void EditorPreenSamp::displayEditorTitle() {
 #ifdef IMAGE_PREENSAMP
     // 240x100 band in the theme colour (COLOR_STEEL_BLUE = 0x383c55) with the

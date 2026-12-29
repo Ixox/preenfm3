@@ -35,7 +35,7 @@ above 95 % in any RAM region.
 | ITCMRAM | `0x00000004` | 63 KB | none configured; never cached | none (zeroed) | hot FM tables, user waveforms, time-critical code | 51,464 B | 79.77 |
 | DTCMRAM | `0x20000000` | 128 KB | none configured; never cached | `.data` copied, `.bss` zeroed | hot per-sample state, waveform tables, user buffers, stack | 118,944 B | 90.75 |
 | RAM_D1 | `0x24000000` | 512 KB | MPU R1, write-through | none (zeroed) | display buffers, engine state, FX delay lines | 471,252 B | 89.88 |
-| RAM_D2 | `0x30000000` | 128 KB | MPU R2, write-through | none (zeroed) | SAI audio buffers, then the JT-8000 delay pool **or** the PreenSamp sample buffers | 67,072 B | 51.17 |
+| RAM_D2 | `0x30000000` | 128 KB | MPU R2, write-through | none (zeroed) | SAI audio buffers, the original engine of the Mixer (144 B), then the JT-8000 delay pool **or** the PreenSamp sample buffers | 67,072 B | 51.17 |
 | RAM_D2B | `0x30020000` | 128 KB | MPU R3, write-through | none (zeroed) | CPU-only audio: global FX/reverb buffers | 126,964 B | 96.87 |
 | RAM_D2C | `0x30040000` | 32 KB | MPU R5, non-cacheable, shareable | none (zeroed) | SD/SPI2 DMA and FatFs buffers | 26,800 B | 81.79 |
 | RAM_D3 | `0x38000000` | 64 KB | MPU R4, write-back | none (zeroed) | cold data: sequencer, preset mirrors, FX input buffers | 45,928 B | 70.08 |
@@ -89,7 +89,9 @@ The macro definitions are duplicated between `TftDisplay.h` and
 4. **RAM_D2** — audio data close to the SAI DMA: the three DAC waveform
    buffers, then the JT-8000 engine's delay pool (56.2 KB) and the PreenSamp sample
    buffers (68 KB). Write-through cacheable, so CPU writes reach memory
-   without an explicit clean.
+   without an explicit clean. It also holds the 144 bytes of
+   [originalEngine_](../firmware/src/app/synth/Timbre.cpp#L36), the settings
+   that come back with the original engine of an instrument.
 5. **RAM_D2B** — CPU-only audio buffers for the global FX/reverb (delay,
    predelay, diffusers). Write-through cacheable; no DMA touches this region.
 6. **RAM_D2C** — the SPI2/SD DMA and FatFs buffers. Non-cacheable, so no cache
@@ -164,7 +166,7 @@ Largest symbols per region, from
 |---|---|
 | 153,600 | `tftMemory` |
 | 49,152 | `Timbre::delayBuffer` (FX2, 6 × 2048 floats) |
-| 45,192 | `drum909Kits_` (9W9, see [Engine buffers](#engine-buffers)) |
+| 45,192 | `drum909Kits_` (9W9, 47,904 since the 808 models, see [Engine buffers](#engine-buffers)) |
 | 28,676 | `FxBus::delay1Buffer` |
 | 28,512 | `tftForeground` |
 | 28,480 | `Preenfm3Engine::pfm3VoiceStates_` (20 × PFM3 voice state) |
@@ -249,7 +251,7 @@ JT8000 build for the JT8000 rows.
 | PFM3 | `userWaveform` (6 × 1024 floats), `Pfm3Env::incTab` | 30,980 | ITCM |
 | DX7 | `dx7VoiceStates` (20 voices, shared) | 20,320 | RAM_D1 |
 | DX7 | `sintab`, `exp2tab`, `lut` (MSFA fixed tables) | 20,484 | ITCM |
-| DRUM909 | `drum909Kits_` (six kits, one per timbre) | 45,192 | RAM_D1 |
+| DRUM909 | `drum909Kits_` (six kits, one per timbre, 909 and 808 models) | 47,904 | RAM_D1 |
 | TB303 | `tb303Engines` (six instances) | 10,080 | RAM_D1 |
 | FMINI | `tracks` (one per timbre) | 10,368 | RAM_D1 |
 | BYOS | `ByosEngine::voiceStates_` | 480 | DTCM |
@@ -260,10 +262,10 @@ JT8000 build for the JT8000 rows.
 PFM3 and DX7 are the only engines that place data in ITCM (PFM3's user
 waveforms and envelope table, MSFA's fixed FM tables). PFM3's waveform tables
 stay in DTCM because they are read every sample. The largest engine buffers are
-JT8000's `jpCore` (58,672 B) and DRUM909's kits (45,192 B) in RAM_D1, and
+JT8000's `jpCore` (58,672 B) and DRUM909's kits (47,904 B) in RAM_D1, and
 JT8000's delay pool (124,592 B) in RAM_D2.
 
-The six per-timbre engine instances are small (120 B for DX7 up to 7,152 B for
+The six per-timbre engine instances are small (120 B for DX7 up to 7,008 B for
 DRUM909) and live in DTCM, except TB303, whose 10,080 B array is in RAM_D1 and
 is therefore listed above. The 20 shared `Voice` objects, `Timbre::delayBuffer`
 (the FX2 delay, 49,152 B) and the `FxBus` buffers belong to the firmware, not to

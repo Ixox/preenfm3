@@ -23,6 +23,7 @@
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "Timbre.h"
+#include "EditorEngine.h"
 #include "engine/EngineDescriptor.h"
 
 #include <math.h>
@@ -320,6 +321,9 @@ const struct PfmMixerMenu mixerMenu = {
 ScreenMixer::ScreenMixer() {
     mixColumn_[0] = 0;
     mixColumn_[1] = 0;
+    logoTicks_ = 0;
+    logoTimbre_ = 0;
+    logoSelected_ = 0;
     for (int k = 0; k < NUMBER_OF_TIMBRES; k++) {
         valueChangedCounter_[k] = 0;
     }
@@ -494,6 +498,11 @@ void* ScreenMixer::getValuePointer(int valueType, int encoder) {
 
 // slowTick() periods a changed value stays highlighted.
 static const int MIXER_CHANGED_TICKS = 4;
+// The first period is already running: 1 to 1.25 s.
+static const int MIXER_LOGO_TICKS = 5;
+static const int MIXER_LOGO_ROWS = 3;
+// Half of each line is over the next row, to touch its instrument number.
+static const int MIXER_LOGO_LINE_H = 4;
 
 // All, Inst, Midi, Scala and Global pages: the setting's name under the header,
 // then six rows with a name and a value box, plus a meter for an instrument.
@@ -505,15 +514,17 @@ static const int NUMBER_W = 16;
 static const int EDIT_NAME_DY = 5;
 static const int EDIT_METER_DY = 22;
 static const int EDIT_METER_W = 142;
-static const int EDIT_METER_H = 8;
+static const int EDIT_METER_H = 12;
 static const int EDIT_BOX_X = 168;
 static const int EDIT_BOX_W = 70;
 static const int EDIT_BOX_DY = 3;
 static const int EDIT_BOX_H = 30;
+// Frame of the selected instrument.
+static const int SELECTED_LINE_W = 1;
 
 // Mix page: one compact row per instrument. The row of the selected instrument
 // is opened: name, cells laid out like the sequencer's (one per encoder) and a
-// wide meter. Every row ends with a gray line.
+// wide meter.
 static const int MIX_TOP_Y = 23;
 static const int MIX_ROW_H = 27;
 static const int MIX_OPEN_H = 109;
@@ -639,6 +650,12 @@ bool ScreenMixer::isRowPage() {
     return !isMixPage() && !isGlobalPage();
 }
 
+bool ScreenMixer::isEnginePage() {
+    const int button = synthState_->fullState_.mixerCurrentEdit;
+    const int state = synthState_->fullState_.buttonState[BUTTONID_MIXER_FIRST_BUTTON + button];
+    return isRowPage() && mixerMenu.mixerButton[button]->state[state]->mixerValueType == MIXER_VALUE_ENGINE;
+}
+
 int ScreenMixer::getMixState() {
     return synthState_->fullState_.buttonState[BUTTONID_MIXER_MIX];
 }
@@ -660,8 +677,27 @@ int ScreenMixer::getMixCellY(int cell) {
 
 // The instrument number, black on the instrument's colour. It turns white while
 // the instrument plays.
+TFT_COLOR ScreenMixer::getNumberBackground(int timbre) const {
+    const bool silent = synthState_->mixerState_.instrumentState_[timbre].numberOfVoices == 0;
+    return silent ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + timbre);
+}
+
+// Around the selected row, closed on the left by its number. The first pixel is
+// in the gap under the previous row, see getGapColor().
+void ScreenMixer::drawSelectedFrame(int timbre, int y, int height) {
+    const TFT_COLOR color = getNumberBackground(timbre);
+    tft_->fillArea(0, y - 1, 240, SELECTED_LINE_W, color);
+    tft_->fillArea(240 - SELECTED_LINE_W, y, SELECTED_LINE_W, height, color);
+    tft_->fillArea(0, y + height - SELECTED_LINE_W, 240, SELECTED_LINE_W, color);
+}
+
+// The line of pixels under a row: the frame of the next one if it is selected.
+TFT_COLOR ScreenMixer::getGapColor(int timbre) const {
+    return timbre + 1 == synthState_->getCurrentTimbre() ? getNumberBackground(timbre + 1) : mixerTheme.screenBackground;
+}
+
 void ScreenMixer::drawInstrumentNumber(int timbre, bool playing) {
-    if (isGlobalPage()) {
+    if (isGlobalPage() || isUnderLogo(timbre)) {
         return;
     }
     int top, height, textY;
@@ -675,8 +711,7 @@ void ScreenMixer::drawInstrumentNumber(int timbre, bool playing) {
         height = opened ? MIX_OPEN_H - 1 : MIX_ROW_H - 1;
         textY = top + (opened ? (height - Font_Large.height) / 2 : MIX_NUMBER_DY);
     }
-    const bool silent = synthState_->mixerState_.instrumentState_[timbre].numberOfVoices == 0;
-    const TFT_COLOR background = silent ? COLOR_GRAY : (TFT_COLOR)(COLOR_INSTRUMENT_1 + timbre);
+    const TFT_COLOR background = getNumberBackground(timbre);
     const int x = (NUMBER_W - Font_Large.stepX) / 2;
 
     // Around the digit only, so it does not flicker when a note plays.
@@ -688,6 +723,9 @@ void ScreenMixer::drawInstrumentNumber(int timbre, bool playing) {
     tft_->setCharColor(playing ? COLOR_WHITE : COLOR_BLACK);
     tft_->setCursorInPixel(x, textY);
     tft_->print(timbre + 1);
+    if (logoTicks_ > 0) {
+        drawLogoLines();
+    }
 }
 
 // Text of one setting of an instrument, at most 9 characters.
@@ -809,6 +847,9 @@ void ScreenMixer::drawCentered(int left, int y, int width, const char* text, TFT
 // The value in the blue box. Only the margins are filled around the text, so
 // it can change without erasing first.
 void ScreenMixer::drawEditRowValue(int timbre) {
+    if (isUnderLogo(timbre)) {
+        return;
+    }
     const int button = synthState_->fullState_.mixerCurrentEdit;
     const int buttonState = synthState_->fullState_.buttonState[BUTTONID_MIXER_FIRST_BUTTON + button];
     const int type = mixerMenu.mixerButton[button]->state[buttonState]->mixerValueType;
@@ -818,8 +859,10 @@ void ScreenMixer::drawEditRowValue(int timbre) {
     formatValue(timbre, type, value, warning);
 
     const int top = EDIT_ROW_Y + timbre * EDIT_ROW_H + EDIT_BOX_DY;
-    // Scale file names are in the small font.
-    const bool small = type == MIXER_VALUE_SCALA_SCALE && synthState_->mixerState_.instrumentState_[timbre].scalaEnable;
+    // Scale file names are in the small font, and what the large one would draw
+    // out of the box: its last letter is wider than its step.
+    const bool small = (type == MIXER_VALUE_SCALA_SCALE && synthState_->mixerState_.instrumentState_[timbre].scalaEnable) ||
+                       getLength(value) * Font_Large.stepX >= EDIT_BOX_W;
     const int height = small ? Font_Small.height : Font_Large.height;
     const int width = getLength(value) * (small ? Font_Small.stepX : Font_Large.stepX);
     const int x = EDIT_BOX_X + (EDIT_BOX_W - width) / 2;
@@ -839,16 +882,76 @@ void ScreenMixer::drawEditRowValue(int timbre) {
     }
 }
 
+// Just below the row of the instrument, or just above the last three.
+int ScreenMixer::getLogoFirstRow() const {
+    return logoTimbre_ < MIXER_LOGO_ROWS ? logoTimbre_ + 1 : logoTimbre_ - MIXER_LOGO_ROWS;
+}
+
+bool ScreenMixer::isUnderLogo(int timbre) const {
+    return logoTicks_ > 0 && timbre >= getLogoFirstRow() && timbre < getLogoFirstRow() + MIXER_LOGO_ROWS;
+}
+
+void ScreenMixer::showEngineLogo(int timbre) {
+    if (logoTicks_ > 0 && logoTimbre_ != timbre) {
+        hideEngineLogo();
+    }
+    logoTicks_ = MIXER_LOGO_TICKS;
+    logoTimbre_ = (uint8_t)timbre;
+    logoSelected_ = (uint8_t)synthState_->getCurrentTimbre();
+
+    const int index = SynthEngineFactory::indexOf((SynthEngineType)synthState_->mixerState_.instrumentState_[timbre].engine);
+    if (index < 0) {
+        return;
+    }
+    const EditorEngine* editor = SynthEngineFactory::at(index)->editor();
+    const TftLogo* logo = editor->getLogo();
+    const TFT_COLOR background = logo != nullptr ? COLOR_BLACK : editor->getTheme().titleBackgroundColor;
+    const int y = EDIT_ROW_Y + getLogoFirstRow() * EDIT_ROW_H;
+    const int height = MIXER_LOGO_ROWS * EDIT_ROW_H;
+    drawLogoLines();
+    tft_->fillArea(0, y + MIXER_LOGO_LINE_H / 2, 240, height - MIXER_LOGO_LINE_H, background);
+    if (logo != nullptr) {
+        tft_->drawLogoAt(logo, (uint8_t)((240 - logo->width) / 2), (uint16_t)(y + (height - logo->height) / 2));
+        return;
+    }
+    const char* title = editor->getTitleText();
+    tft_->setCursorInPixel(120 - getLength(title) * Font_Large.stepX / 2, y + (height - Font_Large.height) / 2);
+    tft_->print(title, editor->getTheme().titleTextColor, background);
+}
+
+void ScreenMixer::drawLogoLines() {
+    const TFT_COLOR line = (TFT_COLOR)(COLOR_INSTRUMENT_1 + logoTimbre_);
+    const int y = EDIT_ROW_Y + getLogoFirstRow() * EDIT_ROW_H - MIXER_LOGO_LINE_H / 2;
+    tft_->fillArea(0, y, 240, MIXER_LOGO_LINE_H, line);
+    tft_->fillArea(0, y + MIXER_LOGO_ROWS * EDIT_ROW_H, 240, MIXER_LOGO_LINE_H, line);
+}
+
+void ScreenMixer::hideEngineLogo() {
+    logoTicks_ = 0;
+    refresh(19, 14);
+}
+
 void ScreenMixer::drawEditRow(int timbre, int currentTimbre) {
+    if (isUnderLogo(timbre)) {
+        return;
+    }
     const bool selected = currentTimbre == timbre;
     const bool silent = synthState_->mixerState_.instrumentState_[timbre].numberOfVoices == 0;
     const int y = EDIT_ROW_Y + timbre * EDIT_ROW_H;
 
     tft_->fillArea(NUMBER_W, y, EDIT_BOX_X - NUMBER_W, EDIT_ROW_H - 1, mixerTheme.screenBackground);
-    tft_->fillArea(0, y + EDIT_ROW_H - 1, 240, 1, COLOR_GRAY_DARK);
+    // Around the value box only, so it does not flicker.
+    const int boxBottom = EDIT_BOX_DY + EDIT_BOX_H;
+    const int boxRight = EDIT_BOX_X + EDIT_BOX_W;
+    tft_->fillArea(EDIT_BOX_X, y, EDIT_BOX_W, EDIT_BOX_DY, mixerTheme.screenBackground);
+    tft_->fillArea(EDIT_BOX_X, y + boxBottom, EDIT_BOX_W, EDIT_ROW_H - 1 - boxBottom, mixerTheme.screenBackground);
+    tft_->fillArea(boxRight, y, 240 - boxRight, EDIT_ROW_H - 1, mixerTheme.screenBackground);
+    tft_->fillArea(0, y + EDIT_ROW_H - 1, 240, 1, getGapColor(timbre));
     if (timbre == 0) {
-        // Line above the first row, like the ones between the rows.
-        tft_->fillArea(0, y - 1, 240, 1, COLOR_GRAY_DARK);
+        // The line of a logo or the frame may have been there.
+        tft_->fillArea(0, y - 2, 240, 2, mixerTheme.screenBackground);
+    } else if (timbre == NUMBER_OF_TIMBRES - 1) {
+        tft_->fillArea(0, y + EDIT_ROW_H, 240, MIXER_LOGO_LINE_H / 2, mixerTheme.screenBackground);
     }
     drawInstrumentNumber(timbre, false);
     tft_->setCharBackgroundColor(mixerTheme.screenBackground);
@@ -871,6 +974,12 @@ void ScreenMixer::drawEditRow(int timbre, int currentTimbre) {
     Rect meterRect;
     if (getMeterGeometry(timbre, meterRect)) {
         drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false);
+    }
+    if (selected) {
+        drawSelectedFrame(timbre, y, EDIT_ROW_H);
+    }
+    if (logoTicks_ > 0) {
+        drawLogoLines();
     }
 }
 
@@ -957,7 +1066,11 @@ void ScreenMixer::drawMixRow(int timbre, int currentTimbre) {
     tft_->fillArea(MIX_VALUE_X, y + MIX_VALUE_DY + Font_Large.height, 240 - MIX_VALUE_X,
                    MIX_ROW_H - 1 - MIX_VALUE_DY - Font_Large.height, mixerTheme.screenBackground);
     tft_->fillArea(MIX_VALUE_RIGHT, y + MIX_VALUE_DY, 240 - MIX_VALUE_RIGHT, Font_Large.height, mixerTheme.screenBackground);
-    tft_->fillArea(0, y + MIX_ROW_H - 1, 240, 1, COLOR_GRAY_DARK);
+    tft_->fillArea(0, y + MIX_ROW_H - 1, 240, 1, getGapColor(timbre));
+    if (timbre == 0) {
+        // The frame may have been there.
+        tft_->fillArea(0, y - 1, 240, 1, mixerTheme.screenBackground);
+    }
     tft_->setCharBackgroundColor(mixerTheme.screenBackground);
     drawInstrumentNumber(timbre, false);
     tft_->setCharBackgroundColor(mixerTheme.screenBackground);
@@ -999,7 +1112,7 @@ void ScreenMixer::drawMixOpenRow(int timbre) {
     }
     tft_->fillArea(NUMBER_W, boxes + MIX_CELL_H, 240 - NUMBER_W, MIX_CELL_DY - MIX_CELL_H, background);
 
-    // Around the meter, and the line closing the row.
+    // Around the meter, and the gap closing the row.
     const int meterY = y + MIX_OPEN_METER_DY;
     tft_->fillArea(NUMBER_W, boxesEnd, 240 - NUMBER_W, meterY - boxesEnd, background);
     tft_->fillArea(NUMBER_W, meterY, MIX_OPEN_METER_X - NUMBER_W, MIX_OPEN_METER_H, background);
@@ -1007,7 +1120,7 @@ void ScreenMixer::drawMixOpenRow(int timbre) {
                    background);
     tft_->fillArea(NUMBER_W, meterY + MIX_OPEN_METER_H, 240 - NUMBER_W, y + MIX_OPEN_H - 1 - meterY - MIX_OPEN_METER_H,
                    background);
-    tft_->fillArea(0, y + MIX_OPEN_H - 1, 240, 1, COLOR_GRAY_DARK);
+    drawSelectedFrame(timbre, y, MIX_OPEN_H);
 
     Rect meterRect;
     if (getMeterGeometry(timbre, meterRect)) {
@@ -1148,8 +1261,14 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
     const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit];
     bool isGlobalSettings = currentButton->state[0]->mixerValueType == MIXER_VALUE_GLOBAL_SETTINGS_1;
 
+    // Another instrument was selected.
+    if (logoTicks_ > 0 && currentTimbre != logoSelected_ && refreshStatus == 19) {
+        logoTicks_ = 0;
+    }
+
     switch (refreshStatus) {
     case 20:
+        logoTicks_ = 0;
         tft_->pauseRefresh();
         tft_->clear(mixerTheme.screenBackground);
         tft_->fillArea(0, 0, 240, 21, mixerTheme.headerBackground);
@@ -1179,10 +1298,7 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
         const int rowTop = EDIT_ROW_Y + timbre * EDIT_ROW_H;
         const bool used = timbre < numberOfGlobalSettings[globalSettingPage];
         tft_->fillArea(0, rowTop, used ? EDIT_BOX_X : 240, EDIT_ROW_H - 1, mixerTheme.screenBackground);
-        tft_->fillArea(0, rowTop + EDIT_ROW_H - 1, 240, 1, COLOR_GRAY_DARK);
-        if (timbre == 0) {
-            tft_->fillArea(0, rowTop - 1, 240, 1, COLOR_GRAY_DARK);
-        }
+        tft_->fillArea(0, rowTop + EDIT_ROW_H - 1, 240, 1, mixerTheme.screenBackground);
         if (!used) {
             break;
         }
@@ -1379,11 +1495,19 @@ void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldVal
         tft_->setPaletteColor(COLOR_INSTRUMENT_1 + timbre, instrumentColors[color].screen);
         synthState_->updateInstrumentLeds();
         drawInstrumentNumber(timbre, false);
+        if (timbre == synthState_->getCurrentTimbre()) {
+            drawSelectedFrame(timbre, EDIT_ROW_Y + timbre * EDIT_ROW_H, EDIT_ROW_H);
+        }
     }
     if (mixerValue == MIXER_VALUE_ENGINE && oldValue != newValue) {
         synthState_->fullState_.mainPage = -1;
-        // Redraw this row so the engine magic follows the new engine.
-        refresh(19 - timbre, 19 - timbre);
+        // Redraw this row so the engine magic follows the new engine. A refresh
+        // in flight keeps the rows it still has to draw.
+        if (isEnginePage()) {
+            showEngineLogo(timbre);
+        }
+        const int row = 19 - timbre;
+        refresh(*refreshStatusP_ > row ? *refreshStatusP_ : row, row);
     }
     if (isMixPage()) {
         const int shown = mixCells[getMixState()][mixColumn_[getMixState()]]->mixerValueType;
@@ -1443,7 +1567,7 @@ void ScreenMixer::newMixerValueFromExternal(uint8_t valueType, uint8_t timbre, f
 }
 
 bool ScreenMixer::getMeterGeometry(int timbre, Rect& rect) {
-    if (isGlobalPage()) {
+    if (isGlobalPage() || isUnderLogo(timbre)) {
         return false;
     }
     if (isMixPage()) {
@@ -1465,6 +1589,9 @@ bool ScreenMixer::getMeterGeometry(int timbre, Rect& rect) {
 }
 
 void ScreenMixer::slowTick() {
+    if (logoTicks_ > 0 && --logoTicks_ == 0) {
+        hideEngineLogo();
+    }
     // Indexed by row, or by cell on the Mix page.
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         if (valueChangedCounter_[timbre] > 0) {
@@ -1658,6 +1785,10 @@ void ScreenMixer::encoderTurnedWhileButtonPressed(int encoder, int ticks, int bu
 
 void ScreenMixer::buttonPressed(int button) {
     struct FullState* fullState = &synthState_->fullState_;
+
+    if (logoTicks_ > 0) {
+        hideEngineLogo();
+    }
 
     if (button >= BUTTON_SWITCH_1 && button <= BUTTON_SWITCH_6) {
         if (fullState->mixerCurrentEdit != button) {

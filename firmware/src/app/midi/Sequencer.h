@@ -18,6 +18,7 @@
 #define MIDI_SEQUENCER_H_
 
 #include "Common.h"
+#include "DrumStep.h"
 #include <stdint.h>
 
 class Synth;
@@ -134,6 +135,21 @@ static inline bool stepSlidesInto(const StepSeqValue* sequence, int step, int le
            (sequence[step + 1].full & 0xffffff00) != 0;
 }
 
+// Actions on the steps under the cursor.
+enum StepAction {
+    STEP_ACTION_SHIFT, // amount: steps, negative = earlier
+    STEP_ACTION_HUMAN, // amount: 0..STEP_HUMAN_MAX, how far from the original
+    STEP_ACTION_FILL,  // amount: 0..STEP_FILL_MAX: none, 1/4, off-beat, 1/8, 1/16
+    STEP_ACTION_VARY,  // amount: 0..STEP_VARY_MAX changes
+    STEP_ACTION_BEAT   // amount: 0..STEP_BEAT_MAX: none, or a style, on all the drums
+};
+#define STEP_HUMAN_MAX 8
+#define STEP_FILL_MAX  4
+#define STEP_VARY_MAX  8
+#define STEP_BEAT_MAX  8
+// The cursor covers one bar at most.
+#define STEP_ACTION_MAX_STEPS 32
+
 class Sequencer {
 public:
     Sequencer();
@@ -144,6 +160,9 @@ public:
     void getFullState(uint8_t* buffer, uint32_t* size);
     void getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seqNumber);
     void setFullState(uint8_t* buffer);
+    // Stops, and clears the sequences, the patterns, mute, solo, rec and the
+    // name. The tempo, the settings and the copied steps stay.
+    void newSequence();
 
     void setTempo(float newTempo);
 
@@ -351,6 +370,17 @@ public:
     // One level of undo on the steps of one sequence. Edits sharing the same key
     // are taken back together.
     void saveUndo(int sequence, uint32_t key);
+    // The next saveUndo() with this key saves nothing.
+    bool isUndoSaved(int sequence, uint32_t key) const {
+        return undoSequence_ == sequence && undoKey_ == key;
+    }
+    bool hasUndo() const {
+        return undoSequence_ >= 0;
+    }
+    // The next undo() redoes.
+    bool isUndoRedo() const {
+        return undoIsRedo_;
+    }
     uint32_t newUndoKey() {
         return ++undoCounter_;
     }
@@ -362,8 +392,39 @@ public:
     int undo(bool& redone);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
-    void copySequence(int instrument, int startStep, int count);
-    void pasteSequence(int instrument, int startStep);
+    // sequence: -1 = the one of the instrument, also for the drums below.
+    // drum: only this one, -1 = all of them.
+    void copySequence(int instrument, int startStep, int count, int sequence = -1, int drum = -1);
+    // False when the copy is of the other type (notes or drums).
+    // drum: the line that takes a single copied drum, -1 = the same one. full is
+    // set when a step could not take it.
+    bool pasteSequence(int instrument, int startStep, int sequence = -1, int drum = -1, bool* full = nullptr);
+
+    // Drum sequences: the steps are packed as in DrumStep.h.
+    // An empty sequence of a drum engine is one too, before its first hit.
+    bool isDrumSequence(int instrument, int sequence = -1);
+    // Converts the steps, with the drums of the instrument. Drums to notes keeps
+    // 3 hits per step.
+    void setDrumSequence(int instrument, bool drums, int sequence = -1);
+    int getDrumCount(int instrument);
+    const char* getDrumName(int instrument, int drum);
+    bool getDrumHit(int instrument, int step, int drum, DrumHit& hit);
+    // Edits of one drum on the steps [first, last). False when a step was full.
+    bool toggleDrumHits(int instrument, int drum, int first, int last);
+    bool changeDrumLevel(int instrument, int drum, int first, int last, int ticks);
+    void changeDrumRatchet(int instrument, int drum, int first, int last, int ticks);
+    void changeDrumChance(int instrument, int drum, int first, int last, int ticks);
+    void clearDrum(int instrument, int drum);
+
+    // They start from the steps saved by saveUndo(), so an amount of 0 gives them
+    // back. drum: only this one, -1 = all of them; ignored for notes. The same
+    // seed gives the same random values. False when a full step lost or refused a
+    // hit.
+    bool applyStepAction(int instrument, StepAction action, int drum, int first, int count, int amount, uint32_t seed);
+    // 1, 2 or 4 times the length saved by the undo, with the content repeated.
+    // False, and no change, over 4 bars.
+    bool repeatSequence(int instrument, int times);
+    static const char* getBeatName(int beat);
 
     void selectPattern(int slot);
     void copyPattern();
@@ -449,6 +510,23 @@ private:
     void liveNoteOn(uint8_t instrument, uint8_t note, uint8_t velocity);
     void liveNoteOff(uint8_t instrument, uint8_t note);
     void closeLiveChord(uint8_t endStep, uint8_t endOffset);
+
+    bool isDrums(int sequence) const {
+        return (drumSequences_ >> sequence) & 1;
+    }
+    void processDrumSteps(int instrument, uint16_t endTimer);
+    int drumOfNote(int instrument, uint8_t note);
+    uint8_t drumNote(int instrument, int drum);
+    DrumHit defaultDrumHit(uint8_t velocity) const;
+    void startDrumSequence(int sequence);
+    bool applyBeat(int instrument, int beat, int first, int count, int resolution, uint32_t seed, StepSeqValue* w);
+    bool applyDrumAction(int sequence, StepAction action, int drum, int first, int count, int amount, uint32_t seed, StepSeqValue* w);
+    void applyNoteAction(StepAction action, int first, int count, int amount, uint32_t seed, int resolution, const StepSeqValue* base,
+                         StepSeqValue* w);
+    void writeDrumStep(int sequence, int step, uint64_t value);
+    bool addDrumHits(int instrument, int drum, int first, int last);
+    void recordDrum(uint8_t instrument, uint8_t note, uint8_t velocity);
+
     char sequenceName_[13];
     Synth* synth_;
     ScreenSequencer* displaySequencer_;
@@ -489,6 +567,7 @@ private:
     bool stepSeqActivated_[NUMBER_OF_STEP_SEQUENCES]; // notes in the step grid
     uint8_t sequenceBars_[NUMBER_OF_STEP_SEQUENCES];       // 0 = default 4
     uint8_t sequenceResolution_[NUMBER_OF_STEP_SEQUENCES]; // 0 = default 16
+    uint32_t drumSequences_;                               // bit n = sequence n is a drum sequence
     bool recording_[NUMBER_OF_TIMBRES];
     bool muted_[NUMBER_OF_TIMBRES];
     bool solo_[NUMBER_OF_TIMBRES];
@@ -519,6 +598,16 @@ private:
     // Each instrument points to its own step seq
     uint8_t instrumentStepSeq_[NUMBER_OF_TIMBRES];
 
+    // The drum step being played: a copy, so an edit is heard at the next pass.
+    struct DrumPlay {
+        uint64_t step;
+        uint8_t fired[DRUM_STEP_MAX_DRUMS];    // hits already played, ratchet included
+        uint8_t sounding[DRUM_STEP_MAX_DRUMS]; // notes to release, 0 = none
+        uint16_t skipDrums;                    // just played by hand on skipStep
+        uint8_t skipStep;
+    };
+    DrumPlay drumPlay_[NUMBER_OF_TIMBRES];
+
     // Tmp step seq to store current pressed midi keys
     StepSeqValue tmpStepValue_;
 
@@ -537,6 +626,8 @@ private:
     StepSeqValue copyBuffer_[MAX_STEPS];
     uint16_t copyCount_;
     bool copyValid_;
+    bool copyDrums_;
+    int8_t copyDrum_; // the only drum copied, -1 = all
 
     // Patterns
     SeqPattern patterns_[NUMBER_OF_PATTERNS];
@@ -555,7 +646,9 @@ private:
     StepSeqValue undoSteps_[MAX_STEPS];
     int8_t undoSequence_;
     bool undoActivated_;
+    bool undoDrums_;
     bool undoIsRedo_;
+    uint8_t undoBars_; // length before repeatSequence(), 0 = not changed
     uint32_t undoKey_;
     uint32_t undoCounter_;
     uint32_t liveTake_;

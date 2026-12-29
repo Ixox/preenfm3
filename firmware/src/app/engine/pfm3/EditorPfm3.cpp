@@ -629,10 +629,18 @@ const char* EditorPfm3::getTitleText() const {
     return "preenfm3";
 }
 
+const TftLogo* EditorPfm3::getLogo() const {
+#ifdef IMAGE_PFM3
+    return &pfm3Logo;
+#else
+    return nullptr;
+#endif
+}
+
 void EditorPfm3::displayEditorTitle() {
 #ifdef IMAGE_PFM3
-    // 100x100 asset centred in the free title band (y=21..159).
-    tft_->drawLogoAt(&pfm3Logo, 70, 40);
+    // 240x104 asset centred in the free title band (y=21..155).
+    tft_->drawLogoAt(&pfm3Logo, 0, 36);
 #else
     EditorEngine::displayEditorTitle();
 #endif

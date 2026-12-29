@@ -333,10 +333,18 @@ void EditorTb303::buttonPressed(int button) {
     synthState_->propagateNewScreenPage();
 }
 
+const TftLogo* EditorTb303::getLogo() const {
+#ifdef IMAGE_303
+    return &acidLogo;
+#else
+    return nullptr;
+#endif
+}
+
 void EditorTb303::displayEditorTitle() {
 #ifdef IMAGE_303
-    // 70x70 asset centred in the free title band (like the preenFM3 logo).
-    tft_->drawLogoAt(&acidLogo, (TFT_WIDTH - acidLogo.width) / 2, 55);
+    // 240x104 drawing of a TB-303, centred above the oscilloscope.
+    tft_->drawLogoAt(&acidLogo, (TFT_WIDTH - acidLogo.width) / 2, 38);
 #else
     EditorEngine::displayEditorTitle();
 #endif

@@ -35,8 +35,8 @@ build/host-simulator/simulator/preenfm3_simulator --sd ~/my_sd_card
 | Action | How |
 |---|---|
 | Turn an encoder | Mouse wheel over it, or drag up and down |
-| Press a button | Left click. Keep it down for a long press |
-| Button + encoder, or two buttons | Right click on the first button: it stays down (orange border) until the next right click |
+| Press a button | Left click on it, or on its label at the bottom of the screen for the buttons 1 to 6. Keep it down for a long press |
+| Button + encoder, or two buttons | Right click on the first button, on the panel or on the screen: it stays down (orange border) until the next right click |
 | Press a button or play a note with the keyboard | See [Keyboard](#keyboard) |
 | MIDI | Connect a keyboard or a DAW to the ALSA port `preenFM3 simulator`, for example with `aconnect` |
 
@@ -111,6 +111,18 @@ replaced:
 | [AlsaMidi.cpp](AlsaMidi.cpp) | The MIDI cable |
 | [FrontPanel.cpp](FrontPanel.cpp) | The front panel: drawing and mouse |
 | [main.cpp](main.cpp) | The window, the sound, the keyboard, the options |
+
+The front panel is two pictures, twice the size of the window:
+[panel.svg](panel.svg), and [panel_sprites.svg](panel_sprites.svg) for what changes: the
+pressed buttons, the marks of the encoders, the LEDs. After a change in one of them, make
+the PNG again. If something moves, change its place in [FrontPanel.cpp](FrontPanel.cpp)
+too.
+
+```sh
+cd simulator
+rsvg-convert -z 2 panel.svg -o panel.png
+rsvg-convert -z 2 panel_sprites.svg -o panel_sprites.png
+```
 
 The rest (HAL, engines list, build of the synth) is shared with
 [the tests](../tests/README.md).

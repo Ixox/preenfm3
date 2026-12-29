@@ -72,6 +72,7 @@ public:
     void paramChanged();
     void slowParamChange();
     void mixAdd(float* inStereo, float send, float reverbLevel);
+    void mixAddMono(const float* inMono, float volume, float reverbLevel);
     void processBlock(int32_t* outBuff);
     float delayInterpolation(float readPos, float buffer[], int bufferLenM1);
     void lfoProcess(float* lfo, float* lfotri, float* lfoInc);

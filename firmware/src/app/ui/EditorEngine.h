@@ -130,6 +130,10 @@ public:
     virtual SynthEngineType getEngineType() const = 0;
     // Display name of the engine.
     virtual const char* getTitleText() const = 0;
+    // Logo of the engine, or nullptr: its name is shown instead. 100 px high at most.
+    virtual const TftLogo* getLogo() const {
+        return nullptr;
+    }
     // Engine UI colours.
     virtual const EditorTheme& getTheme() const {
         return theme_;

@@ -39,6 +39,20 @@ enum SeqPage {
 // Note name with its octave: "C-4", "F#-2". buf holds 5 characters.
 void formatNote(char* buf, int midiNote);
 
+// Popup of the Steps page that waits for a button.
+enum StepMenu { STEP_MENU_NONE = 0, STEP_MENU_COPY };
+
+// The six buttons while Steps or Edit is held. 0: the usual ones.
+#define HELD_LABEL_EDIT  0x01
+#define HELD_LABEL_STEPS 0x02
+// With Steps
+#define HELD_LABEL_SAVED 0x04 // there is something to undo
+#define HELD_LABEL_REDO  0x08 // the next undo redoes
+#define HELD_LABEL_ARMED 0x10 // recording is on
+
+#define SEQ_POPUP_Y       76
+#define SEQ_POPUP_LOW_Y   200 // close to the buttons
+
 class ScreenSequencer {
 public:
     ScreenSequencer();
@@ -112,8 +126,28 @@ public:
     void refreshPlayButton();
 
     void newNoteEntered();
+    // A drum was played and added to the sequence, or not: 6 per step.
+    void drumRecorded(int drum, bool full);
+    int getStepCursor() const {
+        return stepCursor_;
+    }
 
     void twoButtonsPressed(int button1, int button2);
+    // Main loop, at every pass: the button held down, -1 = none.
+    void setHeldButton(int button);
+    // Steps or Edit held: the boxes show what the encoders do with it.
+    bool showsActionBoxes() const {
+        return actionBoxes_;
+    }
+    // HELD_LABEL_ bits of the buttons on screen.
+    uint8_t getHeldLabels() const {
+        return heldLabels_;
+    }
+    // Bars of the beat bar with the content of the grid. Bits 0..3: on screen,
+    // bits 4..7: goes on from the bar before. 0: not the Steps page.
+    uint8_t getBeatBlocks() const {
+        return beatBlocks_;
+    }
     void sequencerStepTic();
 
     SeqPage getSeqPage() {
@@ -189,12 +223,49 @@ private:
     void displayPopup(int color, const char* text, uint8_t length);
     void undo();
     void saveStepUndo(int instrument, int encoder);
-    void showPopup(const char* text);
+    void showPopup(const char* text, int y = SEQ_POPUP_Y);
+    void drawPendingPopup();
     void drawPopupBox(int color, const char* text, uint8_t length, int y);
     void drawStepReadout();
     void drawRowFrame(int instrument, int row);
     void redrawRowBlocks(int row);
     void redrawRow(int row);
+    void drawStepFrame(int instrument);
+    void drawStepBox(int cell, int y, const char* label, const char* value, int color);
+    void formatStepSize(char* size, int resolution) const;
+
+    // Drum steps page (ScreenSequencerDrum.cpp)
+    bool isDrumPage() const;
+    uint8_t beatBlocks() const;
+    void drawBeatBlocks(uint8_t blocks);
+    int selectedDrum() const;
+    uint32_t drumGridKey(int instrument) const;
+    void markDrumLanes(uint32_t lanes);
+    void refreshDrumLane(int drum);
+    void refreshDrumsByStep(int instrument, int& refreshStatus);
+    void drawDrumLane(int instrument, int drum);
+    void drawDrumMarkers();
+    void drawDrumReadout(int instrument);
+    void drumEncoderTurned(int instrument, int encoder, int ticks);
+    void deleteDrumOrMove(int instrument);
+    void drawCopyMenuButton(int index);
+    void copyMenuButton(int instrument, int index);
+
+    // Popups and actions of the Steps page (ScreenSequencerActions.cpp)
+    bool isStepMenuOpen() const;
+    void openStepMenu(StepMenu menu);
+    void closeStepMenu();
+    void drawStepPopups();
+    void actionEncoderTurned(int instrument, int encoder, int ticks);
+    uint32_t actionKey(int instrument, int encoder) const;
+    void showActionBoxes(bool shown, bool edit);
+    uint8_t heldLabels() const;
+    void refreshHeldLabels();
+    void drawHeldButton(int index, uint8_t labels);
+    void drawActionBoxes(bool bottom);
+    void drawActionBox(int instrument, int encoder);
+    void changeBars(int instrument, int ticks);
+    void actionWindow(int instrument, int& first, int& count) const;
 
     TftDisplay* tft_;
     SynthState* synthState_;
@@ -205,9 +276,10 @@ private:
     SeqPage seqPage_;
     SeqPage helpPage_;
     uint8_t trackState_;  // Track tab state: 0=INST, 1=SEQ, 2=MUTE
-    uint8_t stepState_;   // Steps tab state: 0=Note/Velo/Gate, 1=Prob/Micro/Ratchet
+    uint8_t stepState_;   // Steps tab state: 0=Note/Velo/Ratchet, 1=Micro/Gate/Prob; drums: 0=Prob, 1=Ratchet
     uint8_t editState_;   // Edit tab state: 0=Groove, 1=Patt, 2=Seq
     uint8_t grooveBottom_; // Groove page focus: 0=clock/groove, 1=metronome
+    uint8_t shownSequence_; // SEQ page: the sequence shown, any of them
     uint8_t editAltMode_; // Edit page alternate sub-mode (0=normal, 1=association)
     int stepCursor_;
     int stepSize_;
@@ -235,11 +307,31 @@ private:
     // Popup to draw once the refresh in flight is over, empty if none.
     char popupText_[12];
     uint32_t headerKey_;
+    uint8_t beatBlocks_; // drawn on the beat bar
     // 1/8 column of the Track page beat bar cursor.
     int beatColumn_;
     volatile uint32_t pendingDraw_;
     volatile int pendingFirstStep_;
     volatile int pendingLastStep_;
+    // Drum steps page
+    volatile uint8_t drum_; // selected line
+    uint8_t drawnDrum_;     // line that shows the cursor on screen
+    uint32_t drumGridKey_;
+    uint32_t drumDirtyLanes_; // lines to draw again
+    // Steps page popups
+    uint8_t stepMenu_; // StepMenu
+    // Drum and step when the popup opened: recording can move the selection.
+    uint8_t menuDrum_;
+    uint8_t menuStep_;
+    int8_t actionAmount_;  // of the encoder being turned
+    bool actionBoxes_;
+    bool actionEdit_;      // Edit held: all the drums. Steps held: the selected one
+    int8_t heldButton_;
+    uint8_t heldLabels_;   // on screen
+    uint32_t heldSince_;   // tick
+    uint8_t popupY_;
+    bool helpSecondPage_;
+    uint32_t actionSeed_;
 };
 
 #endif

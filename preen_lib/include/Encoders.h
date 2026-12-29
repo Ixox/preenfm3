@@ -80,6 +80,11 @@ public:
 
     void clearState();
 
+    // The button pressed first and still down, -1 = none.
+    int getHeldButton() const {
+        return firstButtonDown_;
+    }
+
     void encoderTurned(int encoder, int ticks) {
         for (EncodersListener* listener = firstListener_; listener != 0; listener = listener->nextListener_) {
             listener->encoderTurned(encoder, ticks);

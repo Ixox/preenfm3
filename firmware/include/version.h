@@ -1,2 +1,2 @@
-#define PFM3_FIRMWARE_VERSION        "v1.99e"
+#define PFM3_FIRMWARE_VERSION        "v1.99f"
 #define PFM3_FIRMWARE_VERSION_STRLEN 6

@@ -107,6 +107,13 @@ public:
     void noteOff(char note);
 
     void setEngine(SynthEngineType engine);
+    // From the Mixer: going back to the engine this instrument had first gives
+    // back its name, arpeggiator and effects.
+    void changeEngine(SynthEngineType engine);
+    // The next change remembers the engine in use. A preset was loaded.
+    static void forgetOriginalEngine() {
+        originalEngine_.timbre = 0;
+    }
     SynthEngineType getEngine() const {
         return engine_;
     }
@@ -129,6 +136,16 @@ public:
 
     bool supportsStepSequencer() const {
         return engineImpl_->supportsStepSequencer();
+    }
+
+    uint8_t getDrumCount() const {
+        return engineImpl_ != nullptr ? engineImpl_->getDrumCount() : 0;
+    }
+    void getDrum(int drum, DrumInfo& info) const {
+        engineImpl_->getDrum(drum, info);
+    }
+    int getDrumOfNote(uint8_t note) const {
+        return engineImpl_->getDrumOfNote(note);
     }
 
     bool midiData(const struct MidiData& data);
@@ -242,6 +259,7 @@ public:
         resetSharedSettings();
         engineImpl_->initNewPreset();
         setNewPresetName();
+        presetReplaced();
     }
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
         engineImpl_->randomizePreset(operatorRandom, envelopeTypeRandom, imRandom, modulationRandom);
@@ -266,6 +284,10 @@ public:
 
     float* getSampleBlock() {
         return sampleBlock_;
+    }
+
+    const float* getReverbSendBlock() const {
+        return numberOfVoices_ > 0 ? engineImpl_->getReverbSendBlock() : nullptr;
     }
 
     const float* getSampleBlock() const {
@@ -472,6 +494,19 @@ private:
     // preset name. Static because Timbre lives in DTCMRAM and this block is
     // too large to inline; the array itself is placed in .ram_d1.
     static TimbreSharedParams sharedParams_[NUMBER_OF_TIMBRES];
+    // What the last instrument whose engine was changed had before. The engines
+    // keep their own parameters. One for all the instruments, to save memory.
+    struct OriginalEngine {
+        TimbreSharedParams params;
+        uint8_t timbre; // + 1, 0 = nothing remembered
+        uint8_t engine;
+    };
+    static OriginalEngine originalEngine_;
+    void presetReplaced() {
+        if (originalEngine_.timbre == timbreNumber_ + 1) {
+            forgetOriginalEngine();
+        }
+    }
     // Note-to-frequency scale (MTS) table for this instrument. Engines need
     // it to start notes, so it is the only MixerState they read.
     struct MixerState* mixerState_;

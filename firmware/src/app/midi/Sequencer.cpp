@@ -17,6 +17,7 @@
 
 #include "ScreenSequencer.h"
 #include "Synth.h"
+#include "Timbre.h"
 #include "record_input.h"
 #include "leds.h"
 #include <Sequencer.h>
@@ -25,6 +26,7 @@ __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUEN
 
 Sequencer::Sequencer() {
     undoSequence_ = -1;
+    undoBars_ = 0;
     undoKey_ = 0;
     undoCounter_ = 0;
     liveTake_ = 0;
@@ -61,6 +63,7 @@ Sequencer::Sequencer() {
     noteDefaults_.proba = 100;
     copyValid_ = false;
     copyCount_ = 0;
+    copyDrum_ = -1;
     patternClipboardValid_ = false;
     pendingPattern_ = -1;
     changeMode_ = SEQ_CHANGE_BAR;
@@ -113,6 +116,7 @@ void Sequencer::reset(bool synthNoteOff) {
         instrumentHitIndex_[i] = 0;
         instrumentStepPlay_[i] = false;
         instrumentSlide_[i] = false;
+        drumPlay_[i] = {};
     }
 
     liveChordOpen_ = false;
@@ -551,6 +555,11 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
 
 void Sequencer::processStepsBetween(int instrument, uint16_t startTimer, uint16_t endTimer) {
+    if (isDrums(instrumentStepSeq_[instrument])) {
+        processDrumSteps(instrument, endTimer);
+        return;
+    }
+
     // Release a note cut short by its gate. Modular range test handles the loop wrap.
     if (instrumentGatePending_[instrument]) {
         uint16_t span = endTimer - startTimer;
@@ -804,7 +813,11 @@ bool Sequencer::newMidiNote(uint8_t note, uint8_t velocity) {
     // Recording only happens on the STEPS page: running records live into the
     // step grid, stopped records at the cursor.
     if (displaySequencer_->isStepRecording() && isRecording(instrument)) {
-        if (running_ && precount_ <= 0) {
+        if (isDrumSequence(instrument)) {
+            if (!running_ || precount_ <= 0) {
+                recordDrum(instrument, note, velocity);
+            }
+        } else if (running_ && precount_ <= 0) {
             liveNoteOn(instrument, note, velocity);
         } else if (!running_) {
             if (stepNumberOfNotesOn_ < 3) {
@@ -1042,9 +1055,11 @@ void Sequencer::saveUndo(int sequence, uint32_t key) {
         undoSteps_[s] = stepNotes[sequence][s];
     }
     undoActivated_ = stepSeqActivated_[sequence];
+    undoDrums_ = isDrums(sequence);
     undoSequence_ = (int8_t)sequence;
     undoKey_ = key;
     undoIsRedo_ = false;
+    undoBars_ = 0;
 }
 
 int Sequencer::undo(bool& redone) {
@@ -1061,6 +1076,22 @@ int Sequencer::undo(bool& redone) {
     const bool activated = stepSeqActivated_[sequence];
     stepSeqActivated_[sequence] = undoActivated_;
     undoActivated_ = activated;
+    if (undoDrums_ != isDrums(sequence)) {
+        undoDrums_ = !undoDrums_;
+        drumSequences_ ^= 1u << sequence;
+        // The step being played is in the other format.
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            if (instrumentStepSeq_[t] == sequence) {
+                instrumentRatchet_[t] = 0;
+            }
+        }
+    }
+    if (undoBars_ != 0) {
+        const uint8_t bars = sequenceBars_[sequence];
+        sequenceBars_[sequence] = undoBars_;
+        undoBars_ = bars;
+        recomputeInstrumentTimers();
+    }
     __enable_irq();
 
     // An emptied sequence is no longer played: release what it left sounding.
@@ -1090,6 +1121,7 @@ void Sequencer::stepClearAll(int instrument) {
     }
     stepNumberOfNotesOn_ = 0;
     stepSeqActivated_[seqNumber] = false;
+    drumSequences_ &= ~(1u << seqNumber);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         if (instrumentStepSeq_[t] == seqNumber) {
             releaseSoundingNotes(t);
@@ -1156,6 +1188,7 @@ void Sequencer::writeSequence(int sequence, const uint8_t* data) {
         hasNotes = hasNotes || step.full != 0;
     }
     stepSeqActivated_[sequence] = hasNotes;
+    drumSequences_ &= ~(1u << sequence);
     __enable_irq();
 }
 
@@ -1192,6 +1225,12 @@ void Sequencer::releaseSoundingNotes(int instrument) {
         if (instrumentSoundingNotes_[instrument][n] != 0) {
             synth_->noteOffFromSequencer(instrument, instrumentSoundingNotes_[instrument][n]);
             instrumentSoundingNotes_[instrument][n] = 0;
+        }
+    }
+    for (int d = 0; d < DRUM_STEP_MAX_DRUMS; d++) {
+        if (drumPlay_[instrument].sounding[d] != 0) {
+            synth_->noteOffFromSequencer(instrument, drumPlay_[instrument].sounding[d]);
+            drumPlay_[instrument].sounding[d] = 0;
         }
     }
     instrumentGatePending_[instrument] = false;
@@ -1312,8 +1351,8 @@ void Sequencer::pastePattern() {
 
 
 
-void Sequencer::copySequence(int instrument, int startStep, int count) {
-    int seqNumber = instrumentStepSeq_[instrument];
+void Sequencer::copySequence(int instrument, int startStep, int count, int sequence, int drum) {
+    int seqNumber = sequence >= 0 ? sequence : instrumentStepSeq_[instrument];
     int length = getSequenceBars(seqNumber) * getSequenceResolution(seqNumber);
     if (startStep < 0) {
         startStep = 0;
@@ -1324,18 +1363,38 @@ void Sequencer::copySequence(int instrument, int startStep, int count) {
     if (count < 0) {
         count = 0;
     }
+    copyDrums_ = isDrums(seqNumber);
+    copyDrum_ = (int8_t)(copyDrums_ ? drum : -1);
     for (int i = 0; i < count; i++) {
         copyBuffer_[i] = stepNotes[seqNumber][startStep + i];
+        if (copyDrum_ >= 0) {
+            DrumHit hit;
+            uint64_t step = 0;
+            if (drumStepGet(copyBuffer_[i].full, copyDrum_, hit)) {
+                drumStepSet(step, copyDrum_, hit);
+            }
+            copyBuffer_[i].full = step;
+        }
     }
     copyCount_ = (uint16_t)count;
     copyValid_ = true;
 }
 
-void Sequencer::pasteSequence(int instrument, int startStep) {
+bool Sequencer::pasteSequence(int instrument, int startStep, int sequence, int drum, bool* full) {
     if (!copyValid_ || copyCount_ == 0) {
-        return;
+        return true;
     }
-    int seqNumber = instrumentStepSeq_[instrument];
+    int seqNumber = sequence >= 0 ? sequence : instrumentStepSeq_[instrument];
+    if (copyDrums_ != isDrums(seqNumber)) {
+        if (stepSeqActivated_[seqNumber]) {
+            return false;
+        }
+        // An empty sequence takes the type of the copy.
+        saveUndo(seqNumber, newUndoKey());
+        drumSequences_ ^= 1u << seqNumber;
+    } else {
+        saveUndo(seqNumber, newUndoKey());
+    }
     int length = getSequenceBars(seqNumber) * getSequenceResolution(seqNumber);
     if (startStep < 0) {
         startStep = 0;
@@ -1344,14 +1403,31 @@ void Sequencer::pasteSequence(int instrument, int startStep) {
         startStep = 0;
     }
 
-    saveUndo(seqNumber, newUndoKey());
-
     // Paste the buffer at the cursor, leaving everything else untouched. The
     // first pasted note always attacks so it cannot merge with the surrounding
     // notes; the tie flags inside the block are kept.
     bool firstNote = true;
     for (int i = 0; i < copyCount_ && (startStep + i) < length; i++) {
         StepSeqValue v = copyBuffer_[i];
+        if (copyDrum_ >= 0) {
+            // One drum: the others of the step stay.
+            DrumHit hit;
+            if (drumStepGet(v.full, copyDrum_, hit)) {
+                uint64_t step = stepNotes[seqNumber][startStep + i].full;
+                if (drumStepSet(step, drum >= 0 ? drum : copyDrum_, hit)) {
+                    writeDrumStep(seqNumber, startStep + i, step);
+                } else if (full != nullptr) {
+                    *full = true;
+                }
+            }
+            continue;
+        }
+        if (copyDrums_) {
+            if (v.full != 0) {
+                writeDrumStep(seqNumber, startStep + i, v.full);
+            }
+            continue;
+        }
         if ((v.full & 0xffffff00) == 0l) {
             // Empty step: leave the destination as it is.
             continue;
@@ -1365,6 +1441,7 @@ void Sequencer::pasteSequence(int instrument, int startStep) {
 
     stepSeqActivated_[seqNumber] = true;
     recomputeInstrumentTimers();
+    return true;
 }
 
 /*
@@ -1424,16 +1501,18 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seq
         }
         buffer[index++] = 0xFF; // nameIndex
     }
+    buffer[index++] = 0; // current pattern
 
     // metronome
     buffer[index++] = 0;   // off
     buffer[index++] = 100; // volume
-    buffer[index++] = 0;   // instrument
+    buffer[index++] = 5;   // instrument
     buffer[index++] = 36;  // note bar: GM bass drum
     buffer[index++] = 42;  // note beat: GM closed hat
 
-    // note defaults (6), pattern Next (16), change mode (1), loops (16): 0 = default
-    for (int i = 0; i < 6 + 2 * NUMBER_OF_PATTERNS + 1; i++) {
+    // note defaults (6), pattern Next (16), change mode (1), loops (16), drum
+    // sequences (4): 0 = default
+    for (int i = 0; i < 6 + 2 * NUMBER_OF_PATTERNS + 1 + 4; i++) {
         buffer[index++] = 0;
     }
 
@@ -1503,6 +1582,9 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t* size) {
     for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
         buffer[index++] = patterns_[p].loops;
     }
+    for (int i = 0; i < 4; i++) {
+        buffer[index++] = (uint8_t)(drumSequences_ >> (i * 8));
+    }
 
     *size = index;
 }
@@ -1522,6 +1604,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
     pendingPattern_ = -1;
     clearUndo();
     changeMode_ = SEQ_CHANGE_BAR;
+    drumSequences_ = 0;
 
     SEQ_VERSION version = (SEQ_VERSION)buffer[0];
     switch (version) {
@@ -1546,6 +1629,34 @@ void Sequencer::setFullState(uint8_t* buffer) {
         }
         recording_[cur] = curArmed;
     }
+}
+
+void Sequencer::newSequence() {
+    pendingPattern_ = -1;
+    stop();
+    rewind();
+    songPosition_ = 0;
+    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        stepSeqActivated_[s] = false;
+        sequenceBars_[s] = 4;
+        sequenceResolution_[s] = 16;
+        for (int n = 0; n < MAX_STEPS; n++) {
+            stepNotes[s][n].full = 0;
+        }
+    }
+    drumSequences_ = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        muted_[t] = false;
+        solo_[t] = false;
+        recording_[t] = false;
+    }
+    tmpStepValue_.full = 0;
+    stepNumberOfNotesOn_ = 0;
+    clearUndo();
+    resetPatternsToDefault();
+    loadCurrentPatternIntoLive();
+    // Always 12 characters.
+    setSequenceName("Seq 00\0\0\0\0\0");
 }
 
 void Sequencer::loadStateVersion1(uint8_t* buffer) {
@@ -1718,6 +1829,10 @@ void Sequencer::loadStateVersion5(uint8_t* buffer) {
     for (int p = 0; p < NUMBER_OF_PATTERNS; p++) {
         uint8_t loops = buffer[index++];
         patterns_[p].loops = loops <= SEQ_MAX_PATTERN_LOOPS ? loops : 0;
+    }
+    // No bit is set in older saves.
+    for (int i = 0; i < 4; i++) {
+        drumSequences_ |= (uint32_t)buffer[index++] << (i * 8);
     }
 
     recomputeInstrumentTimers();
@@ -2272,4 +2387,787 @@ bool Sequencer::createNewNoteIfEmpty(int instrument, int stepCursor, int stepSiz
         stepSeqActivated_[seqNumber] = true;
     }
     return true;
+}
+
+// --- Drum sequences ---------------------------------------------------------
+
+bool Sequencer::isDrumSequence(int instrument, int sequence) {
+    if (sequence < 0) {
+        sequence = instrumentStepSeq_[instrument];
+    }
+    return isDrums(sequence) || (!stepSeqActivated_[sequence] && synth_->getTimbre(instrument)->getDrumCount() > 0);
+}
+
+int Sequencer::getDrumCount(int instrument) {
+    const int count = synth_->getTimbre(instrument)->getDrumCount();
+    return count > 0 ? count : DRUM_STEP_MAX_DRUMS;
+}
+
+const char* Sequencer::getDrumName(int instrument, int drum) {
+    Timbre* timbre = synth_->getTimbre(instrument);
+    if (drum >= timbre->getDrumCount()) {
+        return kGmDrums[drum].name;
+    }
+    DrumInfo info;
+    timbre->getDrum(drum, info);
+    return info.name;
+}
+
+uint8_t Sequencer::drumNote(int instrument, int drum) {
+    Timbre* timbre = synth_->getTimbre(instrument);
+    if (drum >= timbre->getDrumCount()) {
+        return kGmDrums[drum].note;
+    }
+    DrumInfo info;
+    timbre->getDrum(drum, info);
+    return info.note;
+}
+
+int Sequencer::drumOfNote(int instrument, uint8_t note) {
+    Timbre* timbre = synth_->getTimbre(instrument);
+    return timbre->getDrumCount() > 0 ? timbre->getDrumOfNote(note) : gmDrumOfNote(note);
+}
+
+bool Sequencer::getDrumHit(int instrument, int step, int drum, DrumHit& hit) {
+    const int sequence = instrumentStepSeq_[instrument];
+    return isDrums(sequence) && drumStepGet(stepNotes[sequence][step].full, drum, hit);
+}
+
+// Sequencer tick context. No gate, tie or micro-timing: a drum is released at the
+// end of its step.
+void Sequencer::processDrumSteps(int instrument, uint16_t endTimer) {
+    if (!isInstrumentAudible(instrument)) {
+        return;
+    }
+    const int sequence = instrumentStepSeq_[instrument];
+    const uint8_t shift = instrumentShift_[instrument];
+    const uint16_t ticksPerStep = (uint16_t)(1 << shift);
+    const uint16_t mask = instrumentTimerMask_[instrument];
+    const uint16_t swingTicks = (uint16_t)((swing_ * ticksPerStep) / 100);
+    uint8_t index = endTimer >> shift;
+    if ((index & 1) && (endTimer & (ticksPerStep - 1)) < swingTicks) {
+        index--;
+    }
+    DrumPlay& play = drumPlay_[instrument];
+
+    if (instrumentStepFirst_[instrument] || instrumentStepIndex_[instrument] != index) {
+        instrumentStepFirst_[instrument] = false;
+        if (index < instrumentStepIndex_[instrument]) {
+            instrumentStepPass_[instrument]++;
+        }
+        instrumentStepIndex_[instrument] = index;
+        releaseSoundingNotes(instrument);
+
+        instrumentStepStartTimer_[instrument] = (uint16_t)((index << shift) + ((index & 1) ? swingTicks : 0)) & mask;
+        instrumentRatchet_[instrument] = 1;
+        play.step = stepNotes[sequence][index].full;
+        for (int d = 0; d < DRUM_STEP_MAX_DRUMS; d++) {
+            play.fired[d] = 0;
+            DrumHit hit;
+            if (!drumStepGet(play.step, d, hit)) {
+                continue;
+            }
+            const uint32_t h = stepHash32((uint32_t)(sequence * MAX_STEPS + index) * DRUM_STEP_MAX_DRUMS + d, instrumentStepPass_[instrument]);
+            const bool skip = play.skipStep == index && ((play.skipDrums >> d) & 1);
+            if (skip || h % 100 >= drumChanceToPercent(hit.chance)) {
+                play.fired[d] = 4;
+            }
+        }
+        play.skipDrums = 0;
+    }
+
+    // 0 after a stop, a move or a sequence change: wait for the next step.
+    if (instrumentRatchet_[instrument] == 0) {
+        return;
+    }
+    const uint16_t elapsed = (endTimer - instrumentStepStartTimer_[instrument]) & mask;
+    for (int d = 0; d < DRUM_STEP_MAX_DRUMS; d++) {
+        DrumHit hit;
+        if (!drumStepGet(play.step, d, hit)) {
+            continue;
+        }
+        while (play.fired[d] < hit.ratchet && elapsed >= play.fired[d] * ticksPerStep / hit.ratchet) {
+            play.fired[d]++;
+            if (play.sounding[d] != 0) {
+                synth_->noteOffFromSequencer(instrument, play.sounding[d]);
+            }
+            play.sounding[d] = drumNote(instrument, d);
+            synth_->noteOnFromSequencer(instrument, play.sounding[d], drumLevelToVelocity(hit.level));
+        }
+    }
+}
+
+DrumHit Sequencer::defaultDrumHit(uint8_t velocity) const {
+    DrumHit hit;
+    hit.level = drumVelocityToLevel(velocity);
+    hit.ratchet = noteDefaults_.ratchet;
+    hit.chance = drumPercentToChance(noteDefaults_.proba);
+    return hit;
+}
+
+// First hit of an empty sequence.
+void Sequencer::startDrumSequence(int sequence) {
+    if (!isDrums(sequence)) {
+        for (int s = 0; s < MAX_STEPS; s++) {
+            stepNotes[sequence][s].full = 0;
+        }
+        drumSequences_ |= 1u << sequence;
+    }
+    stepSeqActivated_[sequence] = true;
+}
+
+// The tick interrupt must not read a half written step.
+void Sequencer::writeDrumStep(int sequence, int step, uint64_t value) {
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    stepNotes[sequence][step].full = value;
+    __set_PRIMASK(primask);
+}
+
+bool Sequencer::addDrumHits(int instrument, int drum, int first, int last) {
+    const int sequence = instrumentStepSeq_[instrument];
+    startDrumSequence(sequence);
+    const DrumHit hit = defaultDrumHit(noteDefaults_.velocity);
+    bool added = true;
+    for (int s = first; s < last && s < MAX_STEPS; s++) {
+        uint64_t step = stepNotes[sequence][s].full;
+        if (drumStepSet(step, drum, hit)) {
+            writeDrumStep(sequence, s, step);
+        } else {
+            added = false;
+        }
+    }
+    return added;
+}
+
+bool Sequencer::toggleDrumHits(int instrument, int drum, int first, int last) {
+    const int sequence = instrumentStepSeq_[instrument];
+    saveUndo(sequence, newUndoKey());
+    bool found = false;
+    for (int s = first; s < last && s < MAX_STEPS; s++) {
+        DrumHit hit;
+        if (getDrumHit(instrument, s, drum, hit)) {
+            found = true;
+            writeDrumStep(sequence, s, drumStepRemove(stepNotes[sequence][s].full, drum));
+        }
+    }
+    return found || addDrumHits(instrument, drum, first, last);
+}
+
+bool Sequencer::changeDrumLevel(int instrument, int drum, int first, int last, int ticks) {
+    const int sequence = instrumentStepSeq_[instrument];
+    bool found = false;
+    for (int s = first; s < last && s < MAX_STEPS; s++) {
+        DrumHit hit;
+        if (!getDrumHit(instrument, s, drum, hit)) {
+            continue;
+        }
+        found = true;
+        uint64_t step = stepNotes[sequence][s].full;
+        const int level = hit.level + ticks;
+        if (level < 1 && last - first == 1) {
+            step = drumStepRemove(step, drum);
+        } else {
+            hit.level = (uint8_t)(level < 1 ? 1 : (level > DRUM_STEP_LEVELS ? DRUM_STEP_LEVELS : level));
+            drumStepSet(step, drum, hit);
+        }
+        writeDrumStep(sequence, s, step);
+    }
+    return found || ticks < 0 || addDrumHits(instrument, drum, first, last);
+}
+
+// The hits under the cursor all take the value of the first one, changed.
+void Sequencer::changeDrumRatchet(int instrument, int drum, int first, int last, int ticks) {
+    const int sequence = instrumentStepSeq_[instrument];
+    int value = 0;
+    for (int s = first; s < last && s < MAX_STEPS; s++) {
+        DrumHit hit;
+        if (getDrumHit(instrument, s, drum, hit)) {
+            if (value == 0) {
+                value = hit.ratchet + ticks;
+                value = value < 1 ? 1 : (value > 4 ? 4 : value);
+            }
+            hit.ratchet = (uint8_t)value;
+            uint64_t step = stepNotes[sequence][s].full;
+            drumStepSet(step, drum, hit);
+            writeDrumStep(sequence, s, step);
+        }
+    }
+}
+
+void Sequencer::changeDrumChance(int instrument, int drum, int first, int last, int ticks) {
+    const int sequence = instrumentStepSeq_[instrument];
+    int value = -1;
+    for (int s = first; s < last && s < MAX_STEPS; s++) {
+        DrumHit hit;
+        if (getDrumHit(instrument, s, drum, hit)) {
+            if (value < 0) {
+                value = hit.chance - ticks;
+                value = value < 0 ? 0 : (value > 3 ? 3 : value);
+            }
+            hit.chance = (uint8_t)value;
+            uint64_t step = stepNotes[sequence][s].full;
+            drumStepSet(step, drum, hit);
+            writeDrumStep(sequence, s, step);
+        }
+    }
+}
+
+void Sequencer::clearDrum(int instrument, int drum) {
+    const int sequence = instrumentStepSeq_[instrument];
+    if (!isDrums(sequence)) {
+        return;
+    }
+    saveUndo(sequence, newUndoKey());
+    for (int s = 0; s < MAX_STEPS; s++) {
+        writeDrumStep(sequence, s, drumStepRemove(stepNotes[sequence][s].full, drum));
+    }
+}
+
+// Adds a played drum to the step under the cursor (stopped), or to the closest
+// step (running).
+void Sequencer::recordDrum(uint8_t instrument, uint8_t note, uint8_t velocity) {
+    const int drum = drumOfNote(instrument, note);
+    if (drum < 0) {
+        return;
+    }
+    const int sequence = instrumentStepSeq_[instrument];
+    int target;
+    DrumHit hit;
+    if (running_) {
+        const uint8_t shift = instrumentShift_[instrument];
+        const uint16_t timer = current16bitTimer_ + (1 << (shift - 1));
+        target = (timer & instrumentTimerMask_[instrument]) >> shift;
+        hit.level = drumVelocityToLevel(velocity);
+        hit.ratchet = 1;
+        hit.chance = 0;
+        saveUndo(sequence, 0x80000000u | liveTake_);
+    } else {
+        target = displaySequencer_->getStepCursor();
+        hit = defaultDrumHit(noteDefaults_.velocityKey == 0 ? velocity : noteDefaults_.velocityKey);
+        // The drums of a chord are taken back together.
+        saveUndo(sequence, stepNumberOfNotesOn_ == 0 ? newUndoKey() : undoCounter_);
+        stepNumberOfNotesOn_++;
+    }
+
+    startDrumSequence(sequence);
+    uint64_t step = stepNotes[sequence][target].full;
+    DrumHit previous;
+    if (drumStepGet(step, drum, previous)) {
+        hit.ratchet = previous.ratchet;
+        hit.chance = previous.chance;
+    }
+    const bool added = drumStepSet(step, drum, hit);
+    if (added) {
+        writeDrumStep(sequence, target, step);
+        // The step starts in a moment: this drum was already heard.
+        if (running_ && target != instrumentStepIndex_[instrument]) {
+            DrumPlay& play = drumPlay_[instrument];
+            if (play.skipStep != target) {
+                play.skipStep = (uint8_t)target;
+                play.skipDrums = 0;
+            }
+            play.skipDrums |= (uint16_t)(1u << drum);
+        }
+    }
+    displaySequencer_->drumRecorded(drum, !added && !running_);
+}
+
+void Sequencer::setDrumSequence(int instrument, bool drums, int sequence) {
+    if (sequence < 0) {
+        sequence = instrumentStepSeq_[instrument];
+    }
+    if (isDrums(sequence) == drums) {
+        return;
+    }
+    saveUndo(sequence, newUndoKey());
+
+    __disable_irq();
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (instrumentStepSeq_[t] == sequence) {
+            releaseSoundingNotes(t);
+            instrumentRatchet_[t] = 0;
+        }
+    }
+    for (int s = 0; s < MAX_STEPS; s++) {
+        const StepSeqValue in = stepNotes[sequence][s];
+        StepSeqValue out;
+        out.full = 0;
+        if (drums) {
+            // A tied step has no attack.
+            for (int n = 3; n < 6 && (in.values[0] & STEP_TIE_BIT) == 0; n++) {
+                const int drum = in.values[n] != 0 ? drumOfNote(instrument, in.values[n]) : -1;
+                if (drum >= 0) {
+                    const uint8_t ratchet = in.values[7] & ~STEP_SLIDE_BIT;
+                    DrumHit hit;
+                    hit.level = drumVelocityToLevel(in.values[2]);
+                    hit.ratchet = ratchet < 1 ? 1 : (ratchet > 4 ? 4 : ratchet);
+                    hit.chance = drumPercentToChance(in.values[1]);
+                    drumStepSet(out.full, drum, hit);
+                }
+            }
+        } else {
+            int count = 0;
+            for (int d = 0; d < DRUM_STEP_MAX_DRUMS && count < 3; d++) {
+                DrumHit hit;
+                if (drumStepGet(in.full, d, hit)) {
+                    out.values[3 + count++] = drumNote(instrument, d);
+                    // One velocity, ratchet and probability per step: the highest.
+                    const uint8_t percent = drumChanceToPercent(hit.chance);
+                    const uint8_t velocity = drumLevelToVelocity(hit.level);
+                    out.values[1] = percent > out.values[1] ? percent : out.values[1];
+                    out.values[2] = velocity > out.values[2] ? velocity : out.values[2];
+                    out.values[7] = hit.ratchet > out.values[7] ? hit.ratchet : out.values[7];
+                }
+            }
+        }
+        stepNotes[sequence][s] = out;
+    }
+    drumSequences_ ^= 1u << sequence;
+    __enable_irq();
+}
+
+// --- Step actions -----------------------------------------------------------
+// Only run by a button or an encoder: cold makes them small, not fast.
+
+static uint32_t nextRandom(uint32_t& state) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state >> 8;
+}
+
+// -range..range, rounded: the same random value grows with the range.
+static int randomOffset(uint32_t& state, int range) {
+    const int r = (int)(nextRandom(state) % 201) - 100;
+    return (r * range + (r < 0 ? -50 : 50)) / 100;
+}
+
+static bool isFillStep(int step, int amount, int resolution) {
+    const int beat = resolution / 4;
+    switch (amount) {
+    case 1:
+        return step % beat == 0;
+    case 2:
+        return step % beat == beat / 2;
+    case 3:
+        return step % (beat / 2) == 0;
+    case 4:
+        return step % (beat / 4) == 0;
+    default:
+        return false;
+    }
+}
+
+static inline bool stepHasNotes(const StepSeqValue& step) {
+    return (step.full & 0xffffff00) != 0;
+}
+
+__attribute__((cold)) bool Sequencer::applyStepAction(int instrument, StepAction action, int drum, int first, int count, int amount,
+                                                      uint32_t seed) {
+    const int sequence = instrumentStepSeq_[instrument];
+    if (first < 0 || count < 1 || count > STEP_ACTION_MAX_STEPS || first + count > MAX_STEPS) {
+        return true;
+    }
+    if ((action == STEP_ACTION_FILL || action == STEP_ACTION_BEAT) && amount > 0 && isDrumSequence(instrument)) {
+        startDrumSequence(sequence);
+    }
+    const StepSeqValue* base = undoSteps_;
+    // The step after the selection too: it can lose the note it continued.
+    const int last = first + count;
+    StepSeqValue w[STEP_ACTION_MAX_STEPS + 1];
+    for (int i = 0; i <= count; i++) {
+        w[i].full = (first + i < MAX_STEPS) ? base[first + i].full : 0;
+    }
+    // xorshift stops at 0.
+    seed = stepHash32(seed, 1) | 1;
+
+    bool done = true;
+    if (action == STEP_ACTION_BEAT) {
+        if (amount > 0 && isDrums(sequence)) {
+            done = applyBeat(instrument, amount, first, count, getSequenceResolution(sequence), seed, w);
+        }
+    } else if (isDrums(sequence)) {
+        done = applyDrumAction(sequence, action, drum, first, count, amount, seed, w);
+    } else {
+        applyNoteAction(action, first, count, amount, seed, getSequenceResolution(sequence), base, w);
+    }
+    for (int i = 0; i <= count && first + i < MAX_STEPS; i++) {
+        if (i < count || (last % getSequenceResolution(sequence)) != 0) {
+            writeDrumStep(sequence, first + i, w[i].full);
+        }
+    }
+    return done;
+}
+
+__attribute__((cold)) bool Sequencer::applyDrumAction(int sequence, StepAction action, int drum, int first, int count, int amount, uint32_t seed, StepSeqValue* w) {
+    bool done = true;
+    DrumHit hit;
+    switch (action) {
+    case STEP_ACTION_SHIFT: {
+        StepSeqValue in[STEP_ACTION_MAX_STEPS];
+        for (int i = 0; i < count; i++) {
+            in[i] = w[i];
+        }
+        for (int i = 0; i < count; i++) {
+            const uint64_t from = in[((i - amount) % count + count) % count].full;
+            if (drum < 0) {
+                w[i].full = from;
+                continue;
+            }
+            w[i].full = drumStepRemove(w[i].full, drum);
+            if (drumStepGet(from, drum, hit) && !drumStepSet(w[i].full, drum, hit)) {
+                done = false;
+            }
+        }
+        break;
+    }
+    case STEP_ACTION_HUMAN:
+        for (int i = 0; i < count; i++) {
+            for (int d = 0; d < DRUM_STEP_MAX_DRUMS; d++) {
+                if ((drum >= 0 && d != drum) || !drumStepGet(w[i].full, d, hit)) {
+                    continue;
+                }
+                const int level = hit.level + randomOffset(seed, amount);
+                hit.level = (uint8_t)(level < 1 ? 1 : (level > DRUM_STEP_LEVELS ? DRUM_STEP_LEVELS : level));
+                drumStepSet(w[i].full, d, hit);
+            }
+        }
+        break;
+    case STEP_ACTION_FILL: {
+        DrumHit model = defaultDrumHit(noteDefaults_.velocity);
+        for (int i = 0; i < count; i++) {
+            if (drumStepGet(w[i].full, drum, model)) {
+                break;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (isFillStep(first + i, amount, getSequenceResolution(sequence)) && !drumStepGet(w[i].full, drum, hit) &&
+                !drumStepSet(w[i].full, drum, model)) {
+                done = false;
+            }
+        }
+        break;
+    }
+    case STEP_ACTION_VARY:
+        for (int c = 0; c < amount; c++) {
+            // One of the drums that play here.
+            uint32_t mask = 0;
+            for (int i = 0; i < count; i++) {
+                mask |= (uint32_t)w[i].full & 0xfff;
+            }
+            if (drum >= 0) {
+                mask &= 1u << drum;
+            }
+            if (mask == 0) {
+                break;
+            }
+            for (int n = nextRandom(seed) % __builtin_popcount(mask); n > 0; n--) {
+                mask &= mask - 1;
+            }
+            const int d = __builtin_ctz(mask);
+
+            uint8_t hits[STEP_ACTION_MAX_STEPS];
+            uint8_t rooms[STEP_ACTION_MAX_STEPS];
+            int hitCount = 0;
+            int roomCount = 0;
+            for (int i = 0; i < count; i++) {
+                if (drumStepGet(w[i].full, d, hit)) {
+                    hits[hitCount++] = (uint8_t)i;
+                } else if (drumStepCount(w[i].full) < DRUM_STEP_MAX_HITS) {
+                    rooms[roomCount++] = (uint8_t)i;
+                }
+            }
+            const int source = hits[nextRandom(seed) % hitCount];
+            drumStepGet(w[source].full, d, hit);
+            // Removes, adds or moves; the next one when it cannot.
+            const int first3 = nextRandom(seed) % 3;
+            for (int t = 0; t < 3; t++) {
+                const int change = (first3 + t) % 3;
+                if (change == 0 && hitCount > 1) {
+                    w[source].full = drumStepRemove(w[source].full, d);
+                    break;
+                }
+                if (change == 1 && roomCount > 0) {
+                    // Softer than the others.
+                    hit.level = (uint8_t)((hit.level * 3 + 3) / 4);
+                    drumStepSet(w[rooms[nextRandom(seed) % roomCount]].full, d, hit);
+                    break;
+                }
+                if (change == 2) {
+                    const int side = (nextRandom(seed) & 1) ? 1 : -1;
+                    int target = -1;
+                    for (int r = 0; r < roomCount; r++) {
+                        if (rooms[r] == source + side || (target < 0 && rooms[r] == source - side)) {
+                            target = rooms[r];
+                        }
+                    }
+                    if (target >= 0) {
+                        w[source].full = drumStepRemove(w[source].full, d);
+                        drumStepSet(w[target].full, d, hit);
+                        break;
+                    }
+                }
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return done;
+}
+
+// base: the whole sequence before the action, to follow the tied notes that
+// cross the edges of the selection.
+__attribute__((cold)) void Sequencer::applyNoteAction(StepAction action, int first, int count, int amount, uint32_t seed, int resolution,
+                                const StepSeqValue* base, StepSeqValue* w) {
+    switch (action) {
+    case STEP_ACTION_SHIFT: {
+        if (amount % count == 0) {
+            break;
+        }
+        StepSeqValue in[STEP_ACTION_MAX_STEPS];
+        for (int i = 0; i < count; i++) {
+            in[i] = w[i];
+        }
+        // A note tied over an edge is cut there: it attacks again.
+        in[0].values[0] &= ~STEP_TIE_BIT;
+        for (int i = 0; i < count; i++) {
+            w[i] = in[((i - amount) % count + count) % count];
+        }
+        w[0].values[0] &= ~STEP_TIE_BIT;
+        w[count].values[0] &= ~STEP_TIE_BIT;
+        break;
+    }
+    case STEP_ACTION_HUMAN: {
+        int velocity = 0;
+        for (int i = 0; i < count; i++) {
+            if (!stepHasNotes(w[i])) {
+                continue;
+            }
+            if (!stepContinuesPrevious(base, first + i, resolution)) {
+                velocity = randomOffset(seed, amount * 6);
+                // Later only, and not after the end of a short note.
+                const int gate = w[i].values[0] & ~STEP_TIE_BIT;
+                const int limit = (gate == 0 ? 100 : gate) / 2;
+                const int start = w[i].values[6] + (int)(nextRandom(seed) % 101) * amount * 2 / 100;
+                if (w[i].values[6] < limit) {
+                    w[i].values[6] = (uint8_t)(start > limit ? limit : start);
+                }
+            }
+            const int value = w[i].values[2] + velocity;
+            w[i].values[2] = (uint8_t)(value < 1 ? 1 : (value > 127 ? 127 : value));
+        }
+        break;
+    }
+    case STEP_ACTION_FILL:
+    case STEP_ACTION_VARY:
+        for (int c = 0; c < (action == STEP_ACTION_FILL ? 1 : amount); c++) {
+            // The notes that are whole inside the selection.
+            uint8_t starts[STEP_ACTION_MAX_STEPS];
+            uint8_t sizes[STEP_ACTION_MAX_STEPS];
+            uint8_t rooms[STEP_ACTION_MAX_STEPS];
+            int noteCount = 0;
+            int roomCount = 0;
+            for (int i = 0; i < count; i++) {
+                if (!stepHasNotes(w[i])) {
+                    rooms[roomCount++] = (uint8_t)i;
+                    continue;
+                }
+                const bool outside = i == 0 && stepContinuesPrevious(base, first, resolution);
+                const int start = i;
+                while (i + 1 < count && stepContinuesPrevious(w, i + 1, MAX_STEPS)) {
+                    i++;
+                }
+                const bool crosses = i + 1 == count && stepContinuesPrevious(base, first + count, resolution);
+                if (!outside && !crosses) {
+                    starts[noteCount] = (uint8_t)start;
+                    sizes[noteCount++] = (uint8_t)(i + 1 - start);
+                }
+            }
+            if (noteCount == 0) {
+                break;
+            }
+            const int source = action == STEP_ACTION_FILL ? 0 : nextRandom(seed) % noteCount;
+            const int start = starts[source];
+            // On one step, with its end, and no slide.
+            StepSeqValue note = w[start];
+            note.values[0] = w[start + sizes[source] - 1].values[0] & ~STEP_TIE_BIT;
+            note.values[7] &= ~STEP_SLIDE_BIT;
+
+            if (action == STEP_ACTION_FILL) {
+                for (int r = 0; r < roomCount; r++) {
+                    if (isFillStep(first + rooms[r], amount, resolution)) {
+                        w[rooms[r]] = note;
+                        w[rooms[r] + 1].values[0] &= ~STEP_TIE_BIT;
+                    }
+                }
+                break;
+            }
+
+            const int first3 = nextRandom(seed) % 3;
+            for (int t = 0; t < 3; t++) {
+                const int change = (first3 + t) % 3;
+                int target = -1;
+                if (change == 0 && noteCount > 1) {
+                    for (int i = 0; i < sizes[source]; i++) {
+                        w[start + i].full = 0;
+                    }
+                    break;
+                }
+                if (change == 1 && roomCount > 0) {
+                    target = rooms[nextRandom(seed) % roomCount];
+                    note.values[2] = (uint8_t)((note.values[2] * 3 + 3) / 4);
+                } else if (change == 2 && sizes[source] == 1) {
+                    const int side = (nextRandom(seed) & 1) ? 1 : -1;
+                    for (int r = 0; r < roomCount; r++) {
+                        if (rooms[r] == start + side || (target < 0 && rooms[r] == start - side)) {
+                            target = rooms[r];
+                        }
+                    }
+                    if (target >= 0) {
+                        w[start].full = 0;
+                    }
+                }
+                if (target >= 0) {
+                    w[target] = note;
+                    // The next note must not become its continuation.
+                    w[target + 1].values[0] &= ~STEP_TIE_BIT;
+                    break;
+                }
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+bool Sequencer::repeatSequence(int instrument, int times) {
+    const int sequence = instrumentStepSeq_[instrument];
+    const int bars = undoBars_ != 0 ? undoBars_ : getSequenceBars(sequence);
+    if (bars * times > 4) {
+        return false;
+    }
+    const int length = bars * getSequenceResolution(sequence);
+    for (int s = 0; s < MAX_STEPS; s++) {
+        writeDrumStep(sequence, s, undoSteps_[s < length * times ? s % length : s].full);
+    }
+    undoBars_ = (uint8_t)bars;
+    setSequenceBars(sequence, (uint8_t)(bars * times));
+    return true;
+}
+
+// One bar of 16 steps. X: always, loud. x: always. 1..9: 10 to 90 % of the time,
+// soft. The notes are the General MIDI ones.
+struct BeatLine {
+    uint8_t note;
+    const char* steps;
+};
+#define BEAT_LINES DRUM_STEP_MAX_HITS
+
+struct Beat {
+    const char* name; // 4 letters
+    BeatLine lines[BEAT_LINES];
+};
+
+static const Beat kBeats[STEP_BEAT_MAX] = {
+    {"Hous",
+     {{36, "X...X...X...X..."},   // bass drum
+      {39, "....X.......X..2"},   // clap
+      {46, "..X...X...X...X."},   // open hat
+      {42, "x..3x..3x..3x..3"},   // closed hat
+      {37, "...3..3....3..3."},   // rimshot
+      {45, "..........2..2.2"}}}, // tom
+    {"Tech",
+     {{36, "X...X...X...X..."},
+      {42, "xxXxxxXxxxXxxxXx"},
+      {37, "...x..4...x..4.."},
+      {46, "..3...3...3...X."},
+      {39, "....3.......x..."},
+      {41, "......2...3...32"}}},
+    {"Rock",
+     {{36, "X......3X.4....."},
+      {38, "....X.......X..2"},
+      {42, "X.x.X.x.X.x.X.x."},
+      {46, "..............4."},
+      {49, "4..............."},
+      {41, ".............223"}}},
+    {"Funk",
+     {{36, "X.x...4...X..4.."},
+      {38, "....X..4.4..X..4"},
+      {42, "XxxxXxxxXxxxXxxx"},
+      {46, ".......3......4."},
+      {39, "............3..."},
+      {37, "...2......2....."}}},
+    {"Hip",
+     {{36, "X......4..X..3.."},
+      {38, "....X.......X..."},
+      {39, "....4.......4..."},
+      {42, "X.x.X.x3X.x.X3x."},
+      {46, "..........3...3."},
+      {37, "...2.....2.....2"}}},
+    {"Elec",
+     {{36, "X.....X...X.4..."},
+      {39, "....X.......X..3"},
+      {42, "x.xxx.xxx.xxx.xx"},
+      {56, "x.3x3.x.3.x3x..3"},   // cowbell
+      {46, "..............4."},
+      {48, "...........2.33."}}},
+    {"DnB",
+     {{36, "X.........X..2.."},
+      {38, "....X..4.4..X..3"},
+      {42, "X.x.X.x.X.x.X.x."},
+      {46, "......3.......4."},
+      {51, "3.2.3.2.3.2.3.2."},   // ride
+      {37, ".......2..2....."}}},
+    {"Rand",
+     {{36, "X.1.4.2371324.12"},
+      {38, "1..18..2.2.18.13"},
+      {42, "8384838483848384"},
+      {46, "..4...4...4...5."},
+      {39, "....3..1....3..2"},
+      {45, "1.21.2.11.2.1.32"}}},
+};
+
+const char* Sequencer::getBeatName(int beat) {
+    return beat < 1 || beat > STEP_BEAT_MAX ? "0" : kBeats[beat - 1].name;
+}
+
+// The drums that already play in the selection are left alone.
+__attribute__((cold)) bool Sequencer::applyBeat(int instrument, int beat, int first, int count, int resolution, uint32_t seed,
+                                                StepSeqValue* w) {
+    bool done = true;
+    uint32_t used = 0;
+    for (int i = 0; i < count; i++) {
+        used |= (uint32_t)w[i].full & 0xfff;
+    }
+    const int stepSize = resolution / 16;
+    for (int l = 0; l < BEAT_LINES; l++) {
+        const BeatLine& line = kBeats[beat - 1].lines[l];
+        const int drum = drumOfNote(instrument, line.note);
+        if (drum < 0 || ((used >> drum) & 1) != 0) {
+            continue;
+        }
+        used |= 1u << drum;
+        for (int i = 0; i < count; i++) {
+            const int step = (first + i) % resolution;
+            const char c = line.steps[step / stepSize];
+            if (step % stepSize != 0 || c == '.') {
+                continue;
+            }
+            const bool soft = c != 'X' && c != 'x';
+            if (soft && (int)(nextRandom(seed) % 10) >= c - '0') {
+                continue;
+            }
+            DrumHit hit;
+            hit.level = (uint8_t)((c == 'X' ? 14 : (soft ? 6 : 10)) + randomOffset(seed, soft ? 2 : 1));
+            hit.ratchet = 1;
+            hit.chance = 0;
+            if (!drumStepSet(w[i].full, drum, hit)) {
+                done = false;
+            }
+        }
+    }
+    return done;
 }

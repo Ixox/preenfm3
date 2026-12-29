@@ -19,6 +19,7 @@
 #include "Drum909TitleLogo.h"
 #endif
 #include "ScreenEditor.h"
+#include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "Timbre.h"
 
@@ -28,8 +29,7 @@ extern "C" {
 
 
 static const char* const drum909InfoLines[] = {
-    "TR-909 drum machine",
-    "", "",
+    "TR-909 / TR-808 drums",
     "9W9 (GPL-3.0)",
     "by athousanddetails",
     "", 
@@ -38,6 +38,9 @@ static const char* const drum909InfoLines[] = {
     "", 
     "ER-99 (GPL-3.0)",
     "by Matthew Cieplak",
+    "",
+    "808: from Plaits (MIT)",
+    "by Emilie Gillet",
     nullptr,
 };
 
@@ -76,106 +79,187 @@ static void printName(FirmwareTftDisplay* tft, const char* name) {
     }
 }
 
-// Short names telling apart the voices that share a Mix page.
-static const char* mixParamName(int context, const char* name) {
-    const bool pan = strcmp(name, "Pan") == 0;
-    switch (context) {
-    case DR_LT:
-        return pan ? "LoPan" : "LoLvl";
-    case DR_MT:
-        return pan ? "MidPan" : "MidLvl";
-    case DR_HT:
-        return pan ? "HiPan" : "HiLvl";
-    case DR_RS:
-        return pan ? "RsPan" : "RsLvl";
-    case DR_CP:
-        return pan ? "CpPan" : "CpLvl";
-    case DR_CH:
-        return pan ? "ChPan" : "ChLvl";
-    case DR_OH:
-        return pan ? "OhPan" : "OhLvl";
-    case DR_CR:
-        return pan ? "CrPan" : "CrLvl";
-    case DR_RD:
-        return pan ? "RdPan" : "RdLvl";
-    default:
+// Short names telling apart the drums that share a Mix page.
+static const char* mixParamName(int drum, const char* name, bool cowbell) {
+    // Level, Pan, Rev. The third column has room for 5 characters.
+    static const char* const names[][3] = {
+        {"LoLvl", "LoPan", "LoRev"}, {"MidLvl", "MidPan", "MdRev"}, {"HiLvl", "HiPan", "HiRev"},
+        {"RsLvl", "RsPan", "RsRev"}, {"CpLvl", "CpPan", "CpRev"},   {"ChLvl", "ChPan", "ChRev"},
+        {"OhLvl", "OhPan", "OhRev"}, {"CrLvl", "CrPan", "CrRev"},   {"RdLvl", "RdPan", "RdRev"},
+        {"CbLvl", "CbPan", "CbRev"},
+    };
+    if (drum < DR_LT || drum > DR_RD) {
         return name;
     }
+    const int row = drum == DR_RD && cowbell ? drum + 1 : drum;
+    return names[row - DR_LT][strcmp(name, "Pan") == 0 ? 1 : strcmp(name, "Rev") == 0 ? 2 : 0];
 }
 
 // clang-format off
+#define MODEL(drum)    BUTTON_SIMPLE_PARAM(drum, DRUM909_CONTEXT_MODEL)
+#define P808(id, drum) BUTTON_SIMPLE_PARAM(id, DRUM909_CONTEXT_808 + drum)
+
 static const struct EditorPageState bd0State = {
-    "Bass Drum 1/2",
-    { BUTTON_SIMPLE_PARAM(0, DR_BD), BUTTON_SIMPLE_PARAM(1, DR_BD), BUTTON_SIMPLE_PARAM(2, DR_BD),
-      BUTTON_SIMPLE_PARAM(4, DR_BD), BUTTON_SIMPLE_PARAM(5, DR_BD), BUTTON_SIMPLE_PARAM(6, DR_BD) }
+    "Bass Drum 909",
+    { MODEL(DR_BD), BUTTON_SIMPLE_PARAM(0, DR_BD), BUTTON_SIMPLE_PARAM(2, DR_BD),
+      BUTTON_SIMPLE_PARAM(1, DR_BD), BUTTON_SIMPLE_PARAM(4, DR_BD), BUTTON_SIMPLE_PARAM(5, DR_BD) }
 };
 static const struct EditorPageState bd1State = {
-    "Bass Drum 2/2",
-    { BUTTON_SIMPLE_PARAM(7, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY(),
+    "Bass Drum 909",
+    { MODEL(DR_BD), BUTTON_SIMPLE_PARAM(6, DR_BD), BUTTON_SIMPLE_PARAM(7, DR_BD),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
+};
+static const struct EditorPageState bd0State808 = {
+    "Bass Drum 808",
+    { MODEL(DR_BD), P808(D8_TUNE, DR_BD), P808(D8_DECAY, DR_BD),
+      P808(D8_TONE, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY() }
+};
+static const struct EditorPageState bd1State808 = {
+    "Bass Drum 808",
+    { MODEL(DR_BD), P808(D8_DRIVE, DR_BD), P808(D8_DIST, DR_BD),
       BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState sd0State = {
-    "Snare Drum",
-    { BUTTON_SIMPLE_PARAM(0, DR_SD), BUTTON_SIMPLE_PARAM(1, DR_SD), BUTTON_SIMPLE_PARAM(2, DR_SD),
-      BUTTON_SIMPLE_PARAM(3, DR_SD), BUTTON_SIMPLE_PARAM(5, DR_SD), BUTTON_SIMPLE_PARAM(6, DR_SD) }
+    "Snare Drum 909",
+    { MODEL(DR_SD), BUTTON_SIMPLE_PARAM(0, DR_SD), BUTTON_SIMPLE_PARAM(3, DR_SD),
+      BUTTON_SIMPLE_PARAM(1, DR_SD), BUTTON_SIMPLE_PARAM(2, DR_SD), BUTTON_EMPTY() }
 };
-
-static const struct EditorPageState lt0State = {
-    "Low Tom",
-    { BUTTON_SIMPLE_PARAM(0, DR_LT), BUTTON_SIMPLE_PARAM(1, DR_LT), BUTTON_SIMPLE_PARAM(3, DR_LT),
-      BUTTON_SIMPLE_PARAM(4, DR_LT), BUTTON_SIMPLE_PARAM(5, DR_LT), BUTTON_EMPTY() }
+static const struct EditorPageState sd1State = {
+    "Snare Drum 909",
+    { MODEL(DR_SD), BUTTON_SIMPLE_PARAM(5, DR_SD), BUTTON_SIMPLE_PARAM(6, DR_SD),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
-
-static const struct EditorPageState mt0State = {
-    "Mid Tom",
-    { BUTTON_SIMPLE_PARAM(0, DR_MT), BUTTON_SIMPLE_PARAM(1, DR_MT), BUTTON_SIMPLE_PARAM(3, DR_MT),
-      BUTTON_SIMPLE_PARAM(4, DR_MT), BUTTON_SIMPLE_PARAM(5, DR_MT), BUTTON_EMPTY() }
+static const struct EditorPageState sd0State808 = {
+    "Snare Drum 808",
+    { MODEL(DR_SD), P808(D8_TUNE, DR_SD), P808(D8_TONE, DR_SD),
+      P808(D8_SNAPPY, DR_SD), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
-
-static const struct EditorPageState ht0State = {
-    "High Tom",
-    { BUTTON_SIMPLE_PARAM(0, DR_HT), BUTTON_SIMPLE_PARAM(1, DR_HT), BUTTON_SIMPLE_PARAM(3, DR_HT),
-      BUTTON_SIMPLE_PARAM(4, DR_HT), BUTTON_SIMPLE_PARAM(5, DR_HT), BUTTON_EMPTY() }
-};
-
-static const struct EditorPageState rs0State = {
-    "Rimshot",
-    { BUTTON_SIMPLE_PARAM(1, DR_RS), BUTTON_SIMPLE_PARAM(2, DR_RS), BUTTON_SIMPLE_PARAM(3, DR_RS),
+static const struct EditorPageState sd1State808 = {
+    "Snare Drum 808",
+    { MODEL(DR_SD), P808(D8_DRIVE, DR_SD), P808(D8_DIST, DR_SD),
       BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
+static const struct EditorPageState lt0State = {
+    "Low Tom 909",
+    { MODEL(DR_LT), BUTTON_SIMPLE_PARAM(0, DR_LT), BUTTON_SIMPLE_PARAM(1, DR_LT),
+      BUTTON_SIMPLE_PARAM(3, DR_LT), BUTTON_SIMPLE_PARAM(4, DR_LT), BUTTON_SIMPLE_PARAM(5, DR_LT) }
+};
+static const struct EditorPageState mt0State = {
+    "Mid Tom 909",
+    { MODEL(DR_MT), BUTTON_SIMPLE_PARAM(0, DR_MT), BUTTON_SIMPLE_PARAM(1, DR_MT),
+      BUTTON_SIMPLE_PARAM(3, DR_MT), BUTTON_SIMPLE_PARAM(4, DR_MT), BUTTON_SIMPLE_PARAM(5, DR_MT) }
+};
+static const struct EditorPageState ht0State = {
+    "High Tom 909",
+    { MODEL(DR_HT), BUTTON_SIMPLE_PARAM(0, DR_HT), BUTTON_SIMPLE_PARAM(1, DR_HT),
+      BUTTON_SIMPLE_PARAM(3, DR_HT), BUTTON_SIMPLE_PARAM(4, DR_HT), BUTTON_SIMPLE_PARAM(5, DR_HT) }
+};
+static const struct EditorPageState lt0State808 = {
+    "Low Tom 808",
+    { MODEL(DR_LT), P808(D8_TUNE, DR_LT), P808(D8_DECAY, DR_LT),
+      P808(D8_TONE, DR_LT), P808(D8_DRIVE, DR_LT), P808(D8_DIST, DR_LT) }
+};
+static const struct EditorPageState lt0StateConga = {
+    "Low Conga 808",
+    { MODEL(DR_LT), P808(D8_TUNE, DR_LT), P808(D8_DECAY, DR_LT),
+      P808(D8_DRIVE, DR_LT), P808(D8_DIST, DR_LT), BUTTON_EMPTY() }
+};
+static const struct EditorPageState mt0State808 = {
+    "Mid Tom 808",
+    { MODEL(DR_MT), P808(D8_TUNE, DR_MT), P808(D8_DECAY, DR_MT),
+      P808(D8_TONE, DR_MT), P808(D8_DRIVE, DR_MT), P808(D8_DIST, DR_MT) }
+};
+static const struct EditorPageState mt0StateConga = {
+    "Mid Conga 808",
+    { MODEL(DR_MT), P808(D8_TUNE, DR_MT), P808(D8_DECAY, DR_MT),
+      P808(D8_DRIVE, DR_MT), P808(D8_DIST, DR_MT), BUTTON_EMPTY() }
+};
+static const struct EditorPageState ht0State808 = {
+    "High Tom 808",
+    { MODEL(DR_HT), P808(D8_TUNE, DR_HT), P808(D8_DECAY, DR_HT),
+      P808(D8_TONE, DR_HT), P808(D8_DRIVE, DR_HT), P808(D8_DIST, DR_HT) }
+};
+static const struct EditorPageState ht0StateConga = {
+    "High Conga 808",
+    { MODEL(DR_HT), P808(D8_TUNE, DR_HT), P808(D8_DECAY, DR_HT),
+      P808(D8_DRIVE, DR_HT), P808(D8_DIST, DR_HT), BUTTON_EMPTY() }
+};
+
+static const struct EditorPageState rs0State = {
+    "Rimshot 909",
+    { MODEL(DR_RS), BUTTON_SIMPLE_PARAM(1, DR_RS), BUTTON_SIMPLE_PARAM(2, DR_RS),
+      BUTTON_SIMPLE_PARAM(3, DR_RS), BUTTON_EMPTY(), BUTTON_EMPTY() }
+};
 static const struct EditorPageState cp0State = {
-    "Clap",
-    { BUTTON_SIMPLE_PARAM(1, DR_CP), BUTTON_SIMPLE_PARAM(2, DR_CP), BUTTON_SIMPLE_PARAM(3, DR_CP),
-      BUTTON_SIMPLE_PARAM(4, DR_CP), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    "Clap 909",
+    { MODEL(DR_CP), BUTTON_SIMPLE_PARAM(1, DR_CP), BUTTON_SIMPLE_PARAM(2, DR_CP),
+      BUTTON_SIMPLE_PARAM(3, DR_CP), BUTTON_SIMPLE_PARAM(4, DR_CP), BUTTON_EMPTY() }
+};
+static const struct EditorPageState rs0State808 = {
+    "Rimshot 808",
+    { MODEL(DR_RS), P808(D8_TUNE, DR_RS), P808(D8_DECAY, DR_RS),
+      P808(D8_DRIVE, DR_RS), P808(D8_DIST, DR_RS), BUTTON_EMPTY() }
+};
+static const struct EditorPageState rs0StateClaves = {
+    "Claves 808",
+    { MODEL(DR_RS), P808(D8_TUNE, DR_RS), P808(D8_DECAY, DR_RS),
+      P808(D8_DRIVE, DR_RS), P808(D8_DIST, DR_RS), BUTTON_EMPTY() }
+};
+static const struct EditorPageState cp0State808 = {
+    "Clap 808",
+    { MODEL(DR_CP), P808(D8_TUNE, DR_CP), P808(D8_DECAY, DR_CP),
+      P808(D8_DRIVE, DR_CP), P808(D8_DIST, DR_CP), BUTTON_EMPTY() }
+};
+static const struct EditorPageState cp0StateMaracas = {
+    "Maracas 808",
+    { MODEL(DR_CP), P808(D8_TUNE, DR_CP), P808(D8_DECAY, DR_CP),
+      P808(D8_DRIVE, DR_CP), P808(D8_DIST, DR_CP), BUTTON_EMPTY() }
 };
 
 static const struct EditorPageState ch0State = {
-    "Closed Hat",
-    { BUTTON_SIMPLE_PARAM(0, DR_CH), BUTTON_SIMPLE_PARAM(2, DR_CH), BUTTON_SIMPLE_PARAM(3, DR_CH),
-      BUTTON_SIMPLE_PARAM(4, DR_CH), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    "Closed Hat 909",
+    { MODEL(DR_CH), BUTTON_SIMPLE_PARAM(2, DR_CH), BUTTON_SIMPLE_PARAM(0, DR_CH),
+      BUTTON_SIMPLE_PARAM(3, DR_CH), BUTTON_SIMPLE_PARAM(4, DR_CH), BUTTON_EMPTY() }
 };
-
+static const struct EditorPageState ch0State808 = {
+    "Closed Hat 808",
+    { MODEL(DR_CH), P808(D8_TUNE, DR_CH), P808(D8_DECAY, DR_CH),
+      P808(D8_TONE, DR_CH), P808(D8_DRIVE, DR_CH), P808(D8_DIST, DR_CH) }
+};
 static const struct EditorPageState oh0State = {
-    "Open Hat",
-    { BUTTON_SIMPLE_PARAM(0, DR_OH), BUTTON_SIMPLE_PARAM(2, DR_OH), BUTTON_SIMPLE_PARAM(3, DR_OH),
-      BUTTON_SIMPLE_PARAM(4, DR_OH), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    "Open Hat 909",
+    { MODEL(DR_OH), BUTTON_SIMPLE_PARAM(2, DR_OH), BUTTON_SIMPLE_PARAM(0, DR_OH),
+      BUTTON_SIMPLE_PARAM(3, DR_OH), BUTTON_SIMPLE_PARAM(4, DR_OH), BUTTON_EMPTY() }
+};
+static const struct EditorPageState oh0State808 = {
+    "Open Hat 808",
+    { MODEL(DR_OH), P808(D8_TUNE, DR_OH), P808(D8_DECAY, DR_OH),
+      P808(D8_TONE, DR_OH), P808(D8_DRIVE, DR_OH), P808(D8_DIST, DR_OH) }
 };
 
 #ifndef DRUM909_NO_RIDE_NO_CRASH
 static const struct EditorPageState cr0State = {
-    "Crash",
-    { BUTTON_SIMPLE_PARAM(0, DR_CR), BUTTON_SIMPLE_PARAM(2, DR_CR), BUTTON_SIMPLE_PARAM(3, DR_CR),
-      BUTTON_SIMPLE_PARAM(4, DR_CR), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    "Crash 909",
+    { MODEL(DR_CR), BUTTON_SIMPLE_PARAM(0, DR_CR), BUTTON_SIMPLE_PARAM(2, DR_CR),
+      BUTTON_SIMPLE_PARAM(3, DR_CR), BUTTON_SIMPLE_PARAM(4, DR_CR), BUTTON_EMPTY() }
 };
-
+static const struct EditorPageState cr0State808 = {
+    "Cymbal 808",
+    { MODEL(DR_CR), P808(D8_TUNE, DR_CR), P808(D8_DECAY, DR_CR),
+      P808(D8_TONE, DR_CR), P808(D8_DRIVE, DR_CR), P808(D8_DIST, DR_CR) }
+};
 static const struct EditorPageState rd0State = {
-    "Ride",
-    { BUTTON_SIMPLE_PARAM(0, DR_RD), BUTTON_SIMPLE_PARAM(2, DR_RD), BUTTON_SIMPLE_PARAM(3, DR_RD),
-      BUTTON_SIMPLE_PARAM(4, DR_RD), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    "Ride 909",
+    { MODEL(DR_RD), BUTTON_SIMPLE_PARAM(0, DR_RD), BUTTON_SIMPLE_PARAM(2, DR_RD),
+      BUTTON_SIMPLE_PARAM(3, DR_RD), BUTTON_SIMPLE_PARAM(4, DR_RD), BUTTON_EMPTY() }
 };
-
+static const struct EditorPageState rd0State808 = {
+    "Cowbell 808",
+    { MODEL(DR_RD), P808(D8_TUNE, DR_RD), P808(D8_DECAY, DR_RD),
+      P808(D8_DRIVE, DR_RD), P808(D8_DIST, DR_RD), BUTTON_EMPTY() }
+};
 #endif
 
 static const struct EditorPageState kitState = {
@@ -184,33 +268,33 @@ static const struct EditorPageState kitState = {
       BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 
-static const struct EditorPageButton bdButton = {
+// Not const: selectModelPages() picks the 909 or the 808 pages.
+static struct EditorPageButton bdButton = {
     "BD", BUTTONID_ENGINE_PAGE_1, 2, { &bd0State, &bd1State }
 };
-static const struct EditorPageButton sdButton = {
-    "Snare", BUTTONID_ENGINE_PAGE_2, 1, { &sd0State }
+static struct EditorPageButton sdButton = {
+    "Snare", BUTTONID_ENGINE_PAGE_2, 2, { &sd0State, &sd1State }
 };
-static const struct EditorPageButton tomButton = {
+static struct EditorPageButton tomButton = {
     "Tom", BUTTONID_ENGINE_PAGE_3, 3, { &lt0State, &mt0State, &ht0State }
 };
-static const struct EditorPageButton percButton = {
+static struct EditorPageButton percButton = {
     "Perc", BUTTONID_ENGINE_PAGE_4, 2, { &rs0State, &cp0State }
 };
-static const struct EditorPageButton hatButton = {
+static struct EditorPageButton hatButton = {
     "Hat", BUTTONID_ENGINE_PAGE_5, 2, { &ch0State, &oh0State }
 };
 static const struct EditorPageButton kitButton = {
     "Kit", BUTTONID_ENGINE_PAGE_6, 1, { &kitState }
 };
 #ifndef DRUM909_NO_RIDE_NO_CRASH
-static const struct EditorPageButton rideButton = {
-    "Ride", BUTTONID_ENGINE_PAGE_7, 2, { &cr0State, &rd0State }
+static struct EditorPageButton cymbalButton = {
+    "Cymbal", BUTTONID_ENGINE_PAGE_7, 2, { &cr0State, &rd0State }
 };
-
 static const struct EditorMenu drum909Menu = {
     "Parts",
     6,
-    { &bdButton, &sdButton, &tomButton, &percButton, &hatButton, &rideButton }
+    { &bdButton, &sdButton, &tomButton, &percButton, &hatButton, &cymbalButton }
 };
 #else
 static const struct EditorMenu drum909Menu = {
@@ -219,37 +303,42 @@ static const struct EditorMenu drum909Menu = {
     { &bdButton, &sdButton, &tomButton, &percButton, &hatButton }
 };
 #endif
-// Mix pages: level on the top row, pan on the bottom row.
+// Mix pages: one drum per row, level, pan and reverb send.
 static const struct EditorPageState mixBdState = {
     "Bass Drum Mix",
-    { BUTTON_SIMPLE_PARAM(3, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY(),
-      BUTTON_SIMPLE_PARAM(10, DR_BD), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(3, DR_BD), BUTTON_SIMPLE_PARAM(10, DR_BD), BUTTON_SIMPLE_PARAM(8, DR_BD),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 static const struct EditorPageState mixSdState = {
     "Snare Mix",
-    { BUTTON_SIMPLE_PARAM(4, DR_SD), BUTTON_EMPTY(), BUTTON_EMPTY(),
-      BUTTON_SIMPLE_PARAM(9, DR_SD), BUTTON_EMPTY(), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(4, DR_SD), BUTTON_SIMPLE_PARAM(9, DR_SD), BUTTON_SIMPLE_PARAM(7, DR_SD),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
-static const struct EditorPageState mixTomState = {
-    "Tom Mix",
-    { BUTTON_SIMPLE_PARAM(2, DR_LT), BUTTON_SIMPLE_PARAM(2, DR_MT), BUTTON_SIMPLE_PARAM(2, DR_HT),
-      BUTTON_SIMPLE_PARAM(8, DR_LT), BUTTON_SIMPLE_PARAM(8, DR_MT), BUTTON_SIMPLE_PARAM(8, DR_HT) }
+static const struct EditorPageState mixTom0State = {
+    "Tom Mix 1/2",
+    { BUTTON_SIMPLE_PARAM(2, DR_LT), BUTTON_SIMPLE_PARAM(8, DR_LT), BUTTON_SIMPLE_PARAM(6, DR_LT),
+      BUTTON_SIMPLE_PARAM(2, DR_MT), BUTTON_SIMPLE_PARAM(8, DR_MT), BUTTON_SIMPLE_PARAM(6, DR_MT) }
+};
+static const struct EditorPageState mixTom1State = {
+    "Tom Mix 2/2",
+    { BUTTON_SIMPLE_PARAM(2, DR_HT), BUTTON_SIMPLE_PARAM(8, DR_HT), BUTTON_SIMPLE_PARAM(6, DR_HT),
+      BUTTON_EMPTY(), BUTTON_EMPTY(), BUTTON_EMPTY() }
 };
 static const struct EditorPageState mixPercState = {
     "Perc Mix",
-    { BUTTON_SIMPLE_PARAM(0, DR_RS), BUTTON_SIMPLE_PARAM(0, DR_CP), BUTTON_EMPTY(),
-      BUTTON_SIMPLE_PARAM(6, DR_RS), BUTTON_SIMPLE_PARAM(7, DR_CP), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(0, DR_RS), BUTTON_SIMPLE_PARAM(6, DR_RS), BUTTON_SIMPLE_PARAM(4, DR_RS),
+      BUTTON_SIMPLE_PARAM(0, DR_CP), BUTTON_SIMPLE_PARAM(7, DR_CP), BUTTON_SIMPLE_PARAM(5, DR_CP) }
 };
 static const struct EditorPageState mixHatState = {
     "Hat Mix",
-    { BUTTON_SIMPLE_PARAM(1, DR_CH), BUTTON_SIMPLE_PARAM(1, DR_OH), BUTTON_EMPTY(),
-      BUTTON_SIMPLE_PARAM(7, DR_CH), BUTTON_SIMPLE_PARAM(7, DR_OH), BUTTON_EMPTY() }
+    { BUTTON_SIMPLE_PARAM(1, DR_CH), BUTTON_SIMPLE_PARAM(7, DR_CH), BUTTON_SIMPLE_PARAM(5, DR_CH),
+      BUTTON_SIMPLE_PARAM(1, DR_OH), BUTTON_SIMPLE_PARAM(7, DR_OH), BUTTON_SIMPLE_PARAM(5, DR_OH) }
 };
 #ifndef DRUM909_NO_RIDE_NO_CRASH
-static const struct EditorPageState mixRideState = {
-    "Ride Mix",
-    { BUTTON_SIMPLE_PARAM(1, DR_CR), BUTTON_SIMPLE_PARAM(1, DR_RD), BUTTON_EMPTY(),
-      BUTTON_SIMPLE_PARAM(7, DR_CR), BUTTON_SIMPLE_PARAM(7, DR_RD), BUTTON_EMPTY() }
+static const struct EditorPageState mixCymbalState = {
+    "Cymbal Mix",
+    { BUTTON_SIMPLE_PARAM(1, DR_CR), BUTTON_SIMPLE_PARAM(7, DR_CR), BUTTON_SIMPLE_PARAM(5, DR_CR),
+      BUTTON_SIMPLE_PARAM(1, DR_RD), BUTTON_SIMPLE_PARAM(7, DR_RD), BUTTON_SIMPLE_PARAM(5, DR_RD) }
 };
 #endif
 
@@ -260,7 +349,7 @@ static const struct EditorPageButton mixSdButton = {
     "Snare", BUTTONID_ENGINE_PAGE_9, 1, { &mixSdState }
 };
 static const struct EditorPageButton mixTomButton = {
-    "Tom", BUTTONID_ENGINE_PAGE_10, 1, { &mixTomState }
+    "Tom", BUTTONID_ENGINE_PAGE_10, 2, { &mixTom0State, &mixTom1State }
 };
 static const struct EditorPageButton mixPercButton = {
     "Perc", BUTTONID_ENGINE_PAGE_11, 1, { &mixPercState }
@@ -269,13 +358,13 @@ static const struct EditorPageButton mixHatButton = {
     "Hat", BUTTONID_ENGINE_PAGE_12, 1, { &mixHatState }
 };
 #ifndef DRUM909_NO_RIDE_NO_CRASH
-static const struct EditorPageButton mixRideButton = {
-    "Ride", BUTTONID_ENGINE_PAGE_13, 1, { &mixRideState }
+static const struct EditorPageButton mixCymbalButton = {
+    "Cymbal", BUTTONID_ENGINE_PAGE_13, 1, { &mixCymbalState }
 };
 static const struct EditorMenu drum909MixMenu = {
     "Mix",
     6,
-    { &mixBdButton, &mixSdButton, &mixTomButton, &mixPercButton, &mixHatButton, &mixRideButton }
+    { &mixBdButton, &mixSdButton, &mixTomButton, &mixPercButton, &mixHatButton, &mixCymbalButton }
 };
 #else
 static const struct EditorMenu drum909MixMenu = {
@@ -290,6 +379,30 @@ static const struct EditorMenu drum909KitMenu = {
     { &kitButton }
 };
 // clang-format on
+
+static const struct EditorPageState* pick(int model, const struct EditorPageState* p909, const struct EditorPageState* p808,
+                                          const struct EditorPageState* other) {
+    return model == 0 ? p909 : model == 1 ? p808 : other;
+}
+
+static void selectModelPages(const Drum909Params& params) {
+    const uint8_t* model = params.model;
+    bdButton.states[0] = model[DR_BD] ? &bd0State808 : &bd0State;
+    bdButton.states[1] = model[DR_BD] ? &bd1State808 : &bd1State;
+    sdButton.states[0] = model[DR_SD] ? &sd0State808 : &sd0State;
+    sdButton.states[1] = model[DR_SD] ? &sd1State808 : &sd1State;
+    tomButton.states[0] = pick(model[DR_LT], &lt0State, &lt0State808, &lt0StateConga);
+    tomButton.states[1] = pick(model[DR_MT], &mt0State, &mt0State808, &mt0StateConga);
+    tomButton.states[2] = pick(model[DR_HT], &ht0State, &ht0State808, &ht0StateConga);
+    percButton.states[0] = pick(model[DR_RS], &rs0State, &rs0State808, &rs0StateClaves);
+    percButton.states[1] = pick(model[DR_CP], &cp0State, &cp0State808, &cp0StateMaracas);
+    hatButton.states[0] = model[DR_CH] ? &ch0State808 : &ch0State;
+    hatButton.states[1] = model[DR_OH] ? &oh0State808 : &oh0State;
+#ifndef DRUM909_NO_RIDE_NO_CRASH
+    cymbalButton.states[0] = model[DR_CR] ? &cr0State808 : &cr0State;
+    cymbalButton.states[1] = model[DR_RD] ? &rd0State808 : &rd0State;
+#endif
+}
 
 EditorDrum909::EditorDrum909() {
     theme_.headerBackground = COLOR_ORANGE;
@@ -355,6 +468,8 @@ const char* EditorDrum909::getTitleText() const {
 
 const struct EditorMenu* EditorDrum909::getEngineMenu(int page) const {
     if (page == 0) {
+        // At every call: the instrument or its preset may have changed.
+        selectModelPages(params());
         return &drum909Menu;
     }
     if (page == 1) {
@@ -373,8 +488,8 @@ int EditorDrum909::getCommonPage(int page) const {
     return COMMON_PAGE_NONE;
 }
 
-Timbre* EditorDrum909::timbre() {
-    return synthState_->getTimbre(currentTimbre());
+const Drum909Params& EditorDrum909::params() const {
+    return *(const Drum909Params*)SynthEngineFactory::get(SYNTH_ENGINE_DRUM909, currentTimbre())->getPatchMemory();
 }
 
 void EditorDrum909::drawAlgorithm() {
@@ -386,10 +501,18 @@ void EditorDrum909::drawAlgorithm() {
 #endif
 }
 
+const TftLogo* EditorDrum909::getLogo() const {
+#ifdef IMAGE_909
+    return &drum909TitleLogo;
+#else
+    return nullptr;
+#endif
+}
+
 void EditorDrum909::displayEditorTitle() {
 #ifdef IMAGE_909
-    // 240x64 asset centred in the free title band (y=21..159).
-    tft_->drawLogoAt(&drum909TitleLogo, 0, 58);
+    // 240x104 asset centred in the free title band (y=21..145).
+    tft_->drawLogoAt(&drum909TitleLogo, 0, 31);
 #else
     EditorEngine::displayEditorTitle();
 #endif
@@ -409,9 +532,9 @@ void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const
 
     // The third column starts at pixel 176; only 5 big chars fit before 240.
     const int width = (button % 3 == 2) ? 5 : 7;
-    const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909_param(slot.context, slot.id) : nullptr;
+    const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909ParamDesc(slot.id, slot.context) : nullptr;
     if (desc != nullptr) {
-        printParamName(tft_, editMenu == &drum909MixMenu ? mixParamName(slot.context, desc->name) : desc->name, width);
+        printParamName(tft_, editMenu == &drum909MixMenu ? mixParamName(slot.context, desc->name, params().model[DR_RD] != 0) : desc->name, width);
     } else {
         for (int i = 0; i < width; i++) {
             tft_->print(' ');
@@ -420,21 +543,21 @@ void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const
 }
 
 void EditorDrum909::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
     const EditorSlot slot = slotForEncoder(encoder);
+    const bool isModel = slot.kind == EditorSlotKind::Param && slot.context == DRUM909_CONTEXT_MODEL;
+    const TFT_COLOR color = isModel && !changed ? COLOR_ORANGE : themeValueColor(changed);
 
     setRowCursor(encoder, true);
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
     tft_->setCharColor(color);
 
-    const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909_param(slot.context, slot.id) : nullptr;
+    const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909ParamDesc(slot.id, slot.context) : nullptr;
     if (desc == nullptr) {
         tft_->print("     ");
         return;
     }
 
-    const Drum909Params* params = (const Drum909Params*)timbre()->getPatchMemory();
-    const int value = params->pots[slot.context][slot.id];
+    const int value = drum909ParamValue(params(), slot.id, slot.context);
     if (desc->names != nullptr) {
         printName(tft_, desc->names[value]);
     } else {
@@ -447,13 +570,12 @@ void EditorDrum909::encoderTurned(int encoder, int ticks) {
     if (slot.kind != EditorSlotKind::Param) {
         return;
     }
-    const x0x_param_t* desc = drum909_param(slot.context, slot.id);
+    const x0x_param_t* desc = drum909ParamDesc(slot.id, slot.context);
     if (desc == nullptr) {
         return;
     }
 
-    const Drum909Params* params = (const Drum909Params*)timbre()->getPatchMemory();
-    const int oldValue = params->pots[slot.context][slot.id];
+    const int oldValue = drum909ParamValue(params(), slot.id, slot.context);
     int newValue = oldValue + ticks;
     if (newValue < 0) {
         newValue = 0;
@@ -466,14 +588,19 @@ void EditorDrum909::encoderTurned(int encoder, int ticks) {
 }
 
 void EditorDrum909::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
-    (void)refreshStatus;
     (void)timbre;
     (void)oldValue;
     (void)newValue;
 
+    // The model decides the parameters of the page: draw it again.
+    if (context == DRUM909_CONTEXT_MODEL && synthState_->fullState_.mainPage == 0) {
+        refreshStatus = 20;
+        return;
+    }
+
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         const EditorSlot slot = slotForEncoder(e);
-        if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId && (int)slot.context == context) {
+        if (slot.kind == EditorSlotKind::Param && (int)slot.context == context && (int)slot.id == paramId) {
             displayParamValue(e);
         }
     }

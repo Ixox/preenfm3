@@ -41,6 +41,7 @@ public:
     int getCommonPage(int page) const override;
     void drawAlgorithm() override;
     void displayEditorTitle() override;
+    const TftLogo* getLogo() const override;
     void printPageHeader() override;
     void preparePage() override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;

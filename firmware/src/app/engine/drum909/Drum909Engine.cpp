@@ -11,6 +11,7 @@
 
 #include <string.h>
 
+#include "DrumStep.h"
 #include "PersistenceMagic.h"
 #include "Timbre.h"
 #include "Voice.h"
@@ -21,6 +22,8 @@ extern "C" {
 
 static_assert(DRUM909_DRUM_COUNT == DR_NUM, "Drum909Params drum count out of sync");
 static_assert(DRUM909_MAX_PARAMS == DR_MAX_PARAMS, "Drum909Params param count out of sync");
+static_assert(DRUM808_MAX_PARAMS >= D8_NUM_PARAMS, "Drum909Params 808 param count out of sync");
+static_assert(DRUM909_CONTEXT_808 == DR_KIT + 1, "Drum909Params contexts out of sync");
 // ALIGNED_PATCH_SIZE (1024) minus the 5-byte magic.
 static_assert(sizeof(Drum909Params) + 16 + sizeof(TimbreSharedParams) <= 1024 - 5, "Drum909 storage blob exceeds the preset payload");
 
@@ -67,8 +70,56 @@ static int gmNoteToDrum(int note) {
     }
 }
 
-Drum909Engine::Drum909Engine() : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), carrier_(nullptr), kit_(nullptr) {
+static const char* const kModelNames[] = {"909", "808"};
+static const char* const kTomNames[] = {"909", "808", "Conga"};
+static const char* const kRimNames[] = {"909", "808", "Claves"};
+static const char* const kClapNames[] = {"909", "808", "Maracas"};
+static const x0x_param_t kModel909 = {"Model", 0, 0, kModelNames};
+static const x0x_param_t kModel909Or808 = {"Model", 1, 0, kModelNames};
+static const x0x_param_t kModelTom = {"Model", 2, 0, kTomNames};
+static const x0x_param_t kModelRim = {"Model", 2, 0, kRimNames};
+static const x0x_param_t kModelClap = {"Model", 2, 0, kClapNames};
+
+const x0x_param_t* drum909ParamDesc(int paramId, int context) {
+    if (context == DRUM909_CONTEXT_MODEL) {
+        if (paramId < 0 || paramId >= DRUM909_DRUM_COUNT) {
+            return nullptr;
+        }
+        if (drum909_808(paramId) < 0) {
+            return &kModel909;
+        }
+        switch (paramId) {
+        case DR_LT:
+        case DR_MT:
+        case DR_HT:
+            return &kModelTom;
+        case DR_RS:
+            return &kModelRim;
+        case DR_CP:
+            return &kModelClap;
+        default:
+            return &kModel909Or808;
+        }
+    }
+    if (context >= DRUM909_CONTEXT_808) {
+        return drum808_param(drum909_808(context - DRUM909_CONTEXT_808), paramId);
+    }
+    return drum909_param(context, paramId);
+}
+
+int drum909ParamValue(const Drum909Params& params, int paramId, int context) {
+    if (context == DRUM909_CONTEXT_MODEL) {
+        return params.model[paramId];
+    }
+    if (context >= DRUM909_CONTEXT_808) {
+        return params.pots808[context - DRUM909_CONTEXT_808][paramId];
+    }
+    return params.pots[context][paramId];
+}
+
+Drum909Engine::Drum909Engine() : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), carrier_(nullptr), kit_(nullptr), reverbSend_(false) {
     memset(&params_, 0, sizeof(params_));
+    memset(reverbBlock_, 0, sizeof(reverbBlock_));
     resetResampler();
 }
 
@@ -100,10 +151,16 @@ void Drum909Engine::applyParams() {
             drum909_set(kit_, voice, i, params_.pots[voice][i]);
         }
     }
+    for (int drum = 0; drum < DR_NUM; drum++) {
+        kit_->model[drum] = params_.model[drum];
+        for (int i = 0; i < D8_NUM_PARAMS; i++) {
+            drum808_set(&kit_->k808, drum909_808(drum), i, params_.pots808[drum][i]);
+        }
+    }
     drum909_pan_settle(kit_);
 }
 
-void Drum909Engine::initNewPreset() {
+void Drum909Engine::setDefaults() {
     memset(&params_, 0, sizeof(params_));
     for (int voice = 0; voice <= DR_KIT; voice++) {
         const int count = drum909_nparams(voice);
@@ -111,6 +168,36 @@ void Drum909Engine::initNewPreset() {
             params_.pots[voice][i] = drum909_param(voice, i)->def;
         }
     }
+    for (int drum = 0; drum < DR_NUM; drum++) {
+        for (int i = 0; i < D8_NUM_PARAMS; i++) {
+            const x0x_param_t* desc = drum808_param(drum909_808(drum), i);
+            params_.pots808[drum][i] = desc != nullptr ? desc->def : 0;
+        }
+    }
+}
+
+static void clampTo(uint8_t& value, const x0x_param_t* desc) {
+    if (desc != nullptr && value > desc->max) {
+        value = desc->max;
+    }
+}
+
+void Drum909Engine::clampParams() {
+    for (int voice = 0; voice <= DR_KIT; voice++) {
+        for (int i = 0; i < DRUM909_MAX_PARAMS; i++) {
+            clampTo(params_.pots[voice][i], drum909ParamDesc(i, voice));
+        }
+    }
+    for (int drum = 0; drum < DR_NUM; drum++) {
+        clampTo(params_.model[drum], drum909ParamDesc(drum, DRUM909_CONTEXT_MODEL));
+        for (int i = 0; i < DRUM808_MAX_PARAMS; i++) {
+            clampTo(params_.pots808[drum][i], drum909ParamDesc(i, DRUM909_CONTEXT_808 + drum));
+        }
+    }
+}
+
+void Drum909Engine::initNewPreset() {
+    setDefaults();
     afterNewParamsLoad();
 }
 
@@ -133,8 +220,80 @@ void Drum909Engine::bindVoice(Voice* voice) {
     }
 }
 
+// GM notes of the 808 percussions, silent when their model is not selected.
+static int gmNoteToDrum808(const Drum909Params& params, int note) {
+    int drum;
+    int model = 2;
+    switch (note) {
+    case 56: // cowbell
+        drum = DR_RD;
+        model = 1;
+        break;
+    case 62:
+        drum = DR_HT;
+        break;
+    case 63:
+        drum = DR_MT;
+        break;
+    case 64:
+        drum = DR_LT;
+        break;
+    case 70: // maracas
+        drum = DR_CP;
+        break;
+    case 75: // claves
+        drum = DR_RS;
+        break;
+    default:
+        return -1;
+    }
+    return params.model[drum] == model ? drum : -1;
+}
+
+uint8_t Drum909Engine::getDrumCount() const {
+#ifndef DRUM909_NO_RIDE_NO_CRASH
+    return DR_NUM;
+#else
+    return DR_CR;
+#endif
+}
+
+void Drum909Engine::getDrum(int drum, DrumInfo& info) const {
+    // Same order as DR_BD..DR_RD.
+    static const DrumInfo drums[DR_NUM] = {{36, "BD"}, {38, "SD"}, {41, "LT"}, {45, "MT"}, {48, "HT"}, {37, "RS"},
+                                           {39, "CP"}, {42, "CH"}, {46, "OH"}, {49, "CR"}, {51, "RD"}};
+    info = drums[drum];
+    const int model = params_.model[drum];
+    if (model == 2) {
+        switch (drum) {
+        case DR_LT:
+            info.name = "LC";
+            break;
+        case DR_MT:
+            info.name = "MC";
+            break;
+        case DR_HT:
+            info.name = "HC";
+            break;
+        case DR_RS:
+            info.name = "CL";
+            break;
+        case DR_CP:
+            info.name = "MA";
+            break;
+        }
+    } else if (model == 1 && drum == DR_RD) {
+        info.name = "CB";
+    }
+}
+
+int Drum909Engine::getDrumOfNote(uint8_t note) const {
+    const int drum = gmNoteToDrum(note);
+    return drum >= 0 ? drum : gmNoteToDrum808(params_, note);
+}
+
 void Drum909Engine::noteOn(char note, char velocity) {
-    const int drum = gmNoteToDrum(note & 0x7f);
+    const int drum = getDrumOfNote(note & 0x7f);
     if (drum < 0 || timbre_->maxVoices_ == 0) {
         return;
     }
@@ -179,7 +338,13 @@ void Drum909Engine::noteOffVoiceQuick(Voice* voice) {
 }
 
 uint8_t Drum909Engine::voicesNextBlock() {
+    reverbSend_ = false;
+    for (int drum = 0; drum < DR_NUM; drum++) {
+        reverbSend_ |= kit_->send_rev[drum] > 0.0f;
+    }
+
     if (carrier_ == nullptr || !carrier_->isPlaying()) {
+        memset(reverbBlock_, 0, sizeof(reverbBlock_));
         return 0;
     }
 
@@ -191,12 +356,15 @@ uint8_t Drum909Engine::voicesNextBlock() {
     while ((float)(ringHead_ - ringTail_) <= lastOffset + 1.0f) {
         float tmpL[kResampleChunk];
         float tmpR[kResampleChunk];
+        float tmpRev[kResampleChunk];
         memset(tmpL, 0, sizeof(tmpL));
         memset(tmpR, 0, sizeof(tmpR));
-        drum909_render_st(kit_, tmpL, tmpR, nullptr, nullptr, kResampleChunk);
+        memset(tmpRev, 0, sizeof(tmpRev));
+        drum909_render_st(kit_, tmpL, tmpR, reverbSend_ ? tmpRev : nullptr, nullptr, kResampleChunk);
         for (int i = 0; i < kResampleChunk; i++) {
             ringL_[ringHead_ & kResampleMask] = tmpL[i];
             ringR_[ringHead_ & kResampleMask] = tmpR[i];
+            ringRev_[ringHead_ & kResampleMask] = tmpRev[i];
             ringHead_++;
         }
     }
@@ -215,6 +383,11 @@ uint8_t Drum909Engine::voicesNextBlock() {
         const float r1 = ringR_[(ringTail_ + i + 1) & kResampleMask];
         *out++ = l0 + (l1 - l0) * f;
         *out++ = r0 + (r1 - r0) * f;
+        if (reverbSend_) {
+            const float v0 = ringRev_[(ringTail_ + i) & kResampleMask];
+            const float v1 = ringRev_[(ringTail_ + i + 1) & kResampleMask];
+            reverbBlock_[o] = v0 + (v1 - v0) * f;
+        }
     }
 
     const float advance = phase_ + (float)BLOCK_SIZE * step;
@@ -246,18 +419,29 @@ void Drum909Engine::noteOffMpe(uint8_t channel, uint8_t note, uint8_t velocity) 
 
 void Drum909Engine::engineParamChanged(int paramId, int context, float oldValue, float newValue) {
     (void)oldValue;
-    if (context < 0 || context > DR_KIT || paramId < 0 || paramId >= drum909_nparams(context)) {
+    const x0x_param_t* desc = drum909ParamDesc(paramId, context);
+    if (context < 0 || desc == nullptr) {
         return;
     }
-    const x0x_param_t* desc = drum909_param(context, paramId);
     int value = (int)(newValue + 0.5f);
     if (value < 0) {
         value = 0;
     } else if (value > (int)desc->max) {
         value = (int)desc->max;
     }
-    params_.pots[context][paramId] = (uint8_t)value;
-    drum909_set(kit_, context, paramId, value);
+
+    if (context == DRUM909_CONTEXT_MODEL) {
+        // The sound that plays goes on, the next hit has the new model.
+        params_.model[paramId] = (uint8_t)value;
+        kit_->model[paramId] = (uint8_t)value;
+    } else if (context >= DRUM909_CONTEXT_808) {
+        const int drum = context - DRUM909_CONTEXT_808;
+        params_.pots808[drum][paramId] = (uint8_t)value;
+        drum808_set(&kit_->k808, drum909_808(drum), paramId, value);
+    } else {
+        params_.pots[context][paramId] = (uint8_t)value;
+        drum909_set(kit_, context, paramId, value);
+    }
 }
 
 uint8_t* Drum909Engine::getPatchMemory() {
@@ -268,11 +452,24 @@ void Drum909Engine::patchMemoryChanged() {
 }
 
 uint32_t Drum909Engine::getStorageMagic() const {
-    return DRUM909_PRESET_MAGIC;
+    return DRUM909_PRESET_MAGIC_V2;
+}
+
+// Size of the parameters in a preset, 0 when it is not one of this engine.
+static uint32_t paramsSize(uint32_t magic) {
+    switch (magic) {
+    case DRUM909_PRESET_MAGIC_V2:
+        return sizeof(Drum909Params);
+    case DRUM909_PRESET_MAGIC:
+        return sizeof(Drum909Params::pots);
+    default:
+        return 0;
+    }
 }
 
 int Drum909Engine::getStorageNameOffset(uint32_t magic) const {
-    return magic == DRUM909_PRESET_MAGIC ? (int)sizeof(Drum909Params) : -1;
+    const uint32_t size = paramsSize(magic);
+    return size != 0 ? (int)size : -1;
 }
 
 const char* Drum909Engine::getStorageDefaultName() const {
@@ -292,26 +489,20 @@ uint32_t Drum909Engine::getStorageBlob(uint8_t* out, uint32_t maxSize, const Tim
 }
 
 bool Drum909Engine::loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) {
-    if (magic != DRUM909_PRESET_MAGIC) {
+    const uint32_t nameOffset = paramsSize(magic);
+    if (nameOffset == 0) {
         return false;
     }
 
-    const uint32_t nameOffset = sizeof(Drum909Params);
     const uint32_t sharedOffset = nameOffset + 16;
     if (size < sharedOffset + sizeof(TimbreSharedParams)) {
         return false;
     }
 
-    memcpy(&params_, in, sizeof(Drum909Params));
-    for (int voice = 0; voice <= DR_KIT; voice++) {
-        const int count = drum909_nparams(voice);
-        for (int i = 0; i < count; i++) {
-            const uint8_t max = drum909_param(voice, i)->max;
-            if (params_.pots[voice][i] > max) {
-                params_.pots[voice][i] = max;
-            }
-        }
-    }
+    // A preset from before the 808 models keeps their defaults, and plays the 909.
+    setDefaults();
+    memcpy(&params_, in, nameOffset);
+    clampParams();
 
     TimbreSharedParams shared;
     memcpy(&shared, in + sharedOffset, sizeof(shared));
