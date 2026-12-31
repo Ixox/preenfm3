@@ -16,6 +16,9 @@
  */
 
 #include "FirmwareTftDisplay.h"
+
+#include <string.h>
+
 #include "Common.h"
 #include "SynthState.h"
 
@@ -23,6 +26,7 @@ extern DMA2D_HandleTypeDef hdma2d;
 extern RNG_HandleTypeDef hrng;
 
 extern uint16_t tftPalette565[NUMBER_OF_TFT_COLORS];
+extern uint16_t tftMemory[240 * 320];
 
 const float randomDisplay[32] = {0.679268211,  -0.559346101, 0.93210829,   0.263967825,  0.868206376, -0.955814486, 0.767822461,
                                  -0.260222359, -0.617473204, -0.844648436, 0.380078337,  0.481601148, -0.807739871, 0.995462356,
@@ -31,22 +35,8 @@ const float randomDisplay[32] = {0.679268211,  -0.559346101, 0.93210829,   0.263
                                  -0.019152814, -0.213303568, 0.55,         0.379348783};
 
 FirmwareTftDisplay::FirmwareTftDisplay() : TftDisplay() {
-    oscilloIsClean_ = true;
-    envInQueue_ = 0;
-    lfoInQueue_ = 0;
-    operatorInQueue_ = 0;
-    arpFullInQueue_ = 0;
-    arpPartialInQueue_ = 0;
-    arpStepSelected_ = 0;
-    arpStepLength_ = 16;
-    arpStepModeMask_ = 0;
-    stepHasModes_ = true;
-    stepHasEndLine_ = true;
-    for (int k = 0; k < 16; k++) {
-        arpStepLevels_[k] = 0;
-        arpStepColors_[k] = COLOR_WHITE;
-        arpStepModeColors_[k] = COLOR_WHITE;
-    }
+    memset(&steps_, 0, sizeof(steps_));
+    memset(&effects_, 0, sizeof(effects_));
 }
 
 FirmwareTftDisplay::~FirmwareTftDisplay() {
@@ -55,12 +45,77 @@ FirmwareTftDisplay::~FirmwareTftDisplay() {
 
 void FirmwareTftDisplay::clearActions() {
     tftActions_.clear();
-    envInQueue_ = 0;
-    lfoInQueue_ = 0;
-    operatorInQueue_ = 0;
-    arpFullInQueue_ = 0;
-    arpPartialInQueue_ = 0;
-    arpPending_ = ArpBgUpdate();
+    picturesInQueue_ = 0;
+    forgetMeters();
+}
+
+void FirmwareTftDisplay::drawCanvas(CanvasPainter* painter, uint8_t zone, uint16_t y, uint16_t height) {
+    canvasPainter_ = painter;
+    TFTAction newAction;
+    newAction.actionType = TFT_DRAW_CANVAS;
+    newAction.param1 = zone;
+    newAction.param2 = y;
+    newAction.param4 = height;
+    tftActions_.insert(newAction);
+}
+
+void FirmwareTftDisplay::releaseCanvas() {
+    canvasPainter_ = nullptr;
+}
+
+bool FirmwareTftDisplay::drawMeter(int meter, const Rect& rect, const MeterColors& colors, bool vertical, const MeterLevel& level,
+                                   bool all) {
+    LevelMeter& m = meters_[meter];
+    const bool samePlace = m.setPlace(rect, colors, vertical, level.compressor);
+    m.setLevel(level, HAL_GetTick());
+    all = all || !samePlace || meterForgotten_[meter];
+    if (!all && !m.hasChanged()) {
+        return false;
+    }
+    meterForgotten_[meter] = false;
+
+    TFTAction newAction;
+    newAction.actionType = TFT_DRAW_METER;
+    newAction.param1 = (uint8_t)meter;
+    newAction.param3 = all ? 1 : 0;
+    tftActions_.insert(newAction);
+    return true;
+}
+
+void FirmwareTftDisplay::forgetMeters() {
+    for (int m = 0; m < NUMBER_OF_METERS; m++) {
+        meterForgotten_[m] = true;
+    }
+}
+
+void FirmwareTftDisplay::paintMeter(LevelMeter& meter, bool all) {
+    const Rect& rect = meter.rect();
+    Canvas canvas(tftMemory, rect.y, rect.y + rect.h);
+    if (all) {
+        meter.clear(canvas);
+    }
+    // LEDs side by side are sent together, with the gaps between them.
+    int top = 0, bottom = 0;
+    for (int part = 0; part < meter.partCount(); part++) {
+        Rect rows;
+        if (!meter.paintPart(canvas, part, all, rows)) {
+            continue;
+        }
+        if (bottom > top && rows.y <= bottom + 1 && rows.y + rows.h >= top - 1) {
+            top = rows.y < top ? rows.y : top;
+            bottom = rows.y + rows.h > bottom ? rows.y + rows.h : bottom;
+        } else {
+            setDirtyArea(top, bottom - top);
+            top = rows.y;
+            bottom = rows.y + rows.h;
+        }
+    }
+    if (all) {
+        top = rect.y;
+        bottom = rect.y + rect.h;
+    }
+    setDirtyArea(top, bottom - top);
+    meter.painted();
 }
 
 void FirmwareTftDisplay::initWaveFormExt(int index, const float* waveform, int size) {
@@ -72,373 +127,111 @@ void FirmwareTftDisplay::additionalActions() {
 
     // Just in case
     if (tftActions_.getCount() == 0) {
-        envInQueue_ = 0;
-        lfoInQueue_ = 0;
-        operatorInQueue_ = 0;
-        arpFullInQueue_ = 0;
-        arpPartialInQueue_ = 0;
+        picturesInQueue_ = 0;
     }
 
     switch (currentAction_.actionType) {
-    case TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM:
-        switch (currentAction_.param3) {
-        case 0:
-            // Clear the interior of bgOscillo (L8, CPU).
-            for (int y = 1; y < oscilloH_ - 1; y++) {
-                memset(&bgOscillo_[y * OSCILLO_MAX_WIDTH + 1], COLOR_BLACK, oscilloW_ - 2);
-            }
-            currentAction_.param3 = 1;
-            break;
-        case 1:
-            if (currentAction_.param1 < TFT_NUMBER_OF_WAVEFORM_EXT) {
-                oscilloBgDrawOperatorShape(waveForm_[currentAction_.param1].waveForms, waveForm_[currentAction_.param1].size);
-                operatorInQueue_--;
-            } else if (currentAction_.param1 == TFT_DRAW_ENVELOPPE) {
-                oscilloBgDrawEnvelope();
-                envInQueue_--;
-            } else if (currentAction_.param1 == TFT_DRAW_LFO) {
-                oscilloBgDrawLfo();
-                lfoInQueue_--;
-            } else if (currentAction_.param1 == TFT_DRAW_ARP_STEPS) {
-                if (currentAction_.param2 == 1) {
-                    drawArpStepsFull();
-                    arpPending_ = ArpBgUpdate();
-                    arpFullInQueue_--;
-                } else {
-                    if (!arpPending_.full) {
-                        drawArpStepsPartial();
-                    }
-                    arpPartialInQueue_--;
-                }
-            }
-            currentAction_.actionType = 0;
-            oscilloForceNextDisplay();
-            {
-                TFTAction display;
-                display.actionType = TFT_DRAW_OSCILLO;
-                display.param1 = 0;
-                display.param3 = 0;
-                tftActions_.insert(display);
-            }
-            break;
+    case TFT_DRAW_CANVAS: {
+        const int top = canvasTop_ > currentAction_.param2 ? canvasTop_ : currentAction_.param2;
+        const int bottom = currentAction_.param2 + currentAction_.param4;
+        if (canvasPainter_ != nullptr && bottom > top) {
+            Canvas canvas(tftMemory, top, bottom);
+            canvasPainter_->paintCanvas(currentAction_.param1, canvas);
+            setDirtyArea(top, bottom - top);
         }
+        currentAction_.actionType = 0;
+        break;
+    }
+    case TFT_DRAW_METER:
+        paintMeter(meters_[currentAction_.param1], currentAction_.param3 != 0);
+        currentAction_.actionType = 0;
+        break;
+    case TFT_DRAW_OSCILLO:
+        if (currentAction_.param1 == 1 && picturesInQueue_ > 0) {
+            picturesInQueue_--;
+        }
+        // Not when the editor has been left since the request: another screen
+        // is there now.
+        if (oscilloEnabled_) {
+            drawOscillo();
+        }
+        currentAction_.actionType = 0;
+        break;
+    case TFT_DRAW_ALGO:
+        tftAlgo_->setTable(currentAction_.algoTable);
+        algoShown_ = true;
+        clearHighlights();
+        drawAlgo();
+        break;
+    case TFT_CLEAR_ALGO_FG:
+        clearHighlights();
+        drawAlgo();
+        break;
+    case TFT_HIGHLIGHT_ALGO_OPERATOR:
+        setOperatorHighlight(true);
+        drawAlgo();
+        break;
+    case TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR:
+        setOperatorHighlight(false);
+        drawAlgo();
+        break;
+    case TFT_HIGHTLIGHT_ALGO_IM:
+    case TFT_ERASE_HIGHTLIGHT_ALGO_IM:
+        setHighlight(highlightedIms_, currentAction_.actionType == TFT_HIGHTLIGHT_ALGO_IM);
+        drawAlgo();
+        break;
+    case TFT_HIGHLIGHT_ALGO_FEEDBACK:
+    case TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK:
+        setHighlight(highlightedFeedbacks_, currentAction_.actionType == TFT_HIGHLIGHT_ALGO_FEEDBACK);
+        drawAlgo();
+        break;
     }
 }
 
-void FirmwareTftDisplay::oscilloBgDrawOperatorShape(const float* waveForm, int size) {
-
-    const int width = oscilloW_;
-    const float scale = (float)amplitude();
-    int indexMiddle = centerRow() * OSCILLO_MAX_WIDTH;
-    uint8_t oscilloColor = COLOR_YELLOW;
-
-    for (int x = 0; x < width; x++) {
-        float index = x * ((float)size) / (float)width;
-        oscilloYValue_[x] = (int)(waveForm[(int)index] * scale);
+void FirmwareTftDisplay::queuePicture(OscilloPicture picture) {
+    picture_ = picture;
+    if (picturesInQueue_ >= 2) {
+        // The next drawing will use the new values
+        return;
     }
-
-    for (int x = 1; x < width - 1; x++) {
-        if (oscilloYValue_[x] < (oscilloYValue_[x + 1] - 1)) {
-            for (int oy = oscilloYValue_[x]; oy < oscilloYValue_[x + 1]; oy++) {
-                bgOscillo_[indexMiddle + x - oy * OSCILLO_MAX_WIDTH] = oscilloColor;
-            }
-        } else if (oscilloYValue_[x] > (oscilloYValue_[x + 1] + 1)) {
-            for (int oy = oscilloYValue_[x]; oy > oscilloYValue_[x + 1]; oy--) {
-                bgOscillo_[indexMiddle + x - oy * OSCILLO_MAX_WIDTH] = oscilloColor;
-            }
-        } else {
-            bgOscillo_[indexMiddle + x - oscilloYValue_[x] * OSCILLO_MAX_WIDTH] = oscilloColor;
-        }
-    }
+    picturesInQueue_++;
+    TFTAction newAction;
+    newAction.actionType = TFT_DRAW_OSCILLO;
+    newAction.param1 = 1;
+    tftActions_.insert(newAction);
 }
 
 void FirmwareTftDisplay::oscilloBgActionClear() {
-    if (!oscilloIsClean_) {
-        TFTAction newAction;
-        newAction.param1 = 255;
-        newAction.param3 = 0;
-        newAction.actionType = TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM;
-        tftActions_.insert(newAction);
-        oscilloIsClean_ = true;
+    if (picture_ != PICTURE_NONE) {
+        queuePicture(PICTURE_NONE);
     }
 }
 
 void FirmwareTftDisplay::oscilloBgActionOperatorShape(int wfNumber) {
-    if (operatorInQueue_ >= 2) {
-        // No need to ask for new drawing
-        // params have been updated and next drawing will use them
-        return;
-    }
-    operatorInQueue_++;
-    TFTAction newAction;
-    newAction.actionType = TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM;
-    newAction.param1 = wfNumber;
-    newAction.param3 = 0;
-    tftActions_.insert(newAction);
-
-    oscilloIsClean_ = false;
+    shape_ = (uint8_t)wfNumber;
+    queuePicture(PICTURE_SHAPE);
 }
 
 void FirmwareTftDisplay::oscilloBgActionLfo() {
-    if (lfoInQueue_ >= 2) {
-        // No need to ask for new drawing
-        // params have been updated and next drawing will use them
-        return;
-    }
-    lfoInQueue_++;
-
-    TFTAction newAction;
-    newAction.actionType = TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM;
-    newAction.param1 = TFT_DRAW_LFO;
-    newAction.param3 = 0;
-    tftActions_.insert(newAction);
-
-    oscilloIsClean_ = false;
+    queuePicture(PICTURE_LFO);
 }
 
 void FirmwareTftDisplay::oscilloBgActionEnvelope() {
-    if (envInQueue_ >= 2) {
-        // No need to ask for new drawing
-        // params have been updated and next drawing will use them
-        return;
-    }
-    envInQueue_++;
-    TFTAction newAction;
-    newAction.actionType = TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM;
-    newAction.param1 = TFT_DRAW_ENVELOPPE;
-    newAction.param3 = 0;
-    tftActions_.insert(newAction);
-
-    oscilloIsClean_ = false;
+    queuePicture(PICTURE_ENVELOPE);
 }
 
-void FirmwareTftDisplay::oscilloBgSetArpSteps(const uint8_t levels[16], const uint8_t colors[16], const uint8_t modeColors[16],
-                                              uint16_t modeMask, int selected, int length) {
-    for (int k = 0; k < 16; k++) {
-        arpStepLevels_[k] = levels[k] > 15 ? 15 : levels[k];
-        arpStepColors_[k] = colors[k];
-        arpStepModeColors_[k] = modeColors[k];
-    }
-    arpStepModeMask_ = modeMask;
-    arpStepSelected_ = (uint8_t)((selected < 0) ? 0 : (selected > 15 ? 15 : selected));
-    arpStepLength_ = (uint8_t)((length < 1) ? 1 : (length > 16 ? 16 : length));
-    stepHasModes_ = true;
-    stepHasEndLine_ = true;
-}
-
-void FirmwareTftDisplay::oscilloBgSetStepSeq(const uint8_t levels[16], const uint8_t colors[16], int selected) {
-    for (int k = 0; k < 16; k++) {
-        arpStepLevels_[k] = levels[k] > 15 ? 15 : levels[k];
-        arpStepColors_[k] = colors[k];
-        arpStepModeColors_[k] = COLOR_WHITE;
-    }
-    arpStepModeMask_ = 0;
-    arpStepSelected_ = (uint8_t)((selected < 0) ? 0 : (selected > 15 ? 15 : selected));
-    arpStepLength_ = 16;
-    stepHasModes_ = false;
-    stepHasEndLine_ = false;
-}
-
-void FirmwareTftDisplay::oscilloBgArp(const ArpBgUpdate& update) {
-    if (update.full) {
-        arpPending_.full = true;
-        arpPending_.stepMask = 0;
-        arpPending_.modeMask = 0;
-        arpPending_.cursorMask = 0;
-        arpPending_.lengthMask = 0;
-        queueArpSteps(true);
-        return;
-    }
-    if (arpPending_.full) {
-        return;
-    }
-    arpPending_.stepMask |= update.stepMask;
-    arpPending_.modeMask |= update.modeMask;
-    arpPending_.cursorMask |= update.cursorMask;
-    arpPending_.lengthMask |= update.lengthMask;
-    queueArpSteps(false);
-}
-
-void FirmwareTftDisplay::queueArpSteps(bool full) {
-    if (full) {
-        if (arpFullInQueue_ == 0) {
-            arpFullInQueue_++;
-            TFTAction newAction;
-            newAction.actionType = TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM;
-            newAction.param1 = TFT_DRAW_ARP_STEPS;
-            newAction.param2 = 1;
-            newAction.param3 = 0;
-            tftActions_.insert(newAction);
-            oscilloIsClean_ = false;
-        }
-        return;
-    }
-    if (arpFullInQueue_ == 0 && arpPartialInQueue_ == 0) {
-        arpPartialInQueue_++;
-        TFTAction newAction;
-        newAction.actionType = TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM;
-        newAction.param1 = TFT_DRAW_ARP_STEPS;
-        newAction.param2 = 0;
-        newAction.param3 = 1;
-        tftActions_.insert(newAction);
-        oscilloIsClean_ = false;
+void FirmwareTftDisplay::oscilloBgActionSteps(const StepPicture& steps, bool force) {
+    if (force || picture_ != PICTURE_STEPS || memcmp(&steps_, &steps, sizeof(steps)) != 0) {
+        steps_ = steps;
+        queuePicture(PICTURE_STEPS);
     }
 }
 
-void FirmwareTftDisplay::drawArpStepCell(int k) {
-    const int x0 = k * arpPitch();
-    const int w = arpCellWidth(k);
-    // The arp reserves the top ARP_STEP_BAR_MODE_SIZE rows for the mode strip;
-    // the step sequencer has no mode strip, so level 15 fills the full height.
-    const int drawTop = stepHasModes_ ? arpModeBottom() : (arpBandTop() + 1);
-    const int usable = drawTop - arpBandBottom();
-    const int stepH = (arpStepLevels_[k] * usable) / 15;
-    const uint8_t color = arpStepColors_[k];
-    const uint8_t black = COLOR_BLACK;
-    for (int y = arpBandBottom(); y < drawTop; y++) {
-        uint8_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
-        const uint8_t c = (y < arpBandBottom() + stepH) ? color : black;
-        for (int x = 0; x < w; x++) {
-            row[x] = c;
-        }
+void FirmwareTftDisplay::oscilloBgActionEffects(const EffectPicture& effects, bool force) {
+    if (force || picture_ != PICTURE_EFFECTS || memcmp(&effects_, &effects, sizeof(effects)) != 0) {
+        effects_ = effects;
+        queuePicture(PICTURE_EFFECTS);
     }
-}
-
-void FirmwareTftDisplay::drawArpModeCell(int k) {
-    const int x0 = k * arpPitch();
-    const int w = arpCellWidth(k);
-    const bool hasMode = ((arpStepModeMask_ >> k) & 0x1u) != 0;
-    const uint8_t color = hasMode ? arpStepModeColors_[k] : COLOR_BLACK;
-    for (int y = arpModeBottom(); y <= arpBandTop(); y++) {
-        uint8_t* row = &bgOscillo_[arpIndexLow() + x0 - y * OSCILLO_MAX_WIDTH];
-        for (int x = 0; x < w; x++) {
-            row[x] = color;
-        }
-    }
-}
-
-void FirmwareTftDisplay::drawArpEndLine(int length, bool draw) {
-    if (length < 1 || length > 16) {
-        return;
-    }
-    int x = length * arpPitch() - 1;
-    const int maxX = oscilloW_ - 3;
-    if (x < 0) {
-        x = 0;
-    } else if (x > maxX) {
-        x = maxX;
-    }
-    if (draw) {
-        const uint8_t color = COLOR_RED;
-        for (int y = arpLineBottom(); y <= arpBandTop(); y++) {
-            bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = color;
-        }
-    } else if (length == 16) {
-        // The length-16 end line sits inside the last step: restore the cell
-        // and the area below the baseline down to the cursor bottom.
-        drawArpStepCell(15);
-        drawArpModeCell(15);
-        const uint8_t black = COLOR_BLACK;
-        for (int y = arpLineBottom(); y < arpBandBottom() - 1; y++) {
-            bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = black;
-        }
-    } else {
-        const uint8_t separator = COLOR_GRAY_DARK;
-        for (int y = arpBandBottom() - 1; y <= arpBandTop(); y++) {
-            bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = separator;
-        }
-        const uint8_t black = COLOR_BLACK;
-        for (int y = arpLineBottom(); y < arpBandBottom() - 1; y++) {
-            bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = black;
-        }
-    }
-}
-
-void FirmwareTftDisplay::clearArpArrow(int k) {
-    const int center = k * arpPitch() + (arpPitch() - 1) / 2;
-    static const uint8_t arrowWidths[4] = {1, 3, 5, 7};
-    const uint8_t black = COLOR_BLACK;
-    for (int row = 0; row < 4; row++) {
-        const int half = arrowWidths[row] / 2;
-        const int y = arpBandBottom() - 2 - row;
-        for (int x = center - half; x <= center + half; x++) {
-            if (x >= 0 && x <= oscilloW_ - 3) {
-                bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = black;
-            }
-        }
-    }
-}
-
-void FirmwareTftDisplay::drawArpArrow(int k) {
-    const int center = k * arpPitch() + (arpPitch() - 1) / 2;
-    static const uint8_t arrowWidths[4] = {1, 3, 5, 7};
-    const uint8_t color = COLOR_YELLOW;
-    for (int row = 0; row < 4; row++) {
-        const int half = arrowWidths[row] / 2;
-        const int y = arpBandBottom() - 2 - row;
-        for (int x = center - half; x <= center + half; x++) {
-            if (x >= 0 && x <= oscilloW_ - 3) {
-                bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = color;
-            }
-        }
-    }
-}
-
-void FirmwareTftDisplay::drawArpBaselineSeparators() {
-    const uint8_t color = COLOR_GRAY_DARK;
-    for (int x = 0; x < span(); x++) {
-        bgOscillo_[arpIndexLow() + x - (arpBandBottom() - 1) * OSCILLO_MAX_WIDTH] = color;
-    }
-    for (int k = 1; k < 16; k++) {
-        const int x = k * arpPitch() - 1;
-        for (int y = arpBandBottom() - 1; y <= arpBandTop(); y++) {
-            bgOscillo_[arpIndexLow() + x - y * OSCILLO_MAX_WIDTH] = color;
-        }
-    }
-}
-
-void FirmwareTftDisplay::drawArpStepsFull() {
-    drawArpBaselineSeparators();
-    for (int k = 0; k < 16; k++) {
-        drawArpStepCell(k);
-        if (stepHasModes_) {
-            drawArpModeCell(k);
-        }
-    }
-    if (stepHasEndLine_) {
-        drawArpEndLine(arpStepLength_, true);
-    }
-    drawArpArrow(arpStepSelected_);
-}
-
-void FirmwareTftDisplay::drawArpStepsPartial() {
-    const ArpBgUpdate d = arpPending_;
-    for (int k = 0; k < 16; k++) {
-        if ((d.stepMask >> k) & 0x1u) {
-            drawArpStepCell(k);
-        }
-        if (stepHasModes_ && ((d.modeMask >> k) & 0x1u)) {
-            drawArpModeCell(k);
-        }
-    }
-    if (stepHasEndLine_) {
-        for (int l = 0; l < 16; l++) {
-            if ((d.lengthMask >> l) & 0x1u) {
-                drawArpEndLine(l + 1, false);
-            }
-        }
-    }
-    for (int k = 0; k < 16; k++) {
-        if ((d.cursorMask >> k) & 0x1u) {
-            clearArpArrow(k);
-        }
-    }
-    // Draw the current end line before the arrow so the arrow stays on top.
-    if (stepHasEndLine_) {
-        drawArpEndLine(arpStepLength_, true);
-    }
-    drawArpArrow(arpStepSelected_);
-    arpPending_ = ArpBgUpdate();
 }
 
 void FirmwareTftDisplay::oscilloBgSetEnvelope(float a, float d, float s, float r, float aL, float dL, float sL, float rL, int8_t aCurve,
@@ -457,8 +250,6 @@ void FirmwareTftDisplay::oscilloBgSetEnvelope(float a, float d, float s, float r
     envCurve_[1] = dCurve;
     envCurve_[2] = sCurve;
     envCurve_[3] = rCurve;
-
-    oscilParams1_[4] = COLOR_YELLOW;
 }
 
 void FirmwareTftDisplay::oscilloBgSetLfoEnvelope(float a, float d, float s, float r, float aL, float dL, float sL, float rL) {
@@ -476,8 +267,6 @@ void FirmwareTftDisplay::oscilloBgSetLfoEnvelope(float a, float d, float s, floa
     envCurve_[1] = 1;
     envCurve_[2] = 1;
     envCurve_[3] = 1;
-
-    oscilParams1_[4] = COLOR_YELLOW;
 }
 
 void FirmwareTftDisplay::oscilloBgSetLfo(float shape, float freq, float kSyn, float bias, float phase) {
@@ -491,330 +280,331 @@ void FirmwareTftDisplay::oscilloBgSetLfo(float shape, float freq, float kSyn, fl
     oscilParams1_[4] = phase;
 }
 
-void FirmwareTftDisplay::oscilloBgDrawEnvStep(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color, int8_t curve) {
-    if (lfoCurves_ == nullptr || curve == CURVE_TYPE_LIN || x1 == x2) {
-        oscilloBgDrawLine(x1, y1, x2, y2, color);
-    } else {
-        const float* curveTable = lfoCurves_[curve].table;
-        int indexLow = baselineRow() * OSCILLO_MAX_WIDTH + 1;
-        float width = x2 - x1;
-        float invWidth = 1.0f / width;
-        float height = y2 - y1;
-        int oldPy = 0;
-        int py;
-        for (int x = x1; x <= x2; x++) {
-            if (unlikely(x == x2)) {
-                py = curveTable[63] * height + y1;
-            } else {
-                int indexInt = x - x1;
-                // Let's take only 62 value because we use index+1 bellow
-                float index = 62.0f * (float)indexInt * invWidth;
-                // Linear interpolation
-                int index2 = (int)index;
-                float indexRest = index - index2;
-                float yValue1 = curveTable[(int)index];
-                float yValue2 = curveTable[(int)index + 1];
-                float yInterpolated = yValue1 * (1 - indexRest) + yValue2 * indexRest;
-                py = yInterpolated * height + y1;
-            }
-            // Draw vertical line between old y value and new one
-            if (unlikely(x == x1)) {
-                bgOscillo_[indexLow + x - py * OSCILLO_MAX_WIDTH] = color;
-            } else {
-                if (oldPy <= py) {
-                    for (int y = oldPy; y <= py; y += 1) {
-                        bgOscillo_[indexLow + x - y * OSCILLO_MAX_WIDTH] = color;
-                    }
-                } else {
-                    for (int y = py; y <= oldPy; y += 1) {
-                        bgOscillo_[indexLow + x - y * OSCILLO_MAX_WIDTH] = color;
-                    }
-                }
-            }
-            oldPy = py;
-        }
-    }
+// The colors of the palette have their bytes swapped for the panel.
+static CanvasColor shadeOf(TFT_COLOR color, int percent) {
+    const uint32_t c = __builtin_bswap16(tftPalette565[color]);
+    const uint32_t r = (c >> 11) * percent / 100;
+    const uint32_t g = ((c >> 5) & 0x3f) * percent / 100;
+    const uint32_t b = (c & 0x1f) * percent / 100;
+    return (CanvasColor)((r << 11) | (g << 5) | b);
 }
 
-void FirmwareTftDisplay::oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t color) {
-    int16_t deltax = 0, deltay = 0, x = 0, y = 0, xinc1 = 0, xinc2 = 0, yinc1 = 0, yinc2 = 0, den = 0, num = 0, numadd = 0, numpixels = 0,
-            curpixel = 0;
-    int indexLow = baselineRow() * OSCILLO_MAX_WIDTH + 1;
-
-    deltax = ABS(x2 - x1);
-    deltay = ABS(y2 - y1);
-    x = x1;
-    y = y1;
-
-    if (x2 >= x1) {
-        xinc1 = 1;
-        xinc2 = 1;
-    } else {
-        xinc1 = -1;
-        xinc2 = -1;
-    }
-
-    if (y2 >= y1) {
-        yinc1 = 1;
-        yinc2 = 1;
-    } else {
-        yinc1 = -1;
-        yinc2 = -1;
-    }
-
-    if (deltax >= deltay) {
-        xinc1 = 0;
-        yinc2 = 0;
-        den = deltax;
-        num = deltax / 2;
-        numadd = deltay;
-        numpixels = deltax;
-    } else {
-        xinc2 = 0;
-        yinc1 = 0;
-        den = deltay;
-        num = deltay / 2;
-        numadd = deltax;
-        numpixels = deltay;
-    }
-
-    for (curpixel = 0; curpixel <= numpixels; curpixel++) {
-        //  SETPIXEL(x, y);
-        bgOscillo_[indexLow + x - y * OSCILLO_MAX_WIDTH] = color;
-
-        num += numadd;
-        if (num >= den) {
-            num -= den;
-            x += xinc1;
-            y += yinc1;
-        }
-        x += xinc2;
-        y += yinc2;
-    }
+CanvasColor FirmwareTftDisplay::pictureShade(int percent) const {
+    return shadeOf(oscilloPictureColor_, percent);
 }
 
-void FirmwareTftDisplay::oscilloBgDrawVerticalLine(int16_t x1, int16_t y1, int16_t y2, uint8_t color) {
-    int indexLow = baselineRow() * OSCILLO_MAX_WIDTH + 1;
-    for (int y = y1; y <= y2; y += 1) {
-        bgOscillo_[indexLow + x1 - y * OSCILLO_MAX_WIDTH] = color;
+// Background, picture and live sound, directly in the memory of the screen.
+void FirmwareTftDisplay::drawOscillo() {
+    const int x = oscilloX_, y = oscilloY_, w = oscilloW_, h = oscilloH_;
+    Canvas canvas(tftMemory, y, y + h);
+    canvas.setClip(x, y, x + w, y + h);
+    canvas.fill(x, y, w, h, pictureShade(8));
+    if (picture_ < PICTURE_STEPS) {
+        for (int k = 1; k < 4; k++) {
+            canvas.fill(x + w * k / 4, y, 1, h, pictureShade(16));
+        }
+        canvas.fill(x, y + h / 2, w, 1, pictureShade(25));
     }
+
+    switch (picture_) {
+    case PICTURE_NONE:
+        drawTrace(canvas, shadeOf(oscilloTraceColor_, 100), 1.6f, 1.0f);
+        break;
+    case PICTURE_STEPS: {
+        const int pitch = w / 16;
+        // Room for the cap above, and for the cursor below.
+        paintSteps(canvas, steps_, x + (w - pitch * 16) / 2 + 1, y + h - 10, pitch, h - 20, pictureShade(100), pictureShade(25));
+        break;
+    }
+    case PICTURE_EFFECTS:
+        paintEffects(canvas, effects_, x, y, w, h, pictureShade(100), pictureShade(40));
+        break;
+    case PICTURE_SHAPE:
+    case PICTURE_LFO:
+        drawTrace(canvas, shadeOf(COLOR_WHITE, 100), 1.2f, 0.4f);
+        drawWave(canvas);
+        break;
+    case PICTURE_ENVELOPE:
+        drawTrace(canvas, shadeOf(COLOR_WHITE, 100), 1.2f, 0.4f);
+        drawEnvelope(canvas);
+        break;
+    }
+    setDirtyArea(y, h);
 }
 
-void FirmwareTftDisplay::oscilloBgDrawEnvelope() {
-    float div;
-    bool displayScale = true;
+void FirmwareTftDisplay::drawTrace(Canvas& canvas, CanvasColor color, float thickness, float alpha) {
+    const float middle = oscilloY_ + oscilloH_ / 2 + 0.5f;
+    canvas.curveRange(oscilloX_, middle, oscilloLow_, oscilloHigh_, oscilloW_, thickness, color, alpha);
+}
 
-    if (oscilParams1_[3] < 0.2f) {
-        // Very short envelope: keep it visible at about 1/5 of the width.
-        // The scale label is hidden in this case.
-        div = oscilParams1_[3] * 5.0f;
-        if (div < 0.0001f) {
-            div = 0.0001f;
-        }
-        displayScale = false;
-    } else if (oscilParams1_[3] < 1.0f) {
-        div = 1.0f;
-    } else if (oscilParams1_[3] < 2.0f) {
-        div = 2.0f;
+// The shape of an operator or a LFO, from -1 to 1 around the middle line.
+void FirmwareTftDisplay::drawWave(Canvas& canvas) {
+    if (picture_ == PICTURE_SHAPE) {
+        computeShape();
     } else {
-        div = ((int)(oscilParams1_[3] * .2f)) * 5.0 + 5.0f;
+        computeLfo();
     }
+    const float middle = oscilloY_ + oscilloH_ / 2 + 0.5f;
+    const float height = oscilloH_ / 2 - 5;
+    for (int x = 0; x <= oscilloW_; x++) {
+        curve_[x] = middle - curve_[x] * height;
+    }
+    canvas.curveArea(oscilloX_, curve_, oscilloW_, middle, pictureShade(100), 0.25f);
+    canvas.curve(oscilloX_, curve_, oscilloW_, 1.8f, pictureShade(100));
+}
 
-    float scale = (float)span() / div;
-    const float vMax = (float)levelMax();
-    uint8_t color = (uint8_t)oscilParams1_[4];
-    uint8_t darkGrey = COLOR_GRAY_DARK;
-
-    // Draw the enveloppe
-    oscilloBgDrawVerticalLine((int)(oscilParams1_[0] * scale), 0, (int)(oscilParams2_[0] * vMax), darkGrey);
-    oscilloBgDrawVerticalLine((int)(oscilParams1_[1] * scale), 0, (int)(oscilParams2_[1] * vMax), darkGrey);
-    oscilloBgDrawVerticalLine((int)(oscilParams1_[2] * scale), 0, (int)(oscilParams2_[2] * vMax), darkGrey);
-
-    oscilloBgDrawEnvStep(0, 0, (int)(oscilParams1_[0] * scale), (int)(oscilParams2_[0] * vMax), color, envCurve_[0]);
-    oscilloBgDrawEnvStep((int)(oscilParams1_[0] * scale), (int)(oscilParams2_[0] * vMax), (int)(oscilParams1_[1] * scale),
-                         (int)(oscilParams2_[1] * vMax), color, envCurve_[1]);
-    oscilloBgDrawEnvStep((int)(oscilParams1_[1] * scale), (int)(oscilParams2_[1] * vMax), (int)(oscilParams1_[2] * scale),
-                         (int)(oscilParams2_[2] * vMax), color, envCurve_[2]);
-    oscilloBgDrawEnvStep((int)(oscilParams1_[2] * scale), (int)(oscilParams2_[2] * vMax), (int)(oscilParams1_[3] * scale),
-                         (int)(oscilParams2_[3] * vMax), color, envCurve_[3]);
-
-    if (displayScale) {
-        uint8_t digits[] = {(uint8_t)(((int)div) / 10), (uint8_t)(((int)div) % 10)};
-        for (int d = 0; d < 2; d++) {
-            if ((d == 1) || (digits[d] != 0)) {
-                int x = oscilloW_ - 24;
-                if (x < 2) {
-                    x = 2;
-                }
-                x += d * Font_digit.stepX;
-                int y = 2;
-                TftAlgo::drawSegmentGlyph(bgOscillo_, OSCILLO_MAX_WIDTH, levelMax(), x, y, digits[d], color);
-            }
-        }
+void FirmwareTftDisplay::computeShape() {
+    const WaveFormExt& wave = waveForm_[shape_ < TFT_NUMBER_OF_WAVEFORM_EXT ? shape_ : 0];
+    for (int x = 0; x <= oscilloW_; x++) {
+        const int index = x * wave.size / oscilloW_;
+        curve_[x] = wave.waveForms[index < wave.size ? index : wave.size - 1];
     }
 }
 
 /*
- * randType == 0 : random
- * randType == 1 : Brownian
- * randType == 2 : Wandering
- * randType == 3 : Flow
+ * type == 0 : random
+ * type == 1 : Brownian
+ * type == 2 : Wandering
+ * type == 3 : Flow
  */
-void FirmwareTftDisplay::oscilloFillWithRand(int randtype) {
-    // Rand
-    const int width = oscilloW_;
-    const int amp = amplitude();
-    float incIndex = 1.0f / (float)width * oscilParams1_[1];
-    float sample = 0.0f;
-    float nextSample = 0.0f;
-    float sampleLp = 0.0f;
-    int8_t sampleInt = 0;
+void FirmwareTftDisplay::computeRandomLfo(int type) {
+    const float increment = oscilParams1_[1] / (float)oscilloW_;
+    float from = 0.0f;
+    float to = 0.0f;
+    float filtered = 0.0f;
+    int randomIndex = 0;
 
-    // Adjust to enter index>1 condition when x==0
-    float index = oscilParams1_[4] + 1.0f - incIndex;
-    int randIndex = 0;
-    for (int x = 0; x < width; x++) {
-        index += incIndex;
-
+    // Adjusted to take a new value when x == 0
+    float index = oscilParams1_[4] + 1.0f - increment;
+    for (int x = 0; x <= oscilloW_; x++) {
+        index += increment;
         if (unlikely(index >= 1.0f)) {
             index -= 1.0f;
-            sample = randomDisplay[(randIndex++) % 32] * (float)amp;
-            switch (randtype) {
+            const float value = randomDisplay[(randomIndex++) % 32];
+            filtered = value * 0.4f + filtered * 0.6f;
+            from = to;
+            to = (type & 1) ? filtered : value;
+        }
+        curve_[x] = type <= 1 ? to : from + (to - from) * index;
+    }
+}
+
+void FirmwareTftDisplay::computeLfo() {
+    const int shape = (int)oscilParams1_[0];
+    if (shape >= 4) {
+        computeRandomLfo(shape - 4);
+    } else {
+        const WaveFormExt& sine = waveForm_[0];
+        for (int x = 0; x <= oscilloW_; x++) {
+            float phase = (float)x / (float)oscilloW_ * oscilParams1_[1] + oscilParams1_[4];
+            phase -= floorf(phase);
+            switch (shape) {
             case 0:
-                sampleInt = (int)sample;
+                curve_[x] = sine.waveForms[(int)(phase * (float)sine.size) % sine.size];
                 break;
             case 1:
-                sampleLp = sample * .4f + sampleLp * 0.6f;
-                sampleInt = (int)sampleLp;
+                curve_[x] = phase * 2.0f - 1.0f;
                 break;
             case 2:
-                sampleLp = sample;
-                sample = nextSample;
-                nextSample = sampleLp;
+                curve_[x] = phase < 0.5f ? phase * 4.0f - 1.0f : 3.0f - phase * 4.0f;
                 break;
-            case 3:
-                sampleLp = sample * .4f + sampleLp * 0.6f;
-                sample = nextSample;
-                nextSample = sampleLp;
+            default:
+                curve_[x] = phase < 0.5f ? 1.0f : -1.0f;
                 break;
             }
         }
-        if (randtype <= 1) {
-            oscilloYValue_[x] = sampleInt;
-        } else {
-            oscilloYValue_[x] = (int)((nextSample - sample) * index + sample);
+    }
+
+    const float syncWidth = oscilParams1_[2] * (float)oscilloW_;
+    for (int x = 0; x <= oscilloW_; x++) {
+        if (x < syncWidth) {
+            curve_[x] *= x / syncWidth;
+        }
+        curve_[x] += oscilParams1_[3];
+    }
+}
+
+// Level at `time`, in the units of the stages.
+float FirmwareTftDisplay::envelopeLevel(float time) const {
+    float stageStart = 0.0f;
+    float level = 0.0f;
+    if (time <= 0.0f) {
+        return level;
+    }
+    for (int s = 0; s < 4; s++) {
+        const float stageEnd = oscilParams1_[s];
+        if (time < stageEnd) {
+            float position = (time - stageStart) / (stageEnd - stageStart);
+            if (lfoCurves_ != nullptr && envCurve_[s] != CURVE_TYPE_LIN) {
+                const float* table = lfoCurves_[envCurve_[s]].table;
+                const float index = position * 63.0f;
+                const int i = index < 62.0f ? (int)index : 62;
+                position = table[i] + (table[i + 1] - table[i]) * (index - i);
+            }
+            return level + (oscilParams2_[s] - level) * position;
+        }
+        stageStart = stageEnd;
+        level = oscilParams2_[s];
+    }
+    return level;
+}
+
+void FirmwareTftDisplay::drawEnvelope(Canvas& canvas) {
+    const float total = oscilParams1_[3];
+    float seconds;
+    bool displayScale = true;
+    if (total < 0.2f) {
+        // Very short envelope: keep it visible at about 1/5 of the width.
+        // The scale label is hidden in this case.
+        seconds = total * 5.0f;
+        if (seconds < 0.0001f) {
+            seconds = 0.0001f;
+        }
+        displayScale = false;
+    } else if (total < 1.0f) {
+        seconds = 1.0f;
+    } else if (total < 2.0f) {
+        seconds = 2.0f;
+    } else {
+        seconds = ((int)(total * .2f)) * 5.0f + 5.0f;
+    }
+
+    // Room for the points at both ends.
+    static const int MARGIN = 4;
+    const int left = oscilloX_ + MARGIN;
+    const int width = oscilloW_ - 2 * MARGIN;
+    const float scale = (float)width / seconds;
+    const float base = oscilloY_ + oscilloH_ - 5;
+    const float height = oscilloH_ - 11;
+    const CanvasColor color = pictureShade(100);
+
+    int columns = (int)ceilf(total * scale);
+    columns = columns < 1 ? 1 : (columns > width ? width : columns);
+    for (int x = 0; x <= columns; x++) {
+        curve_[x] = base - envelopeLevel(x / scale) * height;
+    }
+    canvas.curveArea(left, curve_, columns, base, color, 0.25f);
+    for (int s = 0; s < 3; s++) {
+        const float y = base - oscilParams2_[s] * height;
+        canvas.fill(left + (int)(oscilParams1_[s] * scale), (int)y, 1, (int)(base - y), color, 0.3f);
+    }
+    canvas.curve(left, curve_, columns, 1.8f, color);
+    canvas.disc(left, base, 2.2f, canvasRgb(0xffffff));
+    for (int s = 0; s < 4; s++) {
+        canvas.disc(left + oscilParams1_[s] * scale, base - oscilParams2_[s] * height, 2.2f, canvasRgb(0xffffff));
+    }
+
+    if (displayScale) {
+        const int number = (int)seconds;
+        char text[4];
+        int length = 0;
+        if (number >= 10) {
+            text[length++] = (char)('0' + (number / 10) % 10);
+        }
+        text[length++] = (char)('0' + number % 10);
+        text[length++] = 's';
+        text[length] = 0;
+        canvas.textRight(text, oscilloX_ + oscilloW_ - 3, oscilloY_ + 2, pictureShade(80));
+    }
+}
+
+void FirmwareTftDisplay::clearHighlights() {
+    highlightedOperators_ = 0;
+    for (int op = 0; op < 6; op++) {
+        highlightedIms_[op] = 0;
+        highlightedFeedbacks_[op] = 0;
+    }
+}
+
+// The operator of the current action goes from 0 to 5.
+void FirmwareTftDisplay::setOperatorHighlight(bool on) {
+    if (currentAction_.param1 < 6) {
+        const uint8_t bit = (uint8_t)(1 << currentAction_.param1);
+        highlightedOperators_ = on ? highlightedOperators_ | bit : highlightedOperators_ & (uint8_t)~bit;
+    }
+}
+
+// The operators of the current action go from 1 to 6, 0 when there is no link.
+void FirmwareTftDisplay::setHighlight(uint8_t* destinations, bool on) {
+    const int source = currentAction_.param4;
+    const int destination = currentAction_.param5;
+    if (source < 1 || source > 6 || destination < 1 || destination > 6) {
+        return;
+    }
+    const uint8_t bit = (uint8_t)(1 << (destination - 1));
+    if (on) {
+        destinations[source - 1] |= bit;
+    } else {
+        destinations[source - 1] &= (uint8_t)~bit;
+    }
+}
+
+void FirmwareTftDisplay::drawAlgoLink(Canvas& canvas, const AlgoLink& link, CanvasColor color) {
+    static const float THICKNESS = 1.8f;
+    const float size = TftAlgo::OPERATOR_SIZE;
+    const float half = size / 2;
+    const float x0 = algoX_ + tftAlgo_->getX(link.source), y0 = algoY_ + tftAlgo_->getY(link.source);
+    const float x1 = algoX_ + tftAlgo_->getX(link.destination), y1 = algoY_ + tftAlgo_->getY(link.destination);
+
+    if (link.type != FEEDBACK) {
+        canvas.line(x0 + half, y0 + size - 1, x1 + half, y1, THICKNESS, color);
+    } else if (link.source == link.destination) {
+        // The operator hides the bottom left of the ring
+        canvas.ring(x0 + 14.5f, y0 + 2.5f, 6.3f, THICKNESS, 0.0f, 1.0f, color);
+    } else {
+        // Around the operators, by the right side
+        const float rightLimit = algoX_ + TftAlgo::WIDTH - 2;
+        const float right = x0 + size + 2.5f < rightLimit ? x0 + size + 2.5f : rightLimit;
+        const float points[8][2] = {{x0 + size, y0 + half}, {right - 2, y0 + half}, {right, y0 + half - 2}, {right, y1 - 2},
+                                    {right - 2, y1 - 4},    {x1 + half + 2, y1 - 4}, {x1 + half, y1 - 2},    {x1 + half, y1}};
+        for (int i = 0; i < 7; i++) {
+            canvas.line(points[i][0], points[i][1], points[i + 1][0], points[i + 1][1], THICKNESS, color);
         }
     }
 }
 
-void FirmwareTftDisplay::oscilloBgDrawLfo() {
-    const int width = oscilloW_;
-    const int amp = amplitude();
-    const int half = amp - 1;
-    int indexMiddle = centerRow() * OSCILLO_MAX_WIDTH;
-    uint8_t oscilloColor = COLOR_YELLOW;
+// The complete algorithm, directly in the memory of the screen.
+void FirmwareTftDisplay::drawAlgo() {
+    currentAction_.actionType = 0;
+    if (!algoShown_) {
+        return;
+    }
+    Canvas canvas(tftMemory, algoY_, algoY_ + TftAlgo::HEIGHT);
+    canvas.setClip(algoX_, algoY_, algoX_ + TftAlgo::WIDTH, algoY_ + TftAlgo::HEIGHT);
+    const CanvasColor black = canvasRgb(0x000000);
+    const CanvasColor yellow = canvasRgb(0xffff00);
+    const CanvasColor red = canvasRgb(0xff0000);
+    const CanvasColor purple = canvasRgb(0xa000a0);
+    canvas.fill(algoX_, algoY_, TftAlgo::WIDTH, TftAlgo::HEIGHT, black);
 
-    // Shape
-    switch ((int)oscilParams1_[0]) {
-    case 0: {
-        // Sin
-        const float* samples = waveForm_[0].waveForms;
-        int size = waveForm_[0].size;
-        for (int x = 0; x < width; x++) {
-            float index = ((float)x) * ((float)size) / (float)width * oscilParams1_[1] + size * oscilParams1_[4];
-            int iIndex = index;
-            iIndex %= size;
-            oscilloYValue_[x] = (int)(samples[iIndex] * (float)amp);
-        }
-        break;
-    }
-    case 1: {
-        // Saw
-        int size = 200;
-        float incSample = 0.005f;
-        for (int x = 0; x < width; x++) {
-            float index = ((float)x) * ((float)size) / (float)width * oscilParams1_[1] + size * oscilParams1_[4];
-            int iIndex = index;
-            iIndex %= size;
-            oscilloYValue_[x] = -half + (int)((float)iIndex) * incSample * (float)(2 * half);
-        }
-        break;
-    }
-    case 2: {
-        // Triange
-        int size = 200;
-        // incSample twice 1/200 for triangle
-        float incSample = 0.01f;
-        for (int x = 0; x < width; x++) {
-            float index = ((float)x) * ((float)size) / (float)width * oscilParams1_[1] + size * oscilParams1_[4];
-            int iIndex = index;
-            iIndex %= size;
-            if (iIndex < 100) {
-                oscilloYValue_[x] = (int)((float)iIndex) * incSample * (float)half;
-            } else {
-                oscilloYValue_[x] = (2 * amp - 1) - (int)((float)iIndex) * incSample * (float)half;
+    // The highlighted links go over the others
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < tftAlgo_->getNumberOfLinks(); i++) {
+            const AlgoLink& link = tftAlgo_->getLink(i);
+            const uint8_t* destinations = link.type == FEEDBACK ? highlightedFeedbacks_ : highlightedIms_;
+            const int highlighted = (destinations[link.source - 1] >> (link.destination - 1)) & 1;
+            if (highlighted == pass) {
+                drawAlgoLink(canvas, link, highlighted ? yellow : (link.type == IMSYNC ? purple : red));
             }
-            oscilloYValue_[x] = -half + oscilloYValue_[x] * 2;
-        }
-        break;
-    }
-    case 3: {
-        // Square
-        int size = 50;
-        for (int x = 0; x < width; x++) {
-            float index = ((float)x) * ((float)size) / (float)width * oscilParams1_[1] + size * oscilParams1_[4];
-            int iIndex = index;
-            iIndex %= size;
-            oscilloYValue_[x] = iIndex < 25 ? half : -half;
-        }
-        break;
-    }
-    case 4:
-    case 5:
-    case 6:
-    case 7:
-        // Rand
-        oscilloFillWithRand((int)oscilParams1_[0] - 4);
-        break;
-    }
-
-    if (oscilParams1_[2] > 0.0f) {
-        // Ksyn
-        float kSyncInc = 1.0f / ((float)width * oscilParams1_[2]);
-        float kSync = 0;
-        for (int x = 0; x < width; x++) {
-            if (kSync < 1) {
-                oscilloYValue_[x] = ((float)oscilloYValue_[x] * kSync);
-            } else {
-                break;
-            }
-            kSync += kSyncInc;
         }
     }
 
-    if (oscilParams1_[3] != 0.0f) {
-        for (int x = 0; x < width; x++) {
-            oscilloYValue_[x] += (oscilParams1_[3] * (float)amp);
+    const float size = TftAlgo::OPERATOR_SIZE;
+    for (int op = 1; op <= 6; op++) {
+        if (!tftAlgo_->hasOperator(op)) {
+            continue;
         }
-    }
-
-    for (int x = 1; x < width - 1; x++) {
-        if (oscilloYValue_[x] < (oscilloYValue_[x + 1] - 1)) {
-            for (int oy = oscilloYValue_[x]; oy < oscilloYValue_[x + 1]; oy++) {
-                if (likely(oy > -amp && oy < amp)) {
-                    bgOscillo_[indexMiddle + x - oy * OSCILLO_MAX_WIDTH] = oscilloColor;
-                }
-            }
-        } else if (oscilloYValue_[x] > (oscilloYValue_[x + 1] + 1)) {
-            for (int oy = oscilloYValue_[x]; oy > oscilloYValue_[x + 1]; oy--) {
-                if (likely(oy > -amp && oy < amp)) {
-                    bgOscillo_[indexMiddle + x - oy * OSCILLO_MAX_WIDTH] = oscilloColor;
-                }
-            }
-        } else {
-            if (likely(oscilloYValue_[x] > -amp && oscilloYValue_[x] < amp)) {
-                bgOscillo_[indexMiddle + x - oscilloYValue_[x] * OSCILLO_MAX_WIDTH] = oscilloColor;
-            }
+        const int x = algoX_ + tftAlgo_->getX(op), y = algoY_ + tftAlgo_->getY(op);
+        const int type = tftAlgo_->getType(op);
+        if ((highlightedOperators_ >> (op - 1)) & 1) {
+            canvas.roundBox(x - 1.6f, y - 1.6f, size + 3.2f, size + 3.2f, 5.5f, 1.4f, yellow, black);
         }
+        // The carriers are brighter, and filled
+        const CanvasColor border = type == OPERATORSYNC ? purple : shadeOf(algoColor_, type == MIX ? 100 : 66);
+        const CanvasColor inside = type == MIX ? shadeOf(algoColor_, 20) : black;
+        canvas.roundBox(x + 0.3f, y + 0.3f, size - 0.6f, size - 0.6f, 4.0f, 1.7f, border, inside);
+        const char number[2] = {(char)('0' + op), 0};
+        canvas.text(number, x + 5, y + 4, yellow);
     }
+    setDirtyArea(algoY_, TftAlgo::HEIGHT);
 }

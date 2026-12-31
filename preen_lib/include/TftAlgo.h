@@ -40,74 +40,64 @@ enum {
     END,
 };
 
-// Palette indices used by the algorithm background (L8).  They live above the
-// TFT_COLOR palette range; TftDisplay::init() fills bgClut[] for them via
-// TftAlgo::color565().
-#define ALGO_PALETTE_BASE 64
-enum AlgoColor {
-    ALGO_BLACK = 0,
-    ALGO_YELLOW = ALGO_PALETTE_BASE,
-    ALGO_RED,
-    ALGO_PURPLE,
-    ALGO_CARRIER,
-    ALGO_OP_BASE,
-    ALGO_OP_INNER,
-    ALGO_OP_DARK,
-    ALGO_OP_MIX_BASE,
-    ALGO_OP_MIX_INNER,
-    ALGO_OP_MIX_DARK,
-    ALGO_OP_SYNC_BASE,
-    ALGO_OP_SYNC_INNER,
-    ALGO_OP_SYNC_DARK,
-    ALGO_PALETTE_END
-};
-
 struct ModulationIndex {
     unsigned int source : 4;
     unsigned int destination : 4;
 };
 
+// A line between two operators: IM, IMSYNC or FEEDBACK
+struct AlgoLink {
+    uint8_t type;
+    uint8_t source;
+    uint8_t destination;
+};
+
+// Reads the table of an algorithm and places its operators in an area of
+// WIDTH x HEIGHT. FirmwareTftDisplay draws it. Operators go from 1 to 6.
 class TftAlgo {
 public:
+    static const int WIDTH = 80;
+    static const int HEIGHT = 100;
+    static const int OPERATOR_SIZE = 18;
+
     TftAlgo();
     virtual ~TftAlgo();
 
-    void setBufferAdress(uint8_t* bufferAdress);
-    void setFGBufferAdress(uint8_t* bufferAdress);
-    void drawAlgoFromTable(const uint8_t* algoInfo);
-    void highlightIM(bool draw, uint8_t imNum, uint8_t opSource, uint8_t opDest);
-    void highlightFeedback(bool draw, uint8_t opSource, uint8_t opDest);
-    void highlightOperator(bool draw, uint8_t opNum);
-    static void drawSegmentGlyph(uint8_t* buffer, uint16_t width, uint16_t height, int16_t x, int16_t y, uint8_t glyph, uint8_t color);
-    // RGB565 (memory byte order) value for an ALGO_* palette index, used to
-    // build the DMA2D CLUT.
-    static uint16_t color565(uint8_t index);
+    void setTable(const uint8_t* algoInfo);
+    bool hasOperator(int op) const {
+        return operatorPosition_[op - 1] > 0.0f;
+    }
+    // Top left corner
+    int getX(int op) const {
+        return operatorX_[op - 1];
+    }
+    int getY(int op) const {
+        return operatorY_[op - 1];
+    }
+    // OPERATOR, OPERATORSYNC, or MIX for a carrier
+    int getType(int op) const {
+        return operatorMix_[op - 1];
+    }
+    int getNumberOfLinks() const {
+        return linkCount_;
+    }
+    const AlgoLink& getLink(int index) const {
+        return links_[index];
+    }
 
 private:
-    void drawLine(uint8_t mode, int16_t x1, int16_t y1, int16_t x2, int16_t y2);
-    void setColor(uint8_t col);
-    void drawNumber(int x, int y, int opNum);
-    void drawOperator(uint8_t opNum);
-    void drawIM(uint8_t mode, uint8_t imNum, uint8_t opSource, uint8_t opDest);
-    void drawFeedback(uint8_t mode, uint8_t opSource, uint8_t opDest);
-    void drawCarrierArrow(uint8_t opNum);
+    static const int MAX_LINKS = 10;
+
+    void addLink(uint8_t type, const uint8_t* info);
     void computeLayout();
-    void plot(uint8_t mode, int16_t x, int16_t y);
-    void fillRect(int16_t x, int16_t y, int16_t width, int16_t height);
-    void hLine(int16_t x0, int16_t x1, int16_t y);
-    void vLine(int16_t y0, int16_t y1, int16_t x);
 
     float operatorPosition_[6];
     int16_t operatorX_[6];
     int16_t operatorY_[6];
     uint8_t operatorMix_[6];
     uint8_t operatorFeedback_[6];
-    uint8_t imLinkSource_[8];
-    uint8_t imLinkDest_[8];
-    uint8_t imLinkCount_;
-    uint8_t* buffer_;
-    uint8_t* fgBuffer_;
-    uint8_t color_;
+    AlgoLink links_[MAX_LINKS];
+    uint8_t linkCount_;
 };
 
 #endif /* HARDWARE_TFTALGO_H_ */

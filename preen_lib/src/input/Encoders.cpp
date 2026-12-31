@@ -99,6 +99,9 @@ void Encoders::clearState() {
 
     encoderTimer_ = 0;
     firstButtonDown_ = -1;
+    heldButton_ = -1;
+    heldSent_ = false;
+    heldShown_ = false;
     buttonsActive_ = false;
     actions_.clear();
 }
@@ -215,6 +218,7 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t bac
                 buttonTimer_[k]++;
                 // just pressed ?
                 if (!buttonPreviousState_[k]) {
+                    buttonTimer_[k] = 1;
                     if (firstButtonDown_ == -1) {
                         firstButtonDown_ = k;
                         buttonUsedFromSomethingElse_[k] = false;
@@ -253,7 +257,22 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush, uint8_t bac
     encoderTimer_++;
 }
 
+void Encoders::setHeldButton(int button) {
+    if (button == heldButton_) {
+        return;
+    }
+    if (heldButton_ != -1) {
+        buttonReleased(heldButton_);
+    }
+    heldButton_ = button;
+    heldSent_ = false;
+    heldShown_ = false;
+}
+
 void Encoders::processActions() {
+    // Read first: the click of a button released now is already in the queue.
+    const int down = firstButtonDown_;
+
     while (actions_.getCount() > 0) {
         EncoderAction ea = actions_.remove();
         switch (ea.actionType) {
@@ -261,10 +280,14 @@ void Encoders::processActions() {
             encoderTurned(ea.encoder, ea.ticks);
             break;
         case ENCODER_TURNED_WHILE_BUTTON_PRESSED:
+            // Even if it is already released: buttonReleased() must follow.
+            setHeldButton(ea.button1);
             encoderTurnedWhileButtonPressed(ea.encoder, ea.ticks, ea.button1);
             break;
         case ENCODER_BUTTON_CLICKED:
-            buttonPressed(ea.button1);
+            if (!heldShown_ || ea.button1 != heldButton_) {
+                buttonPressed(ea.button1);
+            }
             break;
         case ENCODER_TWO_BUTTON_PRESSED:
             twoButtonsPressed(ea.button1, ea.button2);
@@ -273,5 +296,13 @@ void Encoders::processActions() {
             buttonLongPressed(ea.button1);
             break;
         }
+    }
+
+    // Not in the queue: a release cannot be lost when it is full.
+    setHeldButton(down);
+    // checkStatus() is called every 2 ms.
+    if (unlikely(down != -1 && !heldSent_ && buttonTimer_[down] >= BUTTON_HELD_MS / 2)) {
+        heldSent_ = true;
+        heldShown_ = buttonHeld(down);
     }
 }

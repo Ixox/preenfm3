@@ -29,6 +29,8 @@
 #define NUMBER_OF_BUTTONS_MAX 19
 // 13th button, control board v3.5 only
 #define BACK_BUTTON_INDEX     18
+// Longer than a press, shorter than a long press
+#define BUTTON_HELD_MS        200
 
 enum LastEncoderMove { LAST_MOVE_NONE = 0, LAST_MOVE_INC, LAST_MOVE_DEC };
 
@@ -80,11 +82,6 @@ public:
 
     void clearState();
 
-    // The button pressed first and still down, -1 = none.
-    int getHeldButton() const {
-        return firstButtonDown_;
-    }
-
     void encoderTurned(int encoder, int ticks) {
         for (EncodersListener* listener = firstListener_; listener != 0; listener = listener->nextListener_) {
             listener->encoderTurned(encoder, ticks);
@@ -115,6 +112,20 @@ public:
         }
     }
 
+    bool buttonHeld(int button) {
+        bool shown = false;
+        for (EncodersListener* listener = firstListener_; listener != 0; listener = listener->nextListener_) {
+            shown |= listener->buttonHeld(button);
+        }
+        return shown;
+    }
+
+    void buttonReleased(int button) {
+        for (EncodersListener* listener = firstListener_; listener != 0; listener = listener->nextListener_) {
+            listener->buttonReleased(button);
+        }
+    }
+
 private:
     uint8_t action_[2][16];
     uint32_t encoderBit1_[NUMBER_OF_ENCODERS];
@@ -134,6 +145,12 @@ private:
     uint32_t buttonRegMaskBack_;
     bool buttonsActive_;
     int8_t firstButtonDown_;
+
+    // Main loop only
+    void setHeldButton(int button);
+    int8_t heldButton_; // -1 = none
+    bool heldSent_;
+    bool heldShown_;
 
     uint32_t encoderTimer_;
     // execute action can be async

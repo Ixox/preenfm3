@@ -35,17 +35,14 @@ void TftDisplay::printSmallChar(char) {}
 void TftDisplay::printSmallChar(int) {}
 void TftDisplay::printFloatWithOneDecimal(float) {}
 void TftDisplay::setDirtyArea(uint16_t, uint16_t) {}
-void TftDisplay::drawButton(const char*, uint16_t, uint8_t, uint8_t, uint8_t, uint8_t, TFT_COLOR, TFT_COLOR, TFT_COLOR, TFT_COLOR, TFT_COLOR) {}
-void TftDisplay::drawSimpleButton(const char*, uint16_t, uint8_t, uint8_t, TFT_COLOR, TFT_COLOR) {}
-void TftDisplay::drawSimpleBorderButton(const char*, uint16_t, uint8_t, uint8_t, TFT_COLOR, TFT_COLOR) {}
-void TftDisplay::drawButtonBiState(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, int8_t, TFT_COLOR, TFT_COLOR, TFT_COLOR, TFT_COLOR,
-                                   TFT_COLOR, bool) {}
+void TftDisplay::drawHeader(TFT_COLOR) {}
+void TftDisplay::drawButton(uint8_t, ButtonType, const char*, TFT_COLOR, uint8_t, uint8_t, TFT_COLOR) {}
+void TftDisplay::drawButtonPair(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, TFT_COLOR) {}
 void TftDisplay::clear(TFT_COLOR) {}
 void TftDisplay::clearMixerValues() {}
 void TftDisplay::clearMixerLabels() {}
 void TftDisplay::fillArea(uint8_t, uint16_t, uint8_t, uint16_t, uint8_t) {}
 void TftDisplay::oscilloRrefresh() {}
-void TftDisplay::oscilloDrawTrace() {}
 void TftDisplay::oscilloNewLowerFrequency(float) {}
 void TftDisplay::oscilloRecord32Samples(float*) {}
 void TftDisplay::setOscilloPosition(uint8_t, uint8_t) {}
@@ -66,20 +63,25 @@ void TftDisplay::clearAlgoFG() {}
 void TftDisplay::printValueWithSpace(int) {}
 void TftDisplay::printFloatWithSpace(float) {}
 void TftDisplay::printStringWithSpace(const char*) {}
-void TftDisplay::drawLevelMetter(uint16_t, uint16_t, uint16_t, uint16_t, const MeterColors&, float, bool, float, float, bool) {}
 
 FirmwareTftDisplay::FirmwareTftDisplay() {}
 FirmwareTftDisplay::~FirmwareTftDisplay() {}
 void FirmwareTftDisplay::initWaveFormExt(int, const float*, int) {}
 void FirmwareTftDisplay::additionalActions() {}
+void FirmwareTftDisplay::drawCanvas(CanvasPainter*, uint8_t, uint16_t, uint16_t) {}
+void FirmwareTftDisplay::releaseCanvas() {}
+bool FirmwareTftDisplay::drawMeter(int, const Rect&, const MeterColors&, bool, const MeterLevel&, bool) { return false; }
+void FirmwareTftDisplay::forgetMeters() {}
 void FirmwareTftDisplay::clearActions() {}
 void FirmwareTftDisplay::oscilloBgActionOperatorShape(int) {}
 void FirmwareTftDisplay::oscilloBgActionEnvelope() {}
 void FirmwareTftDisplay::oscilloBgActionLfo() {}
-void FirmwareTftDisplay::oscilloBgArp(const ArpBgUpdate&) {}
+void FirmwareTftDisplay::oscilloBgActionSteps(const StepPicture&, bool) {}
+void FirmwareTftDisplay::oscilloBgActionEffects(const EffectPicture&, bool) {}
 void FirmwareTftDisplay::oscilloBgActionClear() {}
-void FirmwareTftDisplay::oscilloBgSetArpSteps(const uint8_t[16], const uint8_t[16], const uint8_t[16], uint16_t, int, int) {}
-void FirmwareTftDisplay::oscilloBgSetStepSeq(const uint8_t[16], const uint8_t[16], int) {}
 void FirmwareTftDisplay::oscilloBgSetEnvelope(float, float, float, float, float, float, float, float, int8_t, int8_t, int8_t, int8_t) {}
 void FirmwareTftDisplay::oscilloBgSetLfoEnvelope(float, float, float, float, float, float, float, float) {}
 void FirmwareTftDisplay::oscilloBgSetLfo(float, float, float, float, float) {}
+
+// The colours of ParamCell.
+uint16_t tftPalette565[NUMBER_OF_TFT_COLORS];

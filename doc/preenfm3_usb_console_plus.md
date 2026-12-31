@@ -133,7 +133,7 @@ Kinds:
 |---|---|---|---|
 | `preset` | 1..6 | engine + common param count (409) | `<ordinal:u16><step:u16>` records |
 | `text` | 10, 11, 12, 13 | number of text lines | `count` lines |
-| `wave` | 21..26 | sample count (32..1024) | 4 name bytes + `count * f32le` |
+| `wave` | 21..26 | sample count (always 512) | 4 name bytes + `count * f32le` |
 | `env` | 31..34 | 64 | 4 name bytes + `64 * f32le` |
 
 All multi-byte values are little-endian. `f32le` is an IEEE-754 single stored
@@ -337,7 +337,8 @@ D <target> <sampleCount> wave\n
 OK\n
 ```
 
-- `sampleCount = waveTables[i + 8].max + 1` (32..1024).
+- `sampleCount` is always 512. A file with another size was converted when it was
+  loaded.
 - `name` is the 4 bytes of `userWaveFormNames_[i]`.
 - The dump is streamed in 512-byte Writer batches, like the engine dump; it is
   not copied into a second buffer.
@@ -389,10 +390,12 @@ for the step state (0..2: off/normal/accent) and `1` for the step action/mode
   `env` for `31..34`. It repeats the format so the host can validate the
   response before sending the body. This is the same `kind` token used by the
   dump header table (`wave`, `env`).
-- Accepted targets: `21..26`, `31..34`.
+- Accepted targets: `21..26`, `31..34`, and the built-in shapes `41..46` (never
+  saved).
   Other targets: `ERR push target`.
 - `bytes`:
-  - `21..26`: `4 + n * 4`, with `n = sampleCount` in `32..1024`.
+  - `21..26` and `42..46`: `2052` (`4 + 512 * 4`).
+  - `41` (sine): `4 + n * 4`, `n` a power of two in `8..2048`.
   - `31..34`: `260` (`4 + 64 * 4`).
   Invalid size: `ERR push size`.
 - The device must not parse the payload as lines: it may contain `\n`, `\r` and
@@ -406,9 +409,9 @@ for the step state (0..2: off/normal/accent) and `1` for the step action/mode
 Examples:
 
 ```text
-> push 21 4100
-< P 21 4100 wave
-> <4100 raw bytes>
+> push 21 2052
+< P 21 2052 wave
+> <2052 raw bytes>
 < OK
 ```
 
@@ -446,21 +449,20 @@ Notation:
 | Offset | Size | Content |
 |---|---|---|
 | 0 | 4 | `<name[4]>` |
-| 4 | `n * 4` | `n` samples, each `f32le` |
+| 4 | 2048 | 512 samples, each `f32le` |
 
-Total: `4 + n * 4` bytes, matching `<bytes>`.
+Total: 2052 bytes, matching `<bytes>`.
 
-Example with `n = 4`, name `TEST`, samples `0.0, 0.5, -0.5, 1.0`
-(`bytes = 20`):
+Example with the name `TEST` and first samples `0.0, 0.5, -0.5, 1.0`:
 
 ```text
-> push 21 20
-< P 21 20 wave
-> 54 45 53 54 00 00 00 00 00 00 00 3F 00 00 00 BF 00 00 80 3F
+> push 21 2052
+< P 21 2052 wave
+> 54 45 53 54 00 00 00 00 00 00 00 3F 00 00 00 BF 00 00 80 3F ...
 < OK
 ```
 
-The bytes after `TEST` are the four `f32le` values: `0.0`, `0.5`, `-0.5`,
+The bytes after `TEST` are the first four `f32le` values: `0.0`, `0.5`, `-0.5`,
 `1.0`.
 
 #### Envelope payload (`push 31..34`)
@@ -498,11 +500,10 @@ dump (`dump <timbre>`) and are persisted only by saving the preset.
 
 Finalize after the payload is complete:
 
-- Waveform: update the name and
-  `waveTables[i + 8].max` / `precomputedValue` as
-  [loadUserWaveformFromBin()](../firmware/src/app/engine/pfm3/UserWaveform.cpp#L217)
-  does, then refresh `oscShapeNames[8 + i]`. The samples were written in place
-  during the push.
+- Waveform: `finalizeUserWaveform()` in
+  [UserWaveform.cpp](../firmware/src/app/engine/pfm3/UserWaveform.cpp) computes
+  the smaller levels again, then updates the name and `oscShapeNames[8 + i]`. The
+  samples were written in place during the push.
 - Envelope: update the name and refresh `envCurveNames[3 + i]`. The samples were
   written in place during the push.
 
@@ -516,16 +517,16 @@ during a push is acceptable.
 The hard requirements are memory safety and keeping `NaN`/`Inf` out of the DSP:
 
 - Validate the target and the byte count before entering the push state. Derive
-  `n` only from `<bytes>`; for waveforms require `32 <= n <= 1024`. Never write
-  past `userWaveform[i][1023]` or `userEnvCurves[i][63]`.
+  `n` only from `<bytes>`; for waveforms require `n = 512`. Never write
+  past `userWaveform[i][511]` or `userEnvCurves[i][63]`.
 - Assemble each 4-byte `f32le` in a small `pushFloatBytes[4]` buffer and store
   it into the array as one 32-bit float. The ISR then never observes a
   half-assembled float.
 - Sanitize every sample while writing: non-finite -> `0.0f`; finite values are
   clamped to `[-1, 1]` (wave) or `[0, 1]` (envelope).
-- Update `waveTables[i + 8].max` / `precomputedValue` and the 4-byte name only
-  after the payload is complete, inside a short critical section. The DSP uses
-  the old length/name for the whole transfer.
+- Build the smaller levels, then update the 4-byte name in a short critical
+  section, only after the payload is complete. High notes use the old levels
+  during the transfer.
 - A timeout or disconnect leaves the array partially updated. This is accepted:
   it may sound wrong until the next push or preset load, but it cannot corrupt
   memory. There is no separate 4 KB scratch buffer and no extra RAM cost.
@@ -546,7 +547,8 @@ the UI may freeze for a few tens of milliseconds.
 
 ### Files
 
-- `write 21..26`: `0:/pfm3/waveform/usr<N>.bin`, existing format:
+- `write 21..26`: `0:/pfm3/waveform/usr<N>.bin`, always 512 samples, existing
+  format:
   `name[4]`, `numberOfSample` (int32 LE), samples (float32 LE)
   ([PreenFMFileType.h](../firmware/src/app/storage/PreenFMFileType.h#L35),
   [UserWaveform.cpp](../firmware/src/app/engine/pfm3/UserWaveform.cpp#L277)).
@@ -605,7 +607,7 @@ Current entry points:
   - `dump` -> `cmdDump(arg)`.
   - `param dump` -> `ERR param dump removed, use dump`.
 - Help: bump to `preenfm3 console 6` and list the new commands.
-- The 64-character line limit is enough for `push 21 4100`.
+- The 64-character line limit is enough for `push 21 2052`.
 
 ### `UserWaveform`
 
@@ -614,18 +616,17 @@ Add public methods (current class:
 
 ```cpp
 void setUserWaveformSample(int index, int position, float value);
-void finalizeUserWaveform(int index, const char name[4], int sampleCount);
+void finalizeUserWaveform(int index, const char name[4]);
 bool saveUserWaveform(int index);
 ```
 
 - `setUserWaveformSample()` bounds-checks `index` and `position`, sanitizes
   `NaN`/`Inf` to `0.0f`, clamps to `[-1, 1]`, and writes one float directly
   into `userWaveform[index][position]`.
-- `finalizeUserWaveform()` updates `userWaveFormNames_[index]`,
-  `oscShapeNames[8 + index]`, `waveTables[index + 8].max` and
-  `precomputedValue` in a short critical section.
-- `saveUserWaveform()` derives `numberOfSample_` from
-  `waveTables[index + 8].max + 1` and calls the existing private
+- `finalizeUserWaveform()` builds the smaller levels, then updates
+  `userWaveFormNames_[index]` and `oscShapeNames[8 + index]` in a short critical
+  section.
+- `saveUserWaveform()` saves 512 samples and calls the existing private
   `saveUserWaveformToBin()`.
 
 ### `UserEnvCurve`
@@ -763,7 +764,7 @@ Checkpoint: each target returns the header, exactly `count` lines, then `OK`.
 ### Phase 3 - User table dumps (`dump 21..26`, `dump 31..34`)
 
 - `cmdDump` maps the target to a user index and kind:
-  - `21..26`: `waveTables[index + 8].max + 1` samples.
+  - `21..26`: 512 samples.
   - `31..34`: 64 samples.
 - Send `D <target> <count> wave|env\n`.
 - Stages:

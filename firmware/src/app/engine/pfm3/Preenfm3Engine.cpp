@@ -16,14 +16,13 @@
 #include "Pfm3Preset.h"
 #include "Pfm3PresetIO.h"
 #include "Pfm3StorageBlob.h"
+#include "RandomTools.h"
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
 #include "VoicePool.h"
 
 extern volatile bool gPfm3ParamTablesValid;
-
-extern RNG_HandleTypeDef hrng;
 
 /* Unsigned saturation, used by the PFM3 oscillator mix code. */
 #if defined(__arm__)
@@ -343,6 +342,8 @@ void Preenfm3Engine::bindVoiceState(Voice* voice) {
     Pfm3VoiceState& state = pfm3State(voice);
 
     state.matrix.init(context_->matrixRows);
+    // The voice may come from the pool with the modulation of another preset.
+    state.matrix.resetAllDestination();
 
     for (int k = 0; k < NUMBER_OF_LFO_OSC; k++) {
         state.lfoOsc[k].init(context_->lfoOscParams[k], context_->lfoPhases[k], &state.matrix, (SourceEnum)(MATRIX_SOURCE_LFO1 + k),
@@ -962,14 +963,6 @@ void Preenfm3Engine::renderVoice(Voice* voice) {
 
     updateAllMixOscsAndPans(voice);
 
-    // Hoist the wave tables once per block; getNextSample() runs per sample.
-    const WaveTable* waveTable1 = osc_[0].getWaveTable();
-    const WaveTable* waveTable2 = osc_[1].getWaveTable();
-    const WaveTable* waveTable3 = osc_[2].getWaveTable();
-    const WaveTable* waveTable4 = osc_[3].getWaveTable();
-    const WaveTable* waveTable5 = osc_[4].getWaveTable();
-    const WaveTable* waveTable6 = osc_[5].getWaveTable();
-
     float env1Value;
     float env2Value;
     float env3Value;
@@ -1001,6 +994,14 @@ void Preenfm3Engine::renderVoice(Voice* voice) {
         float fp = findex - index;
         pfm3State_.freqHarm = (exp2_harm[index] * (1.0f - fp) + exp2_harm[index + 1] * fp);
     }
+
+    // Once per block; getNextSample() runs per sample.
+    const WaveTable* waveTable1 = osc_[0].selectWaveTable(&pfm3State_.oscState1_, pfm3State_.freqHarm);
+    const WaveTable* waveTable2 = osc_[1].selectWaveTable(&pfm3State_.oscState2_, pfm3State_.freqHarm);
+    const WaveTable* waveTable3 = osc_[2].selectWaveTable(&pfm3State_.oscState3_, pfm3State_.freqHarm);
+    const WaveTable* waveTable4 = osc_[3].selectWaveTable(&pfm3State_.oscState4_, pfm3State_.freqHarm);
+    const WaveTable* waveTable5 = osc_[4].selectWaveTable(&pfm3State_.oscState5_, pfm3State_.freqHarm);
+    const WaveTable* waveTable6 = osc_[5].selectWaveTable(&pfm3State_.oscState6_, pfm3State_.freqHarm);
 
     switch ((int)pfm3Params().engine1.algo) {
 
@@ -4808,6 +4809,14 @@ void Preenfm3Engine::loadHexterPatch(const uint8_t* packedPatch) {
     hexter_->loadHexterPatch(const_cast<uint8_t*>(packedPatch), getPfm3Preset());
     // Engine half only: Arp/Fx belong to TimbreSharedParams and must survive.
     pfm3DeserializeEngineParams(*getPfm3Preset(), pfm3Params());
+
+    // The name is a shared param too. DX7 names are filled with spaces.
+    char* name = getPfm3Preset()->presetName;
+    int length = strlen(name);
+    while (length > 0 && name[length - 1] == ' ') {
+        name[--length] = 0;
+    }
+    timbre_->setPresetName(name, false);
 }
 
 void Preenfm3Engine::initNewPreset() {
@@ -4818,29 +4827,32 @@ int Preenfm3Engine::getStepSelection(int which) const {
     return (which == 0 || which == 1) ? stepSelect_[which] : 0;
 }
 
+int Preenfm3Engine::getSeqStepPlayed(int which) {
+    if (!isLfoUsed(5 + which)) {
+        return -1;
+    }
+    for (int k = 0; k < timbre_->numberOfVoices_; k++) {
+        const int n = timbre_->voiceNumber_[k];
+        if (n == timbre_->lastPlayedNote_) {
+            Voice* voice = timbre_->voices_[n];
+            return voice->isPlaying() ? pfm3State(voice).lfoStepSeq[which].getStep() : -1;
+        }
+    }
+    return -1;
+}
+
 void Preenfm3Engine::setStepSelection(int which, int step) {
     if (which == 0 || which == 1) {
         stepSelect_[which] = step;
     }
 }
 
-static int getRandomInt(int max) {
-    uint32_t rnd;
-    HAL_RNG_GenerateRandomNumber(&hrng, &rnd);
-    return rnd % max;
-}
-
-static float getRandomFloat(float min, float max) {
-    uint32_t rnd;
-    HAL_RNG_GenerateRandomNumber(&hrng, &rnd);
-    float f = ((float)(rnd % 100000)) / 100000.0f;
-    return f * (max - min) + min;
-}
-
 static float getRandomShape(int operatorRandom) {
     int shape = getRandomInt(7);
     switch (operatorRandom) {
     case 1:
+        // Mostly sines: 1 saw or square out of 8.
+        shape = getRandomInt(16);
         if (shape > 2) {
             shape = 0;
         }
@@ -4902,6 +4914,22 @@ static float getFineTune(int operatorRandom) {
     return fineTune;
 }
 
+static float getRandomMatrixMul(int destination, int modulationRandom) {
+    // Low and high value for soft, medium and high. A pitch moves by 10% for 1.0.
+    static const float pitchMul[3][2] = {{0.05f, 0.3f}, {0.1f, 0.8f}, {0.2f, 2.5f}};
+    static const float otherMul[3][2] = {{0.2f, 1.0f}, {0.5f, 2.0f}, {1.0f, 4.0f}};
+
+    const bool pitch = (destination >= OSC1_FREQ && destination <= ALL_OSC_FREQ) || destination == ALL_OSC_FREQ_HARM;
+    const float* range = pitch ? pitchMul[modulationRandom - 1] : otherMul[modulationRandom - 1];
+    const float mul = getRandomFloat(range[0], range[1]);
+    return modulationRandom == 3 && getRandomInt(2) == 0 ? -mul : mul;
+}
+
+const char* const* Preenfm3Engine::getRandomizerNames() const {
+    static const char* const names[] = {"Operator", "Envelope", "Indices", "Modul"};
+    return names;
+}
+
 void Preenfm3Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
     Pfm3Preset* preset = getPfm3Preset();
 
@@ -4932,18 +4960,6 @@ void Preenfm3Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom,
             currentOsc->frequencyMul = getRandomFrequency(operatorRandom);
             currentOsc->frequencyType = getRandomFrequencyType(operatorRandom);
             currentOsc->detune = getFineTune(operatorRandom);
-        }
-
-        // FX
-        preset->effect1.param1 = getRandomFloat(0.2f, 0.8f);
-        preset->effect1.param2 = getRandomFloat(0.2f, 0.8f);
-        int effect = getRandomInt(15);
-        if (effect == 1 || effect > 6) {
-            preset->effect1.param3 = 1.0;
-            preset->effect1.type = 0;
-        } else {
-            preset->effect1.param3 = 0.6;
-            preset->effect1.type = effect;
         }
     }
 
@@ -5001,16 +5017,16 @@ void Preenfm3Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom,
 
         switch (imRandom) {
         case 1:
-            min = 0.25f;
-            max = 2.0f;
-            minVelo = 0.2f;
-            maxVelo = 1.0f;
+            min = 0.2f;
+            max = 1.2f;
+            minVelo = 0.0f;
+            maxVelo = 0.5f;
             break;
         case 2:
             min = .5f;
             max = 3.0f;
-            minVelo = 1.0f;
-            maxVelo = 2.0f;
+            minVelo = 0.5f;
+            maxVelo = 1.5f;
             break;
         case 3:
             min = 1.0f;
@@ -5059,36 +5075,23 @@ void Preenfm3Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom,
             struct MatrixRowParams* matrixRow = &((struct MatrixRowParams*)&preset->matrixRowState1)[m - 1];
             matrixRow->mul = 0;
             matrixRow->dest1 = 0;
+            matrixRow->dest2 = 0;
         }
 
         float dest[] = {INDEX_ALL_MODULATION, OSC1_FREQ, ALL_PAN, OSC2_FREQ, INDEX_MODULATION1, PAN_OSC1, INDEX_ALL_MODULATION};
-        for (int i = 0; i < 2; i++) {
-            struct MatrixRowParams* matrixRow = &((struct MatrixRowParams*)&preset->matrixRowState1)[getRandomInt(10)];
-            matrixRow->mul = getRandomFloat(0.2f, 3.0f);
-            matrixRow->dest1 = dest[getRandomInt(7)];
-        }
-
-        if (modulationRandom >= 2) {
-            for (int i = 0; i < 3; i++) {
-                struct MatrixRowParams* matrixRow = &((struct MatrixRowParams*)&preset->matrixRowState1)[getRandomInt(10)];
-                matrixRow->mul = getRandomFloat(1.0f, 3.0f);
-                matrixRow->dest1 = getRandomInt(DESTINATION_MAX);
-            }
-        }
-
-        if (modulationRandom >= 3) {
-            for (int i = 0; i < 6; i++) {
-                struct MatrixRowParams* matrixRow = &((struct MatrixRowParams*)&preset->matrixRowState1)[getRandomInt(10)];
-                float mm = getRandomFloat(2.0f, 5.0f);
-                matrixRow->mul = getRandomFloat(-mm, mm);
-                matrixRow->dest1 = getRandomInt(DESTINATION_MAX);
-            }
+        // The first two go to the usual destinations, the others anywhere.
+        const int connections = modulationRandom == 1 ? 2 : (modulationRandom == 2 ? 5 : 11);
+        for (int i = 0; i < connections; i++) {
+            struct MatrixRowParams* matrixRow = &((struct MatrixRowParams*)&preset->matrixRowState1)[getRandomInt(9)];
+            const int destination = i < 2 ? (int)dest[getRandomInt(7)] : getRandomInt(DESTINATION_MAX);
+            matrixRow->mul = getRandomMatrixMul(destination, modulationRandom);
+            matrixRow->dest1 = destination;
         }
 
         for (int o = 0; o < 3; o++) {
             struct LfoParams* osc = &((struct LfoParams*)&preset->lfoOsc1)[o];
             osc->shape = getRandomInt(5);
-            osc->freq = getRandomFloat(0.2, 3 + modulationRandom * 2);
+            osc->freq = getRandomFloat(0.2, modulationRandom * 3);
             if (getRandomInt(4) > 1) {
                 osc->bias = 0;
             } else {

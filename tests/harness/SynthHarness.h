@@ -47,8 +47,9 @@ public:
     // One block of 32 samples (0.67 ms).
     void renderBlock();
 
-    // Renders and reports every note that starts on a timbre. Two notes at the
-    // same pitch count as two when there is a release in between.
+    // Renders and reports every note that starts on a timbre, also when it starts
+    // again in the same block as its release. Two at the same pitch in one block
+    // count as one.
     struct NoteStart {
         double ms;
         int note;

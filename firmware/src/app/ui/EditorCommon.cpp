@@ -18,8 +18,14 @@
  */
 
 #include "EditorCommon.h"
+
+#include <string.h>
+
+#include "FirmwareTftDisplay.h"
 #include "ScreenEditor.h"
 #include "SynthState.h"
+#include "Timbre.h"
+#include "stm32h7xx_hal.h"
 
 // clang-format off
 static const EditorPageState arp1GenericState = {
@@ -149,4 +155,68 @@ const struct EditorMenu* EditorCommon::getCommonMenu(int commonPage) const {
         return &pfm3ArpOnlyMenu;
     }
     return nullptr;
+}
+
+void EditorCommon::refreshOscilloBG() {
+    showPicture(true);
+}
+
+// The values can also come from MIDI, and the arpeggiator moves by itself.
+void EditorCommon::mainLoopTask() {
+    const uint32_t now = HAL_GetTick();
+    if (now - pictureMillis_ >= 20) {
+        pictureMillis_ = now;
+        showPicture(false);
+    }
+}
+
+static void setEffect(EffectPicture& picture, int index, const char* name, bool on, float value) {
+    strncpy(picture.name[index], name, sizeof(picture.name[index]) - 1);
+    // The short names are filled with spaces.
+    for (int k = (int)strlen(picture.name[index]) - 1; k >= 0 && picture.name[index][k] == ' '; k--) {
+        picture.name[index][k] = 0;
+    }
+    picture.on[index] = on;
+    picture.percent[index] = (uint8_t)(value * 100.0f + 0.5f);
+}
+
+void EditorCommon::showPicture(bool force) {
+    const struct EditorPageButton* page = currentPage();
+    if (page == nullptr) {
+        return;
+    }
+    const TimbreSharedParams& shared = sharedParams();
+
+    if (page->buttonId == BUTTONID_EDIT_ARPEGIATOR) {
+        const int pattern = arpPatternIndex();
+        uint16_t mask = 0;
+        uint16_t accent = 0;
+        int length = 16;
+        int modes[16];
+        getArpStepDisplay(pattern, pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT, mask, accent, length, modes);
+        StepPicture steps;
+        memset(&steps, 0, sizeof(steps));
+        setArpSteps(steps, mask, accent, length, modes);
+        steps.cursor = (int8_t)(isInArpPatternPage() ? patternSelect_ : -1);
+        steps.played = (int8_t)synthState_->getTimbre(currentTimbre())->getArpeggiatorStep();
+        tft_->oscilloBgActionSteps(steps, force);
+        return;
+    }
+
+    EffectPicture effects;
+    memset(&effects, 0, sizeof(effects));
+    const CommonParamId fx1 = commonParam(CommonBlock::Effect1, 0, 0);
+    const int type1 = (int)commonGetParam(shared, fx1);
+    setEffect(effects, effects.count++, commonFullDesc(fx1).ui.valueNames[type1], type1 != FILTER_OFF,
+              commonGetParam(shared, commonParam(CommonBlock::Effect1, 0, 3)));
+#ifdef FX2_ENABLED
+    const int type2 = (int)commonGetParam(shared, commonParam(CommonBlock::Effect2, 0, 0));
+    setEffect(effects, effects.count++, fx2LongNames[type2], type2 != FILTER2_OFF,
+              commonGetParam(shared, commonParam(CommonBlock::Effect2, 0, 3)));
+#endif
+    const float send = commonGetParam(shared, commonParam(CommonBlock::Reverb, 0, 0));
+    setEffect(effects, effects.count++, "Reverb", send > 0.0f, send);
+    // The first button is the arpeggiator.
+    effects.selected = (uint8_t)(editPage_ - 1);
+    tft_->oscilloBgActionEffects(effects, force);
 }

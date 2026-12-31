@@ -122,9 +122,9 @@ const char kErrCancelled[] = "ERR cancelled\n";
 constexpr bool isBuiltinTarget(uint32_t t) {
     return t >= 41 && t <= 46;
 }
-constexpr int builtinCapacity(int index) {
-    return index < 3 ? 2048 : 1024;
-}
+// Every shape has 512 samples, except the sine which may have fewer than 2048.
+constexpr uint32_t kWaveSamples = 512;
+constexpr uint32_t kSineMaxSamples = 2048;
 constexpr bool isPowerOfTwo(uint32_t n) {
     return n != 0 && (n & (n - 1)) == 0;
 }
@@ -2368,12 +2368,12 @@ void cmdWave(const char* arg) {
     DumpKind kind;
     uint16_t sampleCount;
     if (target >= 21 && target <= 26) {
-        if (bytes < 4 + 32 * 4 || bytes > 4 + 1024 * 4 || ((bytes - 4) & 3) != 0) {
+        if (bytes != 4 + kWaveSamples * 4) {
             sendStr(kErrPushSize);
             return;
         }
         kind = DUMP_WAVE;
-        sampleCount = (uint16_t)((bytes - 4) / 4);
+        sampleCount = (uint16_t)kWaveSamples;
     } else if (target >= 31 && target <= 34) {
         if (bytes != 260) {
             sendStr(kErrPushSize);
@@ -2384,7 +2384,8 @@ void cmdWave(const char* arg) {
     } else if (isBuiltinTarget(target)) {
         const int index = (int)(target - 41);
         const uint32_t samples = (bytes - 4) / 4;
-        if (bytes < 4 + 8 * 4 || ((bytes - 4) & 3) != 0 || samples > (uint32_t)builtinCapacity(index) || !isPowerOfTwo(samples)) {
+        const bool sizeOk = index == 0 ? samples <= kSineMaxSamples && isPowerOfTwo(samples) : samples == kWaveSamples;
+        if (bytes < 4 + 8 * 4 || ((bytes - 4) & 3) != 0 || !sizeOk) {
             sendStr(kErrPushSize);
             return;
         }

@@ -438,7 +438,14 @@ public:
     virtual void initNewPreset() {
     }
 
-    // PFM3-style randomizer (default no-op).
+    // Names of the four fields of the randomizer, 10 letters at most. nullptr when the
+    // engine has none.
+    virtual const char* const* getRandomizerNames() const {
+        return nullptr;
+    }
+
+    // Values of the four fields, 0 to 3. 0 = do not touch this part of the preset. The
+    // second field is the type of envelope: 1 short, 2 long, 3 anything.
     virtual void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
     }
 };

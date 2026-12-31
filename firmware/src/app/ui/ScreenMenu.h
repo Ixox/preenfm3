@@ -56,6 +56,7 @@ private:
     void backupTimbre(int timbre);
     bool restoreTimbre(int timbre);
     void suggestPresetName(int timbre);
+    void drawRandomName();
     void displayBankSelect(int bankNumber, bool usable, const char* name, int y);
     void displayPatchSelect(int presetNumber, const char* name, int y);
     void displayPatchEngine(uint32_t magic, bool valid, int y);
@@ -79,6 +80,11 @@ private:
     SynthState* synthState_;
     Storage* storage_;
     NameEditor nameEditor_;
+
+    // Random > Name: the name on the page, and the last one given to each
+    // instrument, which the save page then prefers to the name of the slot.
+    uint32_t randomName_ = 0;
+    char givenNames_[NUMBER_OF_TIMBRES][13] = {};
 
     // Message of the next status popup; null falls back to the menu item name.
     const char* statusMessage_ = nullptr;

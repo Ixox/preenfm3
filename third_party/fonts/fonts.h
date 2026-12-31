@@ -13,9 +13,7 @@ typedef struct {
     const void* data;
 } FontDef;
 
-extern const uint8_t segmentFont[];
 extern FontDef Font_Large;
 extern FontDef Font_Small;
-extern FontDef Font_digit;
 
 #endif // __FONTS_H__

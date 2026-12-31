@@ -182,7 +182,7 @@ void preenfm3Init() {
 // Main loop (thread mode): runs continuously, no fixed period. Handles work
 // that may take variable time or can be deferred: MIDI async actions, encoder
 // actions, UI refresh, oscillo, and tft.processActions().
-// Some tasks self-pace with HAL_GetTick() (oscillo every 125 ms, CPU display
+// Some tasks self-pace with HAL_GetTick() (oscillo every 100 ms, CPU display
 // every 1 s). Audio does not run here; it runs from the SAI DMA IRQ.
 void preenfm3Loop() {
     const SdProfStamp loopStart = sdProfStart();
@@ -204,7 +204,6 @@ void preenfm3Loop() {
 
     // Always process actions if any from the encoders and button
     encoders.processActions();
-    displaySequencer.setHeldButton(encoders.getHeldButton());
 
     // Slow UI/menu tick: countdowns (highlight and value flashes, temporary
     // menu), the SD Load gauge and the recorder status. Purely cosmetic timing,
@@ -230,6 +229,9 @@ void preenfm3Loop() {
             }
             saturatedOutput = 0;
         }
+        if (unlikely(synth.consumeNotesStopped())) {
+            fmDisplay3.showCpuMax();
+        }
 
         if (unlikely(tftHasJustBeenCleared)) {
             tft.resetHasJustBeenCleared();
@@ -253,7 +255,7 @@ void preenfm3Loop() {
         }
 
         if (synthState.fullState_.synthMode == SYNTH_MODE_EDITOR) {
-            // Oscillo refresh: 20 Hz = 50 ms
+            // Oscillo refresh: 10 Hz = 100 ms
             if (unlikely((currentMillis - oscilloMillis) >= 100)) {
                 oscilloMillis = currentMillis;
                 tft.oscilloRrefresh();
@@ -693,18 +695,17 @@ void forceCompRedraw(int t) {
 
 // CPU load and playing voices, top right of the header. Debug info, refreshed
 // once a second by the main loop on its own: a page that repaints the header
-// erases it until the next refresh. The dark red box keeps it readable over
-// any header colour.
+// erases it until the next refresh.
 void drawHeaderStatus(TftDisplay* tft) {
     if (!synthState.fullState_.midiConfigValue[MIDICONFIG_CPU_USAGE]) {
         return;
     }
 
-    const int boxW = 90;
-    const int boxH = 21; // header height
-    tft->fillArea(240 - boxW, 0, boxW, boxH, COLOR_GRAY_DARK);
-    tft->setCharBackgroundColor(COLOR_GRAY_DARK);
-    tft->setCharColor(COLOR_WHITE);
+    const int boxW = 78;
+    const int right = 240 - 4;
+    tft->fillArea(240 - boxW, 0, boxW, TFT_HEADER_BAR_HEIGHT, COLOR_BUTTON);
+    tft->setCharBackgroundColor(COLOR_BUTTON);
+    tft->setCharColor(COLOR_GRAY_LIGHT);
 
     // CPU percent, one decimal, zero padded: "04.2%".
     int tenths = (int)(synth.getCpuUsage() * 10.0f);
@@ -731,12 +732,20 @@ void drawHeaderStatus(TftDisplay* tft) {
     buf[n++] = '%';
     buf[n++] = ' ';
 
-    // Playing voices, right aligned under it.
+    // Playing voices
     int voices = synth.getNumberOfPlayingVoices();
     buf[n++] = (char)('0' + voices / 10);
     buf[n++] = (char)('0' + voices % 10);
     buf[n] = 0;
 
-    tft->setCursorInPixel(240 - 8 - (n + 1) * Font_Small.stepX, 4);
+    tft->setCursorInPixel(right - n * Font_Small.stepX, 2);
     tft->printSmallChars(buf);
+
+    // The CPU load again, as LEDs with the limits of the level meters.
+    const int leds = 16;
+    const int lit = (tenths * leds + 500) / 1000;
+    for (int i = 0; i < leds; i++) {
+        const TFT_COLOR color = i < leds * 7 / 10 ? COLOR_GREEN : (i < leds * 9 / 10 ? COLOR_YELLOW : COLOR_RED);
+        tft->fillArea(right - leds * 4 + i * 4, 15, 3, 2, i < lit ? color : COLOR_BUTTON_SELECTED);
+    }
 }

@@ -23,6 +23,9 @@ static SynthEngine* pfm3EngineFor(int timbre) {
 // tables. Both must be ready before any engine or voice init.
 static void pfm3InitDsp() {
     initPfm3Waves();
+    for (int shape = OSC_SHAPE_SAW; shape <= OSC_SHAPE_SIN_POS; shape++) {
+        buildWaveLevels(shape);
+    }
     pfm3InitTables();
 }
 

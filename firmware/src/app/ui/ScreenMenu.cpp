@@ -18,6 +18,7 @@
 #include "ScreenMenu.h"
 #include "PersistenceMagic.h"
 #include "PreenFMFileType.h"
+#include "PresetNames.h"
 #include "Sequencer.h"
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
@@ -42,13 +43,25 @@ static TimbreBackup backupTimbre_ __attribute__((section(".ram_d3"), aligned(4))
 const char* enveloppeRandomizer[] = {" -- ", "perc", "pad ", "rand"};
 const char* otherRandomizer[] = {" -- ", "soft", "medi", "high"};
 
-// Random page: a 2 x 2 grid of boxes, in encoder order.
-#define RANDOM_BOX_X 4
+// Random page: the boxes are at the place of their encoder.
+#define RANDOM_BOX_X 2
 #define RANDOM_BOX_Y 102
-#define RANDOM_BOX_W 114
-#define RANDOM_BOX_H 44
-#define RANDOM_BOX_DX 118
-#define RANDOM_BOX_DY 48
+#define RANDOM_BOX_W 76
+#define RANDOM_BOX_H 60
+#define RANDOM_BOX_DX 80
+#define RANDOM_BOX_DY 64
+#define RANDOM_BOXES 5
+#define RANDOM_MESSAGE_Y 245
+
+static const uint8_t randomBoxEncoder[RANDOM_BOXES] = {0, 1, 3, 4, 5};
+
+static int randomBoxX(int box) {
+    return RANDOM_BOX_X + (randomBoxEncoder[box] % 3) * RANDOM_BOX_DX;
+}
+
+static int randomBoxY(int box) {
+    return RANDOM_BOX_Y + (randomBoxEncoder[box] / 3) * RANDOM_BOX_DY;
+}
 
 // Config page: one group of settings at a time, one line per setting.
 #define CONFIG_AREA_Y       52
@@ -119,6 +132,8 @@ static const char* statusDoneMessage(MenuState state) {
         return "Sequence loaded";
     case MENU_SEQUENCER_NEW:
         return "New sequence";
+    case MENU_PRESET_RANDOM_NAME:
+        return "Preset renamed";
     case MENU_PRESET_NEW:
         return "New preset";
     case MENU_CONFIG_SETTINGS:
@@ -177,7 +192,7 @@ static const char* statusErrorMessage(MenuState state) {
 #define MENU_BODY_Y            22
 #define MENU_BODY_H            248
 #define MENU_PATH_Y            30
-#define MENU_VERSION_X         100
+#define MENU_VERSION_X         54
 #define MENU_CONTEXT_Y         29 // Preset pages: the instrument, above the path
 #define MENU_PATH_MAX_CHARS    23
 #define MENU_LIST_Y            69
@@ -211,8 +226,6 @@ static const char* statusErrorMessage(MenuState state) {
 struct MenuTheme {
     // Page chrome
     TFT_COLOR screenBackground = COLOR_BLACK;
-    TFT_COLOR headerBackground = COLOR_RED_DARK;
-    TFT_COLOR headerTitle = COLOR_YELLOW;
     TFT_COLOR headerVersion = COLOR_GRAY_LIGHT;
     TFT_COLOR debugText = COLOR_RED;
 
@@ -226,7 +239,6 @@ struct MenuTheme {
     TFT_COLOR statusInfo = COLOR_YELLOW;
 
     // Bank / preset / sequence selector
-    TFT_COLOR selectorFileTitle = COLOR_GRAY;
     TFT_COLOR selectorFilePreset = COLOR_WHITE;
     TFT_COLOR selectorFilePresetDisabled = COLOR_GRAY;
     TFT_COLOR selectorItemTitle = COLOR_GRAY;
@@ -254,12 +266,11 @@ struct MenuTheme {
     TFT_COLOR confirmName = COLOR_YELLOW;
     TFT_COLOR confirmNote = COLOR_GRAY;
 
+    // Last line of the boxes the encoders change
+    TFT_COLOR boxEdge = COLOR_BLUE_EDGE;
+
     // Buttons
-    TFT_COLOR buttonBackground = COLOR_RED_DARK;
-    TFT_COLOR buttonText = COLOR_WHITE;
-    TFT_COLOR buttonTextInactive = COLOR_GRAY;
-    TFT_COLOR secondaryButtonText = COLOR_RED;
-    TFT_COLOR mutedButtonText = COLOR_GRAY;
+    TFT_COLOR buttonColor = COLOR_RED_LIGHT;
     TFT_COLOR confirmButtonText = COLOR_YELLOW;
     TFT_COLOR previousChoiceText = COLOR_GRAY_LIGHT;
 
@@ -269,11 +280,16 @@ struct MenuTheme {
     TFT_COLOR configRowValue = COLOR_GRAY;
     TFT_COLOR configRowValueSelected = COLOR_WHITE;
     TFT_COLOR configValueBox = COLOR_BLUE_VERY_DARK;
-    TFT_COLOR configGroupIndicator = COLOR_YELLOW;
     TFT_COLOR configEncoderHint = COLOR_RED;
 };
 
 static const MenuTheme menuTheme;
+
+// A box, or its lower part, with the thin line at the bottom.
+static void fillBoxBottom(TftDisplay* tft, int x, int y, int width, int height, TFT_COLOR color) {
+    tft->fillArea(x, y, width, height - 1, color);
+    tft->fillArea(x, y + height - 1, width, 1, menuTheme.boxEdge);
+}
 
 static const char* menuDescription(MenuState state) {
     switch (state) {
@@ -299,8 +315,12 @@ static const char* menuDescription(MenuState state) {
         return "To a bank slot";
     case MENU_PRESET_LOAD_SELECT_DX7_BANK:
         return "Load a DX7 voice";
+    case MENU_PRESET_RANDOM:
+        return "A sound or a name";
     case MENU_PRESET_RANDOMIZER:
         return "Randomize the sound";
+    case MENU_PRESET_RANDOM_NAME:
+        return "Suggest a name";
     case MENU_PRESET_NEW:
         return "Start from scratch";
     case MENU_SEQUENCER_LOAD_SELECT:
@@ -348,7 +368,9 @@ static bool isPresetMenuState(MenuState state) {
     case MENU_PRESET_LOAD_SELECT_DX7_BANK:
     case MENU_PRESET_SAVE_SELECT:
     case MENU_PRESET_SAVE_ENTER_NAME:
+    case MENU_PRESET_RANDOM:
     case MENU_PRESET_RANDOMIZER:
+    case MENU_PRESET_RANDOM_NAME:
     case MENU_PRESET_NEW:
         return true;
     default:
@@ -469,16 +491,12 @@ static void drawMenuPath(TftDisplay* tft, SynthState* synthState) {
     tft->fillArea(end, pathY, 240 - end, Font_Large.height, menuTheme.screenBackground);
 }
 
-// The randomizer only knows the PFM3 parameters.
+// Some engines have no randomizer.
 static bool isMenuChoiceAvailable(SynthState* synthState, MenuState state) {
     if (state != MENU_PRESET_RANDOMIZER) {
         return true;
     }
-#if ENGINE_ENABLED_PFM3
-    return synthState->getTimbre(synthState->getCurrentTimbre())->getEngine() == SYNTH_ENGINE_PFM3;
-#else
-    return false;
-#endif
+    return synthState->getTimbre(synthState->getCurrentTimbre())->getRandomizerNames() != nullptr;
 }
 
 // One line of the list of choices, numbered like its button.
@@ -550,26 +568,33 @@ static void drawNamePage(TftDisplay* tft, const char* title, const char* file, c
     tft->printSmallChars(title);
     if (file != nullptr) {
         tft->printSmallChar(' ');
-        tft->printSmallChars(file);
+        // Before a slot, without its extension: the line holds 29 characters.
+        for (const char* c = file; *c != 0 && (slot < 0 || *c != '.'); c++) {
+            tft->printSmallChar(*c);
+        }
     }
     if (slot >= 0) {
-        tft->printSmallChars("   ");
+        tft->printSmallChar(' ');
         tft->printSmallChars(slotName);
         tft->printSmallChar(' ');
         tft->printSmallChar(slot + 1);
     }
     tft->setCursorInPixel(8, NAME_LABEL_Y);
     tft->printSmallChars("Name");
-    tft->fillArea(8, NAME_BOX_Y, 224, 32, menuTheme.nameBox);
+    fillBoxBottom(tft, 8, NAME_BOX_Y, 224, 32, menuTheme.nameBox);
     drawCentred(tft, NAME_HELP_Y, "E1: move cursor", menuTheme.menuHint, false);
     drawCentred(tft, NAME_HELP_Y + 18, "E4: change character", menuTheme.menuHint, false);
 }
 
 // A numbered name inside its box. Every pixel is written once, so turning an
-// encoder does not flicker.
-static void drawSelectBox(TftDisplay* tft, int y, int number, const char* name, bool stripExtension, TFT_COLOR color) {
+// encoder does not flicker. closed is false when the box goes on below the name.
+static void drawSelectBox(TftDisplay* tft, int y, int number, const char* name, bool stripExtension, TFT_COLOR color, bool closed) {
     tft->fillArea(SELECT_BOX_X, y - SELECT_BOX_PAD, SELECT_BOX_W, SELECT_BOX_PAD, menuTheme.selectorBox);
-    tft->fillArea(SELECT_BOX_X, y + Font_Large.height, SELECT_BOX_W, SELECT_BOX_PAD, menuTheme.selectorBox);
+    if (closed) {
+        fillBoxBottom(tft, SELECT_BOX_X, y + Font_Large.height, SELECT_BOX_W, SELECT_BOX_PAD, menuTheme.selectorBox);
+    } else {
+        tft->fillArea(SELECT_BOX_X, y + Font_Large.height, SELECT_BOX_W, SELECT_BOX_PAD, menuTheme.selectorBox);
+    }
     if (name == nullptr) {
         tft->fillArea(SELECT_BOX_X, y, SELECT_BOX_W, Font_Large.height, menuTheme.selectorBox);
         return;
@@ -684,11 +709,11 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
     case 20:
         tft_->pauseRefresh();
         tft_->clear(menuTheme.screenBackground);
-        tft_->fillArea(0, 0, 240, 21, menuTheme.headerBackground);
+        tft_->drawHeader(menuTheme.buttonColor);
         tft_->setCursorInPixel(2, 2);
-        tft_->print("M E N U", menuTheme.headerTitle, menuTheme.headerBackground);
+        tft_->print("MENU", menuTheme.buttonColor, COLOR_BUTTON);
         // In the header, clear of the CPU box: the body is redrawn on every page.
-        tft_->setCharBackgroundColor(menuTheme.headerBackground);
+        tft_->setCharBackgroundColor(COLOR_BUTTON);
         tft_->setCharColor(menuTheme.headerVersion);
         tft_->setCursorInPixel(MENU_VERSION_X, 5);
         tft_->printSmallChars(PFM3_FIRMWARE_VERSION);
@@ -719,58 +744,54 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
             if (button < synthState_->fullState_.currentMenuItem->maxValue) {
                 const char* name = MenuItemUtil::getMenuItem(synthState_->fullState_.currentMenuItem->subMenu[button])->name;
                 const bool available = isMenuChoiceAvailable(synthState_, synthState_->fullState_.currentMenuItem->subMenu[button]);
-                tft_->drawButton(name, 270, 29, button, 0, 1, menuTheme.buttonBackground,
-                                 available ? menuTheme.buttonText : menuTheme.mutedButtonText, menuTheme.buttonTextInactive);
+                tft_->drawButton(button, available ? BUTTON_TYPE_TAB : BUTTON_TYPE_DISABLED, name, menuTheme.buttonColor);
                 return;
             }
             break;
         case MENUTYPE_ENTERNAME:
-            nameEditor_.drawButton(tft_, button);
+            nameEditor_.drawButton(tft_, button, menuTheme.buttonColor);
             return;
         case MENUTYPE_FILESELECT_LOAD:
         case MENUTYPE_FILESELECT_SAVE:
             if (button == 0) {
-                tft_->drawButton(synthState_->fullState_.currentMenuItem->menuType == MENUTYPE_FILESELECT_LOAD ? "Load" : "Select", 270, 29,
-                                 button, 0, 1, menuTheme.buttonBackground, menuTheme.buttonText, menuTheme.buttonTextInactive);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION,
+                                 synthState_->fullState_.currentMenuItem->menuType == MENUTYPE_FILESELECT_LOAD ? "Load" : "Select",
+                                 menuTheme.buttonColor);
                 return;
             }
             break;
         case MENUTYPE_RANDOMIZER:
             switch (button) {
             case 0:
-                tft_->drawButton("Apply", 270, 29, button, 0, 1, menuTheme.buttonBackground, menuTheme.buttonText,
-                                 menuTheme.buttonTextInactive);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, "Apply", menuTheme.buttonColor);
                 return;
             case 1:
-                tft_->drawButton("Shuffle", 270, 29, button, 0, 1, menuTheme.buttonBackground, menuTheme.buttonText,
-                                 menuTheme.buttonTextInactive);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, "Shuffle", menuTheme.buttonColor);
                 return;
             }
             break;
         case MENUTYPE_SETTINGS:
             switch (button) {
             case BUTTON_SWITCH_5:
-                tft_->drawButton("Exit", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, "Exit", menuTheme.buttonColor);
                 return;
             case BUTTON_SWITCH_6:
-                tft_->drawButton("Save", 270, 29, button, 0, 0, menuTheme.buttonBackground, menuTheme.buttonText);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, "Save", menuTheme.buttonColor);
                 return;
             default: {
-                // 1-4 open a group, underlined when it is the one on screen.
+                // 1-4 open a group.
                 const bool current = configGroupOf(synthState_->fullState_.menuSelect) == button;
-                tft_->drawButton(configGroupName[button], 270, 29, button, 1, current ? 1 : 0, menuTheme.buttonBackground,
-                                 menuTheme.buttonText, menuTheme.buttonTextInactive, menuTheme.configGroupIndicator);
+                tft_->drawButton(button, current ? BUTTON_TYPE_TAB_SELECTED : BUTTON_TYPE_TAB, configGroupName[button], menuTheme.buttonColor);
                 return;
             }
             }
         case MENUTYPE_CONFIRM:
             if (button == 0) {
-                // Default Empty button
-                tft_->drawSimpleButton("Yes", 270, 29, button, menuTheme.confirmButtonText, menuTheme.buttonBackground);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, "Yes", menuTheme.buttonColor, 0, 0, menuTheme.confirmButtonText);
                 return;
             }
             if (button == 1) {
-                tft_->drawSimpleButton("No", 270, 29, button, menuTheme.buttonText, menuTheme.buttonBackground);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, "No", menuTheme.buttonColor);
                 return;
             }
             break;
@@ -789,17 +810,15 @@ void ScreenMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
                 const char* name =
                     MenuItemUtil::getMenuItem(synthState_->fullState_.currentMenuItem->subMenu[synthState_->fullState_.previousChoice])
                         ->name;
-                tft_->drawSimpleBorderButton(name, 270, 29, button, menuTheme.previousChoiceText, menuTheme.buttonBackground);
+                tft_->drawButton(button, BUTTON_TYPE_ACTION, name, menuTheme.buttonColor, 0, 0, menuTheme.previousChoiceText);
                 break;
             }
             default:
-                // Default Empty button
-                tft_->drawSimpleButton("", 270, 29, button, menuTheme.secondaryButtonText, menuTheme.buttonBackground);
+                tft_->drawButton(button, BUTTON_TYPE_EMPTY, "", menuTheme.buttonColor);
                 break;
             }
         } else {
-            // Default Empty button
-            tft_->drawButton("", 270, 29, button, 0, 1, menuTheme.buttonBackground, menuTheme.buttonText, menuTheme.buttonTextInactive);
+            tft_->drawButton(button, BUTTON_TYPE_EMPTY, "", menuTheme.buttonColor);
         }
 
         break;
@@ -922,6 +941,12 @@ void ScreenMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
         }
         return;
         break;
+    case MENU_PRESET_RANDOM_NAME:
+        if (encoder != 0) {
+            return;
+        }
+        randomName_ += ticks > 0 ? 1 : -1;
+        break;
     default:
         break;
     }
@@ -990,16 +1015,7 @@ bool ScreenMenu::changePresetSelect(uint32_t* valueToChange, int ticks, int max)
 }
 
 void ScreenMenu::suggestPresetName(int timbre) {
-    struct FullState* fullState = &synthState_->fullState_;
-    const char* slotName = "";
-    uint32_t magic = 0;
-    if (fullState->preenFMBank->fileType == FILE_OK &&
-        storage_->getPatchBank()->loadPatchMagic(fullState->preenFMBank, fullState->preenFMPresetNumber, magic) &&
-        presetMagicInfo(magic) != nullptr) {
-        slotName = storage_->getPatchBank()->loadPatchName(fullState->preenFMBank, fullState->preenFMPresetNumber, magic);
-    }
-    const bool unused = isBlankName(slotName) || strcmp(slotName, "Pfm3 Sound") == 0;
-    copyAndTransformString(fullState->name, unused ? synthState_->getTimbre(timbre)->getPresetName() : slotName);
+    copyAndTransformString(synthState_->fullState_.name, synthState_->getTimbre(timbre)->getPresetName());
 }
 
 void ScreenMenu::changeInstrument(int value) {
@@ -1031,7 +1047,7 @@ void ScreenMenu::changeInstrument(int value) {
     } else if (state == MENU_PRESET_LOAD_SELECT_DX7_BANK) {
         synthState_->loadDx7Patch(timbre, fullState->preenFMBank, fullState->dx7PresetNumber);
     } else if (state == MENU_PRESET_RANDOMIZER && !isMenuChoiceAvailable(synthState_, state)) {
-        fullState->currentMenuItem = MenuItemUtil::getMenuItem(MENU_PRESET);
+        fullState->currentMenuItem = MenuItemUtil::getMenuItem(MENU_PRESET_RANDOM);
         fullState->menuSelect = 0;
     } else if (state == MENU_PRESET_SAVE_ENTER_NAME) {
         suggestPresetName(timbre);
@@ -1120,16 +1136,20 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
             synthState_->restoreTestNote();
 
             // Confirmation, erased by the display queue after a short wait.
-            tft_->fillArea(60, 212, 120, 36, COLOR_GREEN);
-            tft_->fillArea(62, 214, 116, 32, menuTheme.screenBackground);
             tft_->setCharBackgroundColor(menuTheme.screenBackground);
             tft_->setCharColor(COLOR_GREEN);
-            tft_->setCursorInPixel(120 - 9 * Font_Large.stepX / 2, 222);
+            tft_->setCursorInPixel(120 - 9 * Font_Large.stepX / 2, RANDOM_MESSAGE_Y);
             tft_->print("New sound");
             tft_->waitCycle(500);
-            tft_->fillArea(60, 212, 120, 36, menuTheme.screenBackground);
+            tft_->fillArea(60, RANDOM_MESSAGE_Y, 120, Font_Large.height, menuTheme.screenBackground);
             return;
         }
+    }
+
+    if (fullState->currentMenuItem->menuState == MENU_PRESET_RANDOM_NAME && button == 1) {
+        randomName_++;
+        synthState_->propagateNewMenuSelect();
+        return;
     }
 
     // Enter name ? Buttons 1..5 edit, button 0 (Save) falls through to the
@@ -1159,6 +1179,9 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
             break;
         case MENU_PRESET:
             button = fullState->previousMenuChoice.preset;
+            break;
+        case MENU_PRESET_RANDOM:
+            button = fullState->previousMenuChoice.random;
             break;
         case MENU_SEQUENCER:
             button = fullState->previousMenuChoice.sequencer;
@@ -1210,6 +1233,9 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
             break;
         case MENU_PRESET:
             fullState->previousMenuChoice.preset = button;
+            break;
+        case MENU_PRESET_RANDOM:
+            fullState->previousMenuChoice.random = button;
             break;
         case MENU_SEQUENCER:
             fullState->previousMenuChoice.sequencer = button;
@@ -1388,6 +1414,13 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
             sequencer.newSequence();
             synthState_->updateInstrumentLeds();
             break;
+        case MENU_PRESET_RANDOM_NAME:
+            presetNameOf(randomName_, givenNames_[currentTimbre]);
+            synthState_->getTimbre(currentTimbre)->setPresetName(givenNames_[currentTimbre]);
+            // Where Save is.
+            temporaryReturn = MENU_PRESET;
+            updatePreviousChoice(MENU_PRESET);
+            break;
         case MENU_PRESET_NEW:
             synthState_->initNewPreset(currentTimbre);
             break;
@@ -1476,6 +1509,10 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     case MENU_PRESET_RANDOMIZER:
         backupTimbre(currentTimbre);
         break;
+    case MENU_PRESET_RANDOM_NAME:
+        // The time of the press is different each time.
+        randomName_ = HAL_GetTick();
+        break;
     case MENU_SD_CREATE_PRESET_FILE:
         copyAndTransformString(fullState->name, "Bank");
         break;
@@ -1535,15 +1572,10 @@ void ScreenMenu::beginNameEditor(FullState* fullState, const MenuItem* item) {
     theme.text = menuTheme.nameChar;
     theme.selectedText = menuTheme.nameCharSelected;
     theme.selectedBackground = menuTheme.nameCursor;
-    theme.buttonBackground = menuTheme.buttonBackground;
-    theme.buttonText = menuTheme.buttonText;
-    theme.secondaryButtonText = menuTheme.secondaryButtonText;
     // Centred in the box, 10 pixels per character.
     theme.x = (uint8_t)(120 - visible * 5);
     theme.y = NAME_TEXT_Y;
     theme.pixelCursor = true;
-    theme.buttonY = 270;
-    theme.buttonDy = 29;
 
     nameEditor_.begin(fullState->name, editable, NameEditorMode::Text, theme);
     nameEditor_.setVisibleLength(visible);
@@ -1567,6 +1599,9 @@ void ScreenMenu::updatePreviousChoice(uint8_t menuState) {
         break;
     case MENU_PRESET:
         fullState->previousChoice = fullState->previousMenuChoice.preset;
+        break;
+    case MENU_PRESET_RANDOM:
+        fullState->previousChoice = fullState->previousMenuChoice.random;
         break;
     case MENU_SEQUENCER:
         fullState->previousChoice = fullState->previousMenuChoice.sequencer;
@@ -1666,13 +1701,15 @@ void ScreenMenu::newMenuState(FullState* fullState) {
         return;
     }
 
-    if (statusPopupValid_) {
-        // Back from a status popup: erase it and what it covered of the labels.
+    if (statusPopupValid_ && fullState->currentMenuItem->menuType != MENUTYPE_WITHSUBMENU) {
+        // Back from a status popup to the same page: erase it and what it covered of the labels.
         tft_->fillArea(statusPopupX_, statusPopupY_, statusPopupW_, statusPopupH_, menuTheme.screenBackground);
         statusPopupValid_ = false;
         displayMenuState(fullState);
         return;
     }
+
+    statusPopupValid_ = false;
 
     if (fullState->currentMenuItem->menuState == MENU_CONFIG_SETTINGS) {
         fullState->menuSelect = 0;
@@ -1785,22 +1822,44 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
         drawConfirmBox(tft_, "Start from scratch?", synthState_->getTimbre(synthState_->getCurrentTimbre())->getPresetName(),
                        "This preset is replaced", "by a new one.");
         break;
+    case MENU_PRESET_RANDOM_NAME:
+        fillBoxBottom(tft_, 8, NAME_BOX_Y, 224, 32, menuTheme.nameBox);
+        drawCentred(tft_, NAME_HELP_Y, "E1: previous, next", menuTheme.menuHint, false);
+        break;
     case MENU_PRESET_RANDOMIZER: {
-        static const char* names[] = {"Operator", "Envelope", "Indices", "Modulation"};
-        for (int k = 0; k < 4; k++) {
-            const int x = RANDOM_BOX_X + (k % 2) * RANDOM_BOX_DX;
-            const int y = RANDOM_BOX_Y + (k / 2) * RANDOM_BOX_DY;
-            tft_->fillArea(x, y, RANDOM_BOX_W, RANDOM_BOX_H, menuTheme.selectorBox);
+        const char* const* names = synthState_->getTimbre(synthState_->getCurrentTimbre())->getRandomizerNames();
+        if (names == nullptr) {
+            break;
+        }
+        for (int k = 0; k < RANDOM_BOXES; k++) {
+            const char* name = k < 4 ? names[k] : "Effects";
+            const int x = randomBoxX(k);
+            const int y = randomBoxY(k);
+            fillBoxBottom(tft_, x, y, RANDOM_BOX_W, RANDOM_BOX_H, menuTheme.selectorBox);
             tft_->setCharBackgroundColor(menuTheme.selectorBox);
             tft_->setCharColor(COLOR_YELLOW);
-            tft_->setCursorInPixel(x + (RANDOM_BOX_W - (int)strlen(names[k]) * Font_Large.stepX) / 2, y + 4);
-            tft_->print(names[k]);
+            tft_->setCursorInPixel(x + (RANDOM_BOX_W - (int)strlen(name) * Font_Small.stepX) / 2, y + 10);
+            tft_->printSmallChars(name);
         }
         break;
     }
     default:
         break;
     }
+}
+
+// In the middle of the box. Every pixel is written once.
+void ScreenMenu::drawRandomName() {
+    char name[13];
+    presetNameOf(randomName_, name);
+    const int width = getLength(name) * Font_Large.stepX;
+    const int x = (240 - width) / 2;
+    tft_->fillArea(8, NAME_TEXT_Y, x - 8, Font_Large.height, menuTheme.nameBox);
+    tft_->setCharBackgroundColor(menuTheme.nameBox);
+    tft_->setCharColor(menuTheme.nameChar);
+    tft_->setCursorInPixel(x, NAME_TEXT_Y);
+    tft_->print(name);
+    tft_->fillArea(x + width, NAME_TEXT_Y, 232 - x - width, Font_Large.height, menuTheme.nameBox);
 }
 
 void ScreenMenu::newMenuSelect(FullState* fullState) {
@@ -1916,15 +1975,18 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
         nameEditor_.drawName(tft_);
         break;
+    case MENU_PRESET_RANDOM_NAME:
+        drawRandomName();
+        break;
     case MENU_PRESET_RANDOMIZER: {
         const char* values[] = {otherRandomizer[(int)fullState->randomizer.Oper], enveloppeRandomizer[(int)fullState->randomizer.EnvT],
-                                otherRandomizer[(int)fullState->randomizer.IM], otherRandomizer[(int)fullState->randomizer.Modl]};
+                                otherRandomizer[(int)fullState->randomizer.IM], otherRandomizer[(int)fullState->randomizer.Modl],
+                                otherRandomizer[(int)fullState->randomizer.Effects]};
         tft_->setCharBackgroundColor(menuTheme.selectorBox);
         tft_->setCharColor(COLOR_WHITE);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < RANDOM_BOXES; k++) {
             // All values are 4 characters long: each one covers the previous.
-            tft_->setCursorInPixel(RANDOM_BOX_X + (k % 2) * RANDOM_BOX_DX + (RANDOM_BOX_W - 4 * Font_Large.stepX) / 2,
-                                   RANDOM_BOX_Y + (k / 2) * RANDOM_BOX_DY + 23);
+            tft_->setCursorInPixel(randomBoxX(k) + (RANDOM_BOX_W - 4 * Font_Large.stepX) / 2, randomBoxY(k) + 30);
             tft_->print(values[k]);
         }
         break;
@@ -2004,14 +2066,18 @@ void ScreenMenu::menuBack(const MenuItem* oldMenuItem, FullState* fullState) {
 }
 
 void ScreenMenu::displayBankSelect(int bankNumber, bool usable, const char* name, int y) {
-    drawSelectBox(tft_, y, bankNumber + 1, name, true, usable ? menuTheme.selectorFilePreset : menuTheme.selectorFilePresetDisabled);
+    drawSelectBox(tft_, y, bankNumber + 1, name, true, usable ? menuTheme.selectorFilePreset : menuTheme.selectorFilePresetDisabled,
+                  true);
 }
 
 void ScreenMenu::displayPatchSelect(int presetNumber, const char* name, int y) {
     const MenuState state = synthState_->fullState_.currentMenuItem->menuState;
     const bool replaces =
         state == MENU_PRESET_SAVE_SELECT || state == MENU_MIXER_SAVE_SELECT || state == MENU_SEQUENCER_SAVE_SELECT;
-    drawSelectBox(tft_, y, presetNumber + 1, name, false, replaces ? menuTheme.replaceWarning : menuTheme.selectorItemPreset);
+    // On these pages displayPatchEngine() draws the end of the box.
+    const bool engineBelow =
+        state == MENU_PRESET_LOAD_SELECT || state == MENU_PRESET_LOAD_SELECT_DX7_BANK || state == MENU_PRESET_SAVE_SELECT;
+    drawSelectBox(tft_, y, presetNumber + 1, name, false, replaces ? menuTheme.replaceWarning : menuTheme.selectorItemPreset, !engineBelow);
 }
 
 void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid, int y) {
@@ -2028,7 +2094,7 @@ void ScreenMenu::displayPatchEngine(uint32_t magic, bool valid, int y) {
     const int end = SELECT_NAME_X + length * Font_Large.stepX;
     tft_->fillArea(SELECT_BOX_X, y, SELECT_NAME_X - SELECT_BOX_X, Font_Large.height, menuTheme.selectorBox);
     tft_->fillArea(end, y, SELECT_BOX_X + SELECT_BOX_W - end, Font_Large.height, menuTheme.selectorBox);
-    tft_->fillArea(SELECT_BOX_X, y + Font_Large.height, SELECT_BOX_W, SELECT_BOX_PAD, menuTheme.selectorBox);
+    fillBoxBottom(tft_, SELECT_BOX_X, y + Font_Large.height, SELECT_BOX_W, SELECT_BOX_PAD, menuTheme.selectorBox);
     if (engineName != nullptr) {
         tft_->setCharBackgroundColor(menuTheme.selectorBox);
         tft_->setCharColor(menuTheme.selectorItemHelp);
@@ -2230,8 +2296,13 @@ void ScreenMenu::drawConfigRowValue(uint8_t row) {
 
     bool selected = (item == synthState_->fullState_.menuSelect);
     // Blue marks what the value encoders change.
-    const TFT_COLOR background = selected && configIsEditable((uint8_t)item) ? menuTheme.configValueBox : menuTheme.screenBackground;
-    tft_->fillArea(CONFIG_VALUE_X, y, 240 - CONFIG_VALUE_X, CONFIG_ROW_H - 1, background);
+    const bool editable = selected && configIsEditable((uint8_t)item);
+    const TFT_COLOR background = editable ? menuTheme.configValueBox : menuTheme.screenBackground;
+    if (editable) {
+        fillBoxBottom(tft_, CONFIG_VALUE_X, y, 240 - CONFIG_VALUE_X, CONFIG_ROW_H - 1, background);
+    } else {
+        tft_->fillArea(CONFIG_VALUE_X, y, 240 - CONFIG_VALUE_X, CONFIG_ROW_H - 1, background);
+    }
 
     int x = CONFIG_VALUE_X + (240 - CONFIG_VALUE_X - length * Font_Small.stepX) / 2;
     tft_->setCharBackgroundColor(background);

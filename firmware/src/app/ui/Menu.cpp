@@ -96,7 +96,7 @@ const struct MenuItem allMenus[]  = {
                 "Preset",
                 MENUTYPE_WITHSUBMENU,
                 5,
-                { MENU_PRESET_LOAD_SELECT, MENU_PRESET_SAVE_SELECT, MENU_PRESET_LOAD_SELECT_DX7_BANK, MENU_PRESET_RANDOMIZER, MENU_PRESET_NEW }
+                { MENU_PRESET_LOAD_SELECT, MENU_PRESET_SAVE_SELECT, MENU_PRESET_LOAD_SELECT_DX7_BANK, MENU_PRESET_RANDOM, MENU_PRESET_NEW }
         },
         {
                 MENU_PRESET_SAVE_SELECT,
@@ -128,10 +128,24 @@ const struct MenuItem allMenus[]  = {
         },
 
         {
-                MENU_PRESET_RANDOMIZER,
+                MENU_PRESET_RANDOM,
                 "Random",
+                MENUTYPE_WITHSUBMENU,
+                2,
+                { MENU_PRESET_RANDOMIZER, MENU_PRESET_RANDOM_NAME }
+        },
+        {
+                MENU_PRESET_RANDOMIZER,
+                "Preset",
                 MENUTYPE_RANDOMIZER,
                 4,
+                {MENU_DONE}
+        },
+        {
+                MENU_PRESET_RANDOM_NAME,
+                "Name",
+                MENUTYPE_RANDOMIZER,
+                1,
                 {MENU_DONE}
         },
         {

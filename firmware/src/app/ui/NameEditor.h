@@ -41,14 +41,9 @@ struct NameEditorTheme {
     TFT_COLOR text = COLOR_WHITE;
     TFT_COLOR selectedText = COLOR_RED;
     TFT_COLOR selectedBackground = COLOR_BLACK;
-    TFT_COLOR buttonBackground = COLOR_RED_DARK;
-    TFT_COLOR buttonText = COLOR_WHITE;
-    TFT_COLOR secondaryButtonText = COLOR_RED;
     uint8_t x = 4;         // name field position
     uint16_t y = 9;
     bool pixelCursor = false; // true: x/y are pixels, false: character grid
-    uint16_t buttonY = 270;
-    uint8_t buttonDy = 29;
 };
 
 class NameEditor {
@@ -84,7 +79,7 @@ public:
         return visibleLength_;
     }
     // One bottom button (0..5).
-    void drawButton(TftDisplay* tft, int button) const;
+    void drawButton(TftDisplay* tft, int button, TFT_COLOR color) const;
 
 private:
     char* buffer_ = nullptr;

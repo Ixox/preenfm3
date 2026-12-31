@@ -29,6 +29,10 @@ public:
     void noteOn();
     void noteOff();
     void midiClock(int songPosition, bool computeStep);
+    // Step played now, 0 to 15
+    int getStep() const {
+        return (int)phase_ & 0xf;
+    }
 
 private:
     StepSequencerParams* seqParams_;

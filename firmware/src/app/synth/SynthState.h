@@ -203,6 +203,8 @@ public:
     void buttonLongPressed(int button);
     void twoButtonsPressed(int button1, int button2);
     void encoderTurnedWhileButtonPressed(int encoder, int ticks, int button);
+    bool buttonHeld(int button);
+    void buttonReleased(int button);
 
     void setNewStepValue(int timbre, int whichStepSeq, int step, int newValue);
 

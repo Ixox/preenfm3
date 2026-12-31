@@ -137,7 +137,7 @@ void NameEditor::drawName(TftDisplay* tft) const {
     }
 }
 
-void NameEditor::drawButton(TftDisplay* tft, int button) const {
+void NameEditor::drawButton(TftDisplay* tft, int button, TFT_COLOR color) const {
     if (!active_) {
         return;
     }
@@ -145,11 +145,5 @@ void NameEditor::drawButton(TftDisplay* tft, int button) const {
     if (button < 0 || button > 5) {
         return;
     }
-    if (button == 0) {
-        tft->drawButton(labels[0], theme_.buttonY, theme_.buttonDy, (uint8_t)button, 0, 1, theme_.buttonBackground,
-                        theme_.buttonText, theme_.buttonText);
-    } else {
-        tft->drawSimpleButton(labels[button], theme_.buttonY, theme_.buttonDy, (uint8_t)button,
-                              button == 5 ? theme_.buttonText : theme_.secondaryButtonText, theme_.buttonBackground);
-    }
+    tft->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, labels[button], color);
 }

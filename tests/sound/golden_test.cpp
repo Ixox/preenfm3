@@ -7,6 +7,7 @@
 #include "AudioAnalysis.h"
 #include "SynthEngineFactory.h"
 #include "SynthHarness.h"
+#include "engine/preenwave/PreenWaveParams.h"
 
 // Host builds from -O0 to -Ofast differ by 0.1 dB at most.
 static const float kLevelToleranceDb = 0.2f;
@@ -67,6 +68,9 @@ static void moveMainParameter(SynthHarness& h, SynthEngineType engine, float pos
         break;
     case SYNTH_ENGINE_PREENSAMP:
         impl->engineParamChanged(5, 0, 0, (float)(int)(position * 3380.5f)); // Start of the sample
+        break;
+    case SYNTH_ENGINE_PREENWAVE:
+        impl->engineParamChanged(PW_CUTOFF, 0, 0, position); // Filter cutoff
         break;
     default:
         FAIL("choose a parameter to move for this engine");

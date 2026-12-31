@@ -32,6 +32,11 @@ MixerState::MixerState() {
 MixerState::~MixerState() {
 }
 
+// Rounded, so that a value does not move when it is loaded and saved again.
+static char toPercent(float value) {
+    return (char)(value * 100.0f + 0.5f);
+}
+
 void MixerState::getFullState(char* buffer, uint32_t* size) {
     uint32_t index = 0;
 
@@ -74,7 +79,7 @@ void MixerState::getFullState(char* buffer, uint32_t* size) {
         // Compressor
         buffer[index++] = instrumentState_[t].compressorType;
         // FX send
-        buffer[index++] = (char)(instrumentState_[t].send * 100.0f);
+        buffer[index++] = toPercent(instrumentState_[t].send);
         // Synth engine
         buffer[index++] = instrumentState_[t].engine;
         // Compressor threshold
@@ -92,21 +97,21 @@ void MixerState::getFullState(char* buffer, uint32_t* size) {
     // reverb preset, output, volume
     buffer[index++] = reverbPreset_;
     buffer[index++] = reverbOutput_;
-    buffer[index++] = (char)(100.0f * reverbLevel_);
+    buffer[index++] = toPercent(reverbLevel_);
 
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_PREDELAYTIME]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_DECAY]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_PREDELAYMIX]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_SIZE]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_DIFFUSION]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_DAMPING]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_LFODEPTH]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_LFOSPEED]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_INPUTBASE]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_INPUTWIDTH]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_LOOPHP]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_NOTCHBASE]);
-    buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig_[GLOBALFX_NOTCHSPREAD]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_PREDELAYTIME]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_DECAY]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_PREDELAYMIX]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_SIZE]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_DIFFUSION]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_DAMPING]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_LFODEPTH]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_LFOSPEED]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_INPUTBASE]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_INPUTWIDTH]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_LOOPHP]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_NOTCHBASE]);
+    buffer[index++] = toPercent(fxBus_.masterfxConfig_[GLOBALFX_NOTCHSPREAD]);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = instrumentState_[t].color;
@@ -251,22 +256,40 @@ void MixerState::getFullDefaultState(char* buffer, uint32_t* size, uint8_t mixNu
     buffer[index++] = 0;
     buffer[index++] = 100;
 
-    // Master FX default value
-    buffer[index++] = (char)(GLOBALFX_PREDELAYTIME_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_PREDELAYMIX_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_SIZE_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_DIFFUSION_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_DAMPING_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_DECAY_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_LFODEPTH_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_LFOSPEED_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_INPUTBASE_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_INPUTWIDTH_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_NOTCHBASE_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_NOTCHSPREAD_DEFAULT * 100.0f);
-    buffer[index++] = (char)(GLOBALFX_LOOPHP_DEFAULT * 100.0f);
+    // Reverb values of preset 7 (MedWrm), in the order of the GLOBALFX_ enum
+    static const uint8_t reverb[GLOBALFX_PARAMS_SIZE] = {54, 18, 35, 46, 57, 40, 28, 57, 36, 46, 30, 22, 69};
+    for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+        buffer[index++] = reverb[p];
+    }
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = defaultInstrumentColor[t];
+    }
 
     *size = index;
+}
+
+// Older firmwares saved MedWrm with other values, whose decay is much longer: the ones
+// of the start of the synth, or the same ones in a wrong order (default mixers).
+static void repairReverb(FxBus& fxBus, int preset) {
+    // In the order of the GLOBALFX_ enum.
+    static const uint8_t wrong[2][GLOBALFX_PARAMS_SIZE] = {{54, 74, 35, 41, 84, 63, 28, 69, 36, 46, 34, 50, 69},
+                                                           {54, 35, 41, 84, 63, 74, 28, 69, 36, 46, 50, 69, 34}};
+    if (preset != 7) {
+        return;
+    }
+    for (const uint8_t* values : wrong) {
+        int same = 0;
+        for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+            // Each save could remove 1 %.
+            const float removed = values[p] - fxBus.masterfxConfig_[p] * 100.0f;
+            same += removed > -0.5f && removed < 3.5f;
+        }
+        if (same == GLOBALFX_PARAMS_SIZE) {
+            fxBus.presetChanged(preset);
+            return;
+        }
+    }
 }
 
 void MixerState::restoreFullState(char* buffer) {
@@ -302,6 +325,7 @@ void MixerState::restoreFullState(char* buffer) {
         restoreFullStateVersion9(buffer);
         break;
     }
+    repairReverb(fxBus_, reverbPreset_);
     // Older mixers stored a linear gain: bring it to dB.
     if (version < MIXER_BANK_VERSION9) {
         migrateVolumeToDb();
@@ -343,7 +367,7 @@ void MixerState::setDefaultValues() {
     // Default output = 1&2
     reverbOutput_ = 0;
 
-    fxBus_.setDefaultValue();
+    fxBus_.presetChanged(reverbPreset_);
 }
 
 void MixerState::restoreFullStateVersion1(char* buffer) {

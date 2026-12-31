@@ -323,6 +323,14 @@ const float filterpoles[10][64] = {
      9.39766966e-01, 9.44564285e-01, 9.49288407e-01, 9.53941905e-01, 9.58527211e-01, 9.63046630e-01, 9.67502344e-01, 9.71896424e-01,
      9.76230838e-01, 9.80507456e-01, 9.84728057e-01, 9.88894335e-01, 9.93007906e-01, 9.97070310e-01, 1.00108302e+00, 1.00504744e+00}};
 
+// Before a note on a silent voice: without it, the smoothing of fxAfterBlock() would
+// fade in the attack.
+void Voice::startFxGain() {
+    if (!playing_) {
+        mixerGain_ = clamp(currentTimbre_->sharedParams().effect1.param3, 0, 16);
+    }
+}
+
 void Voice::fxAfterBlock(float matrixFilterFrequency, float matrixFilterParam2, float matrixFilterAmp) {
     TimbreSharedParams& shared = currentTimbre_->sharedParams();
     float ratioTimbres = 1.0f;

@@ -319,8 +319,8 @@ editor), the encoders edit the current page.
   count-in. On the Pattern page it sits above the strips, with the same width and
   bar marks, and its cursor moves one column (1/8) at a time.
 - On the Steps page the beat bar is 7 px high, and green borders show where the bars of
-  the grid play ([beatBlocks()](../firmware/src/app/ui/ScreenSequencer.cpp#L2343),
-  [drawBeatBlocks()](../firmware/src/app/ui/ScreenSequencer.cpp#L2364)). One border per pass:
+  the grid play ([beatBlocks()](../firmware/src/app/ui/ScreenSequencer.cpp#L2342),
+  [drawBeatBlocks()](../firmware/src/app/ui/ScreenSequencer.cpp#L2363)). One border per pass:
   4 for a sequence of 1 bar, 2 for 2 bars, 1 for 4 bars. The bar marks are dark green inside
   a border, cyan elsewhere. Drums show one bar at a time: bar 2 of 2 has a border on the
   bars 2 and 4.
@@ -432,7 +432,7 @@ bottom), but the grid geometry is redesigned because the resolution is now
 variable (16/32/64 steps per bar) instead of hard-coded to 64.
 
 What the current page does
-([ScreenSequencer.cpp:244](../firmware/src/app/ui/ScreenSequencer.cpp#L249)):
+([ScreenSequencer.cpp:244](../firmware/src/app/ui/ScreenSequencer.cpp#L248)):
 
 - 4 rows × 64 columns, 3 px per step, one row per bar.
 - One block per run of tied steps (same note, continuation bit set), block
@@ -943,13 +943,14 @@ each style, in [kBeats](../firmware/src/app/midi/Sequencer.cpp#L3074): `X` alway
 `1` to `9` 10 to 90 % of the time, soft. The drums are found by their General MIDI note: one
 that the kit does not have, or that already plays in the selection, is skipped.
 
-**Boxes.** After 250 ms, or at the first turn, the encoder boxes show these actions and their
+**Boxes.** After 200 ms, or at the first turn, the encoder boxes show these actions and their
 amount, with green labels for Steps and cyan ones for Edit
-([drawActionBoxes()](../firmware/src/app/ui/ScreenSequencerActions.cpp#L138)). The usual boxes come
-back at the release, which is then not a click. The main loop gives the button held to
-[setHeldButton()](../firmware/src/app/ui/ScreenSequencerActions.cpp#L63).
+([drawActionBoxes()](../firmware/src/app/ui/ScreenSequencerActions.cpp#L133)). The usual boxes come
+back at the release, which is then not a click. See
+[buttonHeld()](../firmware/src/app/ui/ScreenSequencerActions.cpp#L61) and
+[A button held with an encoder](add_new_engine.md#a-button-held-with-an-encoder).
 The buttons change too
-([drawHeldButton()](../firmware/src/app/ui/ScreenSequencer.cpp#L1525)): the one held has a yellow
+([drawHeldButton()](../firmware/src/app/ui/ScreenSequencer.cpp#L1524)): the one held has a yellow
 border, the others show what they do then, and are empty when they do nothing.
 
 | Button | Steps held | Edit held |
@@ -1177,7 +1178,7 @@ its `S<nn>` value (sequence).
 
 Full-page help for the **current page**: the encoder map plus the key map
 (transport, copy/paste, delete). Replaces the transient popup
-([ScreenSequencer.cpp:376](../firmware/src/app/ui/ScreenSequencer.cpp#L381)).
+([ScreenSequencer.cpp:376](../firmware/src/app/ui/ScreenSequencer.cpp#L380)).
 This is always visible and needs no dismiss; switching tab changes the text.
 
 ## Transport and keys
@@ -1220,7 +1221,7 @@ first step of the very first pass. `setPosition()` clears the flag: a deliberate
 jump resumes without retriggering the step under the playhead.
 
 These combos are detected by the encoder driver
-([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L205)): the two-button
+([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L208)): the two-button
 path emits `ENCODER_TWO_BUTTON_PRESSED` (`SynthState::twoButtonsPressed()`), the
 encoder-while-held path emits `ENCODER_TURNED_WHILE_BUTTON_PRESSED`
 (`SynthState::encoderTurnedWhileButtonPressed()`). Both are marked "used" so the
@@ -1236,7 +1237,7 @@ and rewinds, on the `STEPS` page the delete button clears the whole sequence.
 Deleting the cursor steps is done with button 5 on the STEPS page.
 
 Long press is detected by the encoder driver at 350 ms
-([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L205)) and is available
+([Encoders.cpp:205](../preen_lib/src/input/Encoders.cpp#L208)) and is available
 on **all** buttons, including `Prev`/`Next` (buttons 7/8) and the bottom
 buttons 1–6. Encoder **push** is not used anywhere (some units lack it).
 

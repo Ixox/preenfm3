@@ -118,26 +118,14 @@ static float getTb303ParamValue(const Tb303Params* params, int paramId) {
 EditorTb303::EditorTb303() {
     theme_.backgroundColor = COLOR_BLACK;
 
-    theme_.headerBackground = COLOR_YELLOW_DARK;
-    theme_.headerInstrumentColor = COLOR_BLACK;
-    theme_.headerPresetName = COLOR_BLACK;
-
     theme_.titleBackgroundColor = COLOR_YELLOW;
     theme_.titleTextColor = COLOR_BLACK;
 
     theme_.pageLabelBackground = COLOR_YELLOW;
     theme_.pageLabelColor = COLOR_BLACK;
 
-    theme_.buttonBackground = COLOR_YELLOW;
-    theme_.buttonBackgroundInactive = COLOR_YELLOW_DARK;
-    theme_.buttonText = COLOR_BLACK;
-    theme_.buttonTextInactive = COLOR_GRAY_DARK;
-    theme_.buttonIndicatorActive = COLOR_WHITE;
-    theme_.buttonIndicatorInactive = COLOR_YELLOW;
+    theme_.buttonColor = COLOR_YELLOW;
 
-    theme_.paramNameColor = COLOR_YELLOW_LIGHT;
-    theme_.paramValueColor = COLOR_YELLOW_LIGHT;
-    theme_.paramValueChangedColor = COLOR_RED;
 
     theme_.infoPopupTitle = COLOR_GREEN_LIGHT;
 
@@ -194,52 +182,37 @@ void EditorTb303::drawEditorButton(int button, const struct EditorMenu* editMenu
     drawEditorButtonDefault(button, editMenu, page);
 }
 
-void EditorTb303::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                     const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-    if (slot.kind == EditorSlotKind::Param) {
-        tft_->print(tb303ParamNames[slot.id]);
-    } else {
-        tft_->print("     ");
-    }
-}
-
-void EditorTb303::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
+void EditorTb303::readParamCell(int encoder, ParamCell& cell) {
     const EditorSlot slot = slotForEncoder(encoder);
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-
     if (slot.kind != EditorSlotKind::Param) {
-        tft_->print("     ");
         return;
     }
 
     Tb303Params* params = (Tb303Params*)timbre()->getPatchMemory();
     const float value = getTb303ParamValue(params, slot.id);
+    const int choice = (int)(value + 0.5f);
 
+    cell.setName(tb303ParamNames[slot.id]);
     switch (slot.id) {
     case TB303_WAVEFORM:
-        tft_->printStringWithSpace(value >= 0.5f ? "Sqr" : "Saw");
+        cell.setText(choice ? "Sqr" : "Saw");
+        cell.setChoice(choice, 2);
         break;
     case TB303_DEVIL:
-        tft_->printStringWithSpace(value >= 0.5f ? "On" : "Off");
+        cell.setText(choice ? "On" : "Off");
+        cell.setChoice(choice, 2);
         break;
     case TB303_DRIVE_MODEL:
-        tft_->printStringWithSpace(value >= 0.5f ? "RAT" : "Soft");
+        cell.setText(choice ? "RAT" : "Soft");
+        cell.setChoice(choice, 2);
         break;
     case TB303_OVERSAMPLING:
-        tft_->printStringWithSpace(value < 0.5f ? "Off" : (value < 1.5f ? "2x" : "4x"));
+        cell.setText(choice == 0 ? "Off" : (choice == 1 ? "2x" : "4x"));
+        cell.setChoice(choice, 3);
         break;
     default:
-        tft_->printValueWithSpace((int)(value * 100.0f + 0.5f));
+        cell.setInt((int)(value * 100.0f + 0.5f));
+        cell.setRange(value, 0.0f, 1.0f);
         break;
     }
 }
@@ -273,26 +246,6 @@ void EditorTb303::encoderTurned(int encoder, int ticks) {
     const float newValue = clampf(oldValue + (float)ticks * step, 0.0f, maxValue);
     if (newValue != oldValue) {
         synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, 0, oldValue, newValue);
-    }
-}
-
-void EditorTb303::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
-    (void)refreshStatus;
-    (void)timbre;
-    (void)context;
-    (void)oldValue;
-    (void)newValue;
-
-    const struct EditorPageButton* page = currentPage();
-    if (page == nullptr) {
-        return;
-    }
-
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        const EditorSlot slot = page->states[getButtonState(page)]->slots[e];
-        if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId) {
-            displayParamValue(e);
-        }
     }
 }
 

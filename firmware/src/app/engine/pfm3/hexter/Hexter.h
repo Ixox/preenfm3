@@ -51,20 +51,28 @@ public:
 
 protected:
 	int limit(int x, int min, int max);
-	void setIM(Pfm3Preset *params, int im, uint8_t *patch, int op);
-	void setIMWithMax(Pfm3Preset *params, int im, uint8_t *patch, int op, float max);
-	void setMix(Pfm3Preset *params, int im, uint8_t *patch, int op);
-	float getPreenFMIM(int lvl);
 	void voiceSetData(Pfm3Preset *params, uint8_t *voice);
 	int  bulkDumpChecksum(uint8_t *data, int length);
 	void voiceCopyName(char *name, uint8_t *patch);
-	int abs(int value);
-	float abs(float value);
-	float getRounded(float r);
-	float getChangeTime(int outputLevel, int time, int value1, int value2);
-	int getActualLevel(int value);
-	int getActualOutputLevel(int value);
-	float getAttackRatio(int outputLevel, int value1, int value2);
+
+	// Level and rates of a DX7 operator, played at velocity 100.
+	struct Dx7Envelope {
+		int targets[4];  // 1/256 octave, DX7_LEVEL_MAX = 1.0
+		float rates[4];  // 1/256 octave per second
+		float holds[4];  // seconds in a stage that starts at its target
+		int peak;
+	};
+	struct Segment {
+		float time;
+		float curve;
+		int to;
+	};
+	void readEnvelope(const uint8_t *op, int note, Dx7Envelope *env);
+	void setEnvelope(const Dx7Envelope *env, bool carrier, struct EnvelopeTimeMemory *time, struct EnvelopeLevelMemory *level, struct EnvelopeCurveParams *curve);
+	Segment getSegment(int from, int to, float rate, float hold);
+	void setIM(Pfm3Preset *params, int im, const uint8_t *op, const Dx7Envelope *env);
+	void setFrequency(struct OscillatorParams *osc, const uint8_t *op, int transpose);
+	void setVibrato(Pfm3Preset *params, const uint8_t *patch);
 
 	char patchName[11];
     uint8_t unpackedData[DX7_VOICE_SIZE_UNPACKED];

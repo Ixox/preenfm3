@@ -10,18 +10,25 @@
 
 #include "AudioAnalysis.h"
 #include "FminiParams.h"
+#include "InstrumentColors.h"
 #include "ScreenMixer.h"
 #include "Jp8000ParamTable.h"
+#include "Pfm3DspTables.h"
 #include "Pfm3Param.h"
+#include "Pfm3UserTables.h"
+#include "Pfm3Waves.h"
 #include "Synth.h"
 #include "SynthEngineFactory.h"
 #include "SynthHarness.h"
+#include "UserWaveform.h"
 #include "engine/drum909/Drum909Params.h"
+#include "engine/pfm3/Preenfm3Engine.h"
 #include "engine/preensamp/PreenSampAnalysis.h"
 #include "engine/preensamp/PreenSampDefaultSample.h"
 #include "engine/preensamp/PreenSampParams.h"
 #include "engine/preensamp/PreenSampRecorder.h"
 #include "engine/preensamp/PreenSampSample.h"
+#include "engine/preenwave/PreenWaveParams.h"
 #include "usb_audio.h"
 #include "record_input.h"
 
@@ -233,6 +240,17 @@ static void loadPlainSound(SynthEngineType engine) {
         patch[JP8000_P76] = 0; // lfo1.pitch_depth
         impl->patchMemoryChanged();
     }
+    if (engine == SYNTH_ENGINE_PREENWAVE) {
+        // Oscillator A alone, without unison nor modulation.
+        float* value = ((PreenWaveParams*)patch)->value;
+        value[oscParam(0, PW_UNISON)] = 1;
+        value[oscParam(1, PW_LEVEL)] = 0;
+        value[PW_SUB] = 0;
+        for (int i = 0; i < PW_CONNECTIONS; i++) {
+            value[connectionParam(i, PW_AMOUNT)] = 0;
+        }
+        impl->patchMemoryChanged();
+    }
 }
 
 // PreenSamp plays a recording and the 909 drums: no pitch to measure.
@@ -274,10 +292,217 @@ TEST_CASE("pitch: JT8000") {
 TEST_CASE("pitch: BYOS") {
     checkPitch(SYNTH_ENGINE_BYOS);
 }
+TEST_CASE("pitch: PREENWAVE") {
+    checkPitch(SYNTH_ENGINE_PREENWAVE);
+}
 
 TEST_CASE("engine PFM3: the parameter tables are valid") {
     SynthHarness h;
     CHECK(pfm3ValidateTables());
+}
+
+// Level of one frequency, in dB.
+static double toneDb(const std::vector<float>& audio, double hz) {
+    double re = 0.0;
+    double im = 0.0;
+    double sum = 0.0;
+    for (size_t i = 0; i < audio.size(); i++) {
+        const double window = 0.5 - 0.5 * std::cos(2.0 * M_PI * i / audio.size());
+        const double angle = 2.0 * M_PI * hz * i / kSampleRate;
+        re += audio[i] * window * std::cos(angle);
+        im += audio[i] * window * std::sin(angle);
+        sum += window;
+    }
+    return 20.0 * std::log10(2.0 * std::sqrt(re * re + im * im) / sum + 1e-9);
+}
+
+TEST_CASE("engine PFM3: a high saw does not alias") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(0);
+    REQUIRE(engine != nullptr);
+    // Operator 1 alone, no modulation.
+    Pfm3Preset preset = *engine->getPfm3Preset();
+    preset.engine1.algo = ALGO1;
+    memset(&preset.engineIm1, 0, sizeof(preset.engineIm1));
+    memset(&preset.engineIm2, 0, sizeof(preset.engineIm2));
+    memset(&preset.engineIm3, 0, sizeof(preset.engineIm3));
+    preset.osc1.shape = OSC_SHAPE_SAW;
+    preset.osc1.frequencyType = OSC_FT_KEYBOARD;
+    preset.osc1.frequencyMul = 1.0f;
+    preset.osc1.detune = 0.0f;
+    engine->applyPfm3Preset(preset);
+    engine->afterNewParamsLoad();
+
+    const int note = 108;
+    const double hz = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    h.noteOn(note);
+    h.render(100);
+    h.clearAudio();
+    h.render(200);
+    const std::vector<float> audio = h.mono();
+    const double fundamental = toneDb(audio, hz);
+    REQUIRE(fundamental > -60.0);
+    CHECK(toneDb(audio, 3.0 * hz) > fundamental - 12.0);
+    for (int harmonic = 6; harmonic <= 11; harmonic++) {
+        const double alias = kSampleRate - harmonic * hz;
+        const double level = toneDb(audio, alias) - fundamental;
+        CHECK_MESSAGE(level < -50.0, "harmonic " << harmonic << " is heard at " << alias << " Hz, " << level << " dB");
+    }
+}
+
+TEST_CASE("engine PFM3: a voice forgets the modulation of the previous preset") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(0);
+    REQUIRE(engine != nullptr);
+    Pfm3Preset plain = *engine->getPfm3Preset();
+    MatrixRowParams* rows = &plain.matrixRowState1;
+    memset(rows, 0, MATRIX_SIZE * sizeof(MatrixRowParams));
+    Pfm3Preset panned = plain;
+    panned.matrixRowState1.source = MATRIX_SOURCE_VELOCITY;
+    panned.matrixRowState1.mul = 6.0f;
+    panned.matrixRowState1.dest1 = ALL_PAN;
+
+    engine->applyPfm3Preset(panned);
+    engine->afterNewParamsLoad();
+    h.noteOn(60);
+    h.render(300);
+    h.clearAudio();
+    h.render(100);
+    const size_t count = h.output(0).size();
+    REQUIRE(std::fabs(rmsDb(h.output(0).data(), count) - rmsDb(h.output(1).data(), count)) > 20.0f);
+    h.noteOff(60);
+    h.render(3000);
+
+    // The voice is back in the pool when the next preset is loaded.
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 0);
+    h.render(50);
+    engine->applyPfm3Preset(plain);
+    engine->afterNewParamsLoad();
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 8);
+    h.noteOn(60);
+    h.render(300);
+    h.clearAudio();
+    h.render(100);
+    const float left = rmsDb(h.output(0).data(), h.output(0).size());
+    const float right = rmsDb(h.output(1).data(), h.output(1).size());
+    CHECK(left > -50.0f);
+    CHECK(std::fabs(left - right) < 0.1f);
+}
+
+// Amplitude of a harmonic in one period.
+static double harmonicOf(const float* table, int size, int harmonic) {
+    double re = 0.0;
+    double im = 0.0;
+    for (int i = 0; i < size; i++) {
+        re += table[i] * std::cos(2.0 * M_PI * harmonic * i / size);
+        im += table[i] * std::sin(2.0 * M_PI * harmonic * i / size);
+    }
+    return 2.0 * std::sqrt(re * re + im * im) / size;
+}
+
+// Every level has the harmonics of the first one, up to its own limit.
+static void checkWaveLevels(int shape) {
+    const WaveLevels& levels = waveLevels[shape];
+    REQUIRE(levels.count > 0);
+    int kept = levels.harmonics;
+    for (int l = 0; l < levels.count; l++) {
+        const WaveTable& level = levels.tables[l];
+        const int size = level.max + 1;
+        for (int harmonic = 1; harmonic < size / 2; harmonic++) {
+            const double expected = harmonic <= kept ? harmonicOf(waveTables[shape].table, WAVE_SAMPLES, harmonic) : 0.0;
+            const double found = harmonicOf(level.table, size, harmonic);
+            CHECK_MESSAGE(std::fabs(found - expected) < 0.001, "shape " << shape << " level " << l << " harmonic " << harmonic);
+        }
+        kept /= 2;
+    }
+}
+
+TEST_CASE("engine PFM3: the levels of the built-in shapes") {
+    SynthHarness h;
+    const int shapes[] = {OSC_SHAPE_SAW, OSC_SHAPE_SQUARE, OSC_SHAPE_SIN_ZERO, OSC_SHAPE_SIN_POS};
+    for (int shape : shapes) {
+        checkWaveLevels(shape);
+    }
+}
+
+TEST_CASE("engine PFM3: user waveforms of any size become 512 samples") {
+    SynthHarness h;
+    // Short: every sample is repeated.
+    for (int i = 0; i < 32; i++) {
+        userWaveform[0][i] = (i * 7 % 32) / 16.0f - 1.0f;
+    }
+    convertUserWaveform(0, 32);
+    for (int i = 0; i < WAVE_SAMPLES; i++) {
+        REQUIRE(userWaveform[0][i] == (i / 16 * 7 % 32) / 16.0f - 1.0f);
+    }
+    checkWaveLevels(OSC_SHAPE_USER1);
+
+    // Long: same shape with half of the samples.
+    for (int i = 0; i < 1024; i++) {
+        const double angle = 2.0 * M_PI * i / 1024;
+        userWaveform[1][i] = (float)(0.1 + 0.5 * std::sin(angle) + 0.3 * std::cos(100.0 * angle));
+    }
+    convertUserWaveform(1, 1024);
+    for (int i = 0; i < WAVE_SAMPLES; i++) {
+        const double angle = 2.0 * M_PI * i / WAVE_SAMPLES;
+        REQUIRE(std::fabs(userWaveform[1][i] - (0.1 + 0.5 * std::sin(angle) + 0.3 * std::cos(100.0 * angle))) < 0.001);
+    }
+    checkWaveLevels(OSC_SHAPE_USER2);
+}
+
+TEST_CASE("engine PFM3: a pushed waveform gets new levels") {
+    SynthHarness h;
+    UserWaveform* user = pfm3UserWaveform();
+    for (int push = 0; push < 2; push++) {
+        for (int i = 0; i < WAVE_SAMPLES; i++) {
+            const float saw = 2.0f * i / WAVE_SAMPLES - 1.0f;
+            user->setUserWaveformSample(2, i, push == 0 ? saw : fabsf(saw));
+        }
+        user->finalizeUserWaveform(2, "Test");
+        checkWaveLevels(OSC_SHAPE_USER3);
+    }
+}
+
+TEST_CASE("engine PFM3: gives the step of the step sequencer played now") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(0);
+    REQUIRE(engine != nullptr);
+    Pfm3Preset preset = *engine->getPfm3Preset();
+    preset.lfoSeq1.bpm = 120.0f;
+    preset.matrixRowState1.source = MATRIX_SOURCE_LFOSEQ1;
+    preset.matrixRowState1.mul = 1.0f;
+    preset.matrixRowState1.dest1 = PAN_OSC1;
+    engine->applyPfm3Preset(preset);
+    engine->afterNewParamsLoad();
+    h.render(50);
+    engine->verifyLfoUsed(0, 0.0f, 1.0f);
+    CHECK(engine->getSeqStepPlayed(0) == -1);
+
+    h.noteOn(60);
+    int previous = -1;
+    int changes = 0;
+    for (int i = 0; i < 1000; i++) {
+        h.render(4);
+        const int step = engine->getSeqStepPlayed(0);
+        REQUIRE(step >= 0);
+        REQUIRE(step < 16);
+        if (previous >= 0 && step != previous) {
+            CHECK(step == (previous + 1) % 16);
+            changes++;
+        }
+        previous = step;
+    }
+    // 4 seconds, 125 ms by step.
+    CHECK(changes >= 30);
+    CHECK(changes <= 33);
+
+    preset.matrixRowState1.mul = 0.0f;
+    engine->applyPfm3Preset(preset);
+    engine->verifyLfoUsed(0, 0.0f, 1.0f);
+    CHECK(engine->getSeqStepPlayed(0) == -1);
 }
 
 // ---------------------------------------------------------------------------
@@ -2274,6 +2499,9 @@ TEST_CASE("909/808: the reverb of one drum only") {
     SynthHarness h;
     h.setEngine(0, SYNTH_ENGINE_DRUM909);
     synthState.mixerState_.reverbLevel_ = 1.0f;
+    // Extra large and bright: heard after the quiet drums too.
+    synthState.mixerState_.reverbPreset_ = 14;
+    synthState.mixerState_.fxBus_.presetChanged(14);
     // Decay of the long 909 drums: all have stopped before the tail is read.
     static const int decays[][2] = {{kBd, 2}, {kLt, 1}, {kMt, 1}, {kHt, 1}, {kCr, 2}, {kRd, 2}};
     for (const auto& decay : decays) {
@@ -2453,4 +2681,620 @@ TEST_CASE("Mixer: the logo of the engine covers the three rows next to the instr
     CHECK(covered() != 0);
     synthState.buttonPressed(BUTTON_SWITCH_2);
     CHECK(covered() == 0);
+}
+
+TEST_CASE("mixer: the meter is drawn again when the compressor changes, without a sound") {
+    SynthHarness h;
+    h.render(500);
+    const float changes[][2] = {{MIXER_VALUE_COMPRESSOR, 0}, {MIXER_VALUE_COMPRESSOR, 2}, {MIXER_VALUE_THRESHOLD, -30}, {MIXER_VALUE_COMPRESSOR, 0}};
+    for (const auto& change : changes) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            synth.getCompInstrument(t).clearUiRedraw();
+        }
+        h.render(50);
+        CHECK(!synth.getCompInstrument(1).needsUiRedraw());
+        h.setMixerValue(1, (int)change[0], change[1]);
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            CHECK(synth.getCompInstrument(t).needsUiRedraw() == (t == 1));
+        }
+    }
+}
+
+TEST_CASE("mixer: a default mixer has the default colours") {
+    SynthHarness h;
+    static char buffer[4096];
+    // A valid colour, but not the right one.
+    memset(buffer, 6, sizeof(buffer));
+    uint32_t size = 0;
+    synthState.mixerState_.getFullDefaultState(buffer, &size, 0);
+    synthState.mixerState_.restoreFullState(buffer);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CHECK(synthState.mixerState_.instrumentState_[t].color == defaultInstrumentColor[t]);
+    }
+}
+
+TEST_CASE("mixer: a default mixer has the reverb of its preset") {
+    SynthHarness h;
+    static char buffer[4096];
+    uint32_t size = 0;
+    MixerState& mixer = synthState.mixerState_;
+    mixer.getFullDefaultState(buffer, &size, 0);
+    mixer.restoreFullState(buffer);
+    float loaded[GLOBALFX_PARAMS_SIZE];
+    memcpy(loaded, mixer.fxBus_.masterfxConfig_, sizeof(loaded));
+    mixer.fxBus_.presetChanged(mixer.reverbPreset_);
+    for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+        CAPTURE(p);
+        // Stored as whole percents.
+        CHECK(fabsf(loaded[p] - mixer.fxBus_.masterfxConfig_[p]) < 0.0101f);
+    }
+}
+
+// The values of the reverb are those of its preset, as whole percents.
+static bool hasReverbOfPreset(int preset) {
+    FxBus& fxBus = synthState.mixerState_.fxBus_;
+    float values[GLOBALFX_PARAMS_SIZE];
+    memcpy(values, fxBus.masterfxConfig_, sizeof(values));
+    fxBus.presetChanged(preset);
+    bool same = true;
+    for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+        same = same && fabsf(values[p] - fxBus.masterfxConfig_[p]) < 0.0101f;
+    }
+    memcpy(fxBus.masterfxConfig_, values, sizeof(values));
+    fxBus.paramChanged();
+    return same;
+}
+
+TEST_CASE("mixer: the synth starts with the reverb of its preset") {
+    SynthHarness h;
+    CHECK(synthState.mixerState_.reverbPreset_ == 7);
+    CHECK(hasReverbOfPreset(7));
+}
+
+TEST_CASE("mixer: the wrong MedWrm of older files is repaired and the own values are kept") {
+    SynthHarness h;
+    static char buffer[4096];
+    uint32_t size = 0;
+    MixerState& mixer = synthState.mixerState_;
+    // Found in the files of a synth.
+    const uint8_t files[][GLOBALFX_PARAMS_SIZE] = {{52, 74, 35, 41, 84, 63, 28, 69, 36, 45, 34, 50, 69},
+                                                   {54, 35, 41, 84, 63, 74, 28, 69, 36, 46, 50, 69, 34}};
+    for (const auto& file : files) {
+        for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+            mixer.fxBus_.masterfxConfig_[p] = file[p] * 0.01f;
+        }
+        mixer.reverbPreset_ = 7;
+        mixer.getFullState(buffer, &size);
+        mixer.restoreFullState(buffer);
+        CHECK(hasReverbOfPreset(7));
+        // The same values with another preset: not touched.
+        for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+            mixer.fxBus_.masterfxConfig_[p] = file[p] * 0.01f;
+        }
+        mixer.reverbPreset_ = 8;
+        mixer.getFullState(buffer, &size);
+        mixer.restoreFullState(buffer);
+        CHECK(fabsf(mixer.fxBus_.masterfxConfig_[GLOBALFX_DECAY] - file[GLOBALFX_DECAY] * 0.01f) < 0.001f);
+    }
+    // MedWrm with a decay set by the user.
+    mixer.reverbPreset_ = 7;
+    mixer.fxBus_.presetChanged(7);
+    mixer.fxBus_.masterfxConfig_[GLOBALFX_DECAY] = 0.74f;
+    mixer.getFullState(buffer, &size);
+    mixer.restoreFullState(buffer);
+    CHECK(fabsf(mixer.fxBus_.masterfxConfig_[GLOBALFX_DECAY] - 0.74f) < 0.001f);
+    CHECK(fabsf(mixer.fxBus_.masterfxConfig_[GLOBALFX_SIZE] - 0.465f) < 0.0101f);
+}
+
+TEST_CASE("mixer: the percents do not move when a mixer is saved again") {
+    SynthHarness h;
+    static char buffer[4096];
+    uint32_t size = 0;
+    MixerState& mixer = synthState.mixerState_;
+    mixer.reverbPreset_ = 8;
+    for (int percent = 0; percent <= 100; percent++) {
+        CAPTURE(percent);
+        for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+            mixer.fxBus_.masterfxConfig_[p] = percent * 0.01f;
+        }
+        mixer.reverbLevel_ = percent * 0.01f;
+        mixer.instrumentState_[2].send = percent * 0.01f;
+        for (int i = 0; i < 3; i++) {
+            mixer.getFullState(buffer, &size);
+            mixer.restoreFullState(buffer);
+        }
+        for (int p = 0; p < GLOBALFX_PARAMS_SIZE; p++) {
+            CHECK(fabsf(mixer.fxBus_.masterfxConfig_[p] - percent * 0.01f) < 0.001f);
+        }
+        CHECK(fabsf(mixer.reverbLevel_ - percent * 0.01f) < 0.001f);
+        CHECK(fabsf(mixer.instrumentState_[2].send - percent * 0.01f) < 0.001f);
+    }
+}
+
+// Level of the attack of a note, in dB.
+static float attackLevel(SynthHarness& h, int timbre, int note) {
+    h.clearAudio();
+    h.noteOn(note, 100, timbre + 1);
+    h.render(10);
+    const std::vector<float> attack = h.mono();
+    h.render(100);
+    h.noteOff(note, timbre + 1);
+    h.render(3000);
+    return rmsDb(attack.data(), attack.size());
+}
+
+TEST_CASE("FX1: the first note is as loud as the next ones") {
+    SynthHarness h;
+    const SynthEngineType engines[] = {SYNTH_ENGINE_DX7, SYNTH_ENGINE_DRUM909, SYNTH_ENGINE_TB303, SYNTH_ENGINE_FMINI, SYNTH_ENGINE_BYOS};
+    // One instrument each: the voices are new.
+    for (int t = 0; t < 5; t++) {
+        CAPTURE((int)engines[t]);
+        h.setEngine(t, engines[t], 1);
+    }
+    h.render(100);
+    for (int t = 0; t < 5; t++) {
+        CAPTURE((int)engines[t]);
+        const int note = engines[t] == SYNTH_ENGINE_DRUM909 ? 36 : 57;
+        const float first = attackLevel(h, t, note);
+        const float second = attackLevel(h, t, note);
+        CHECK(first > -60.0f);
+        CHECK(std::fabs(first - second) < 1.0f);
+    }
+}
+
+TEST_CASE("FX1: a voice does not keep the gain of another instrument") {
+    SynthHarness h;
+    const int kNotes = 12;
+    h.setEngine(0, SYNTH_ENGINE_DX7, kNotes);
+    h.setEngine(1, SYNTH_ENGINE_DX7, kNotes);
+    float level[2][kNotes];
+    // More notes than free voices: the first instrument takes some of the second one,
+    // whose gain is 4, then 1.
+    for (int pass = 0; pass < 2; pass++) {
+        h.setCommonParam(1, SHARED_PARAM_EFFECT1_PARAM3, pass == 0 ? 4.0f : 1.0f);
+        for (int channel = 2; channel > 0; channel--) {
+            for (int i = 0; i < kNotes; i++) {
+                h.clearAudio();
+                h.noteOn(40 + i, 100, channel);
+                h.render(20);
+                const std::vector<float> attack = h.mono();
+                level[pass][i] = rmsDb(attack.data(), attack.size());
+            }
+            for (int i = 0; i < kNotes; i++) {
+                h.noteOff(40 + i, channel);
+            }
+            h.render(3000);
+        }
+    }
+    for (int i = 0; i < kNotes; i++) {
+        CAPTURE(i);
+        CHECK(std::fabs(level[0][i] - level[1][i]) < 1.0f);
+    }
+}
+
+static std::vector<uint8_t> storedPreset(int timbre) {
+    static uint8_t blob[8192];
+    const uint32_t size = synth.getTimbre(timbre)->getStorageBlob(blob, sizeof(blob));
+    return std::vector<uint8_t>(blob, blob + size);
+}
+
+// Every value of the fields, many times: the values stay in their range and the
+// notes are heard.
+static void checkRandomSounds(SynthEngineType engine) {
+    SynthHarness h;
+    h.setEngine(0, engine, 4);
+    h.render(50);
+    Timbre* timbre = synth.getTimbre(0);
+
+    const std::vector<uint8_t> before = storedPreset(0);
+    REQUIRE(before.size() > 0);
+    timbre->randomizePreset(0, 0, 0, 0);
+    timbre->randomizeEffects(0);
+    CHECK(storedPreset(0) == before);
+
+    float lowest = 100.0f;
+    float highest = 0.0f;
+    for (int i = 0; i < 160; i++) {
+        // All the fields at the same value, then a mix of them.
+        const int level = 1 + i % 3;
+        const bool mixed = i >= 90;
+        const int fields[5] = {mixed ? i % 4 : level, mixed ? (i / 4) % 4 : level, mixed ? (i / 16) % 4 : level, mixed ? (i / 7) % 4 : level,
+                               mixed ? (i / 3) % 4 : level};
+        CAPTURE(i);
+        CAPTURE(fields[0]);
+        CAPTURE(fields[1]);
+        CAPTURE(fields[2]);
+        CAPTURE(fields[3]);
+        CAPTURE(fields[4]);
+        synth.beforeNewParamsLoad(0);
+        timbre->randomizePreset(fields[0], fields[1], fields[2], fields[3]);
+        timbre->randomizeEffects(fields[4]);
+        synth.afterNewParamsLoad(0);
+
+        if (engine == SYNTH_ENGINE_PREENWAVE) {
+            const float* values = (const float*)timbre->getPatchMemory();
+            for (int p = 0; p < PW_PARAM_COUNT; p++) {
+                CAPTURE(p);
+                CHECK(values[p] >= preenWaveParamInfo[p].min);
+                CHECK(values[p] <= preenWaveParamInfo[p].max);
+            }
+        } else if (engine == SYNTH_ENGINE_TB303) {
+            const float* values = (const float*)timbre->getPatchMemory();
+            for (int p = 0; p < 17; p++) {
+                CAPTURE(p);
+                CHECK(values[p] >= 0.0f);
+                CHECK(values[p] <= 1.0f);
+            }
+        } else if (engine == SYNTH_ENGINE_DRUM909) {
+            const Drum909Params& params = *(const Drum909Params*)timbre->getPatchMemory();
+            for (int context = 0; context <= DRUM909_CONTEXT_MODEL; context++) {
+                for (int p = 0; p < DRUM909_MAX_PARAMS; p++) {
+                    const x0x_param_t* desc = drum909ParamDesc(p, context);
+                    if (desc != nullptr) {
+                        CHECK(drum909ParamValue(params, p, context) <= desc->max);
+                    }
+                }
+            }
+        } else if (engine == SYNTH_ENGINE_DX7) {
+            const uint8_t* program = timbre->getPatchMemory();
+            for (int op = 0; op < 6; op++) {
+                static const uint8_t last[21] = {99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 3, 3, 7, 3, 7, 99, 1, 31, 99, 14};
+                for (int p = 0; p < 21; p++) {
+                    CHECK(program[op * 21 + p] <= last[p]);
+                }
+            }
+            static const uint8_t last[11] = {31, 7, 1, 99, 99, 99, 99, 1, 5, 7, 48};
+            for (int p = 0; p < 11; p++) {
+                CHECK(program[134 + p] <= last[p]);
+            }
+        }
+
+        h.clearAudio();
+        const int note = testNote(engine);
+        h.noteOn(note, 100);
+        h.render(800);
+        CHECK(h.allFinite());
+        CHECK(h.peak() > 0.005f);
+        lowest = std::min(lowest, h.peak());
+        highest = std::max(highest, h.peak());
+        h.noteOff(note);
+        h.render(50);
+    }
+    MESSAGE("peak from " << lowest << " to " << highest);
+}
+
+TEST_CASE("random sounds: PreenWave") {
+    checkRandomSounds(SYNTH_ENGINE_PREENWAVE);
+}
+
+TEST_CASE("random sounds: DX7") {
+    checkRandomSounds(SYNTH_ENGINE_DX7);
+}
+
+TEST_CASE("random sounds: 909") {
+    checkRandomSounds(SYNTH_ENGINE_DRUM909);
+}
+
+TEST_CASE("random sounds: 303") {
+    checkRandomSounds(SYNTH_ENGINE_TB303);
+}
+
+TEST_CASE("random sounds: PFM3") {
+    checkRandomSounds(SYNTH_ENGINE_PFM3);
+}
+
+TEST_CASE("random sounds: PFM3, soft is softer than medium and high") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    Pfm3Preset* preset = ((Preenfm3Engine*)SynthEngineFactory::get(SYNTH_ENGINE_PFM3, 0))->getPfm3Preset();
+    MatrixRowParams* rows = &preset->matrixRowState1;
+    static const float pitchMax[] = {0.3f, 0.8f, 2.5f};
+    static const float otherMax[] = {1.0f, 2.0f, 4.0f};
+    for (int i = 0; i < 300; i++) {
+        const int level = i % 3;
+        CAPTURE(i);
+        // Left by the preset before.
+        for (int r = 0; r < 9; r++) {
+            rows[r].dest2 = ALL_OSC_FREQ;
+        }
+        synth.getTimbre(0)->randomizePreset(level + 1, 1, level + 1, level + 1);
+        for (int r = 0; r < 9; r++) {
+            CAPTURE(r);
+            const int destination = (int)rows[r].dest1;
+            const bool pitch = (destination >= OSC1_FREQ && destination <= ALL_OSC_FREQ) || destination == ALL_OSC_FREQ_HARM;
+            CHECK(rows[r].dest2 == 0.0f);
+            CHECK(std::fabs(rows[r].mul) <= (pitch ? pitchMax[level] : otherMax[level]));
+        }
+        // The modulation wheel keeps its connection.
+        CHECK(rows[9].source == MATRIX_SOURCE_MODWHEEL);
+        CHECK(rows[9].dest1 == INDEX_ALL_MODULATION);
+    }
+}
+
+TEST_CASE("random sounds: soft effects turn the filter off") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    TimbreSharedParams& shared = synth.getTimbre(0)->sharedParams();
+    shared.effect1.type = FILTER_LP;
+    shared.effect1.param3 = 0.5f;
+    synth.getTimbre(0)->randomizeEffects(1);
+    CHECK(shared.effect1.type == FILTER_OFF);
+    CHECK(shared.effect1.param3 == 1.0f);
+}
+
+TEST_CASE("PFM3: a converted DX7 sound keeps its name") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    Timbre* timbre = synth.getTimbre(0);
+    timbre->setPresetName("# Unknown #");
+    uint8_t packed[128] = {};
+    packed[110] = 4; // algorithm 5
+    memcpy(packed + 118, "E.PIANO 1 ", 10);
+    timbre->loadDx7Patch(packed);
+    CHECK(std::string(timbre->getPresetName()) == "E.PIANO 1");
+}
+
+// A DX7 sound in one algorithm, with all its operators silent.
+static std::vector<uint8_t> makeDx7Sound(int algorithm) {
+    std::vector<uint8_t> packed(128, 0);
+    for (int op = 0; op < 6; op++) {
+        uint8_t* p = &packed[op * 17];
+        for (int k = 0; k < 4; k++) {
+            p[k] = 99;
+            p[4 + k] = k < 3 ? 99 : 0;
+        }
+        p[12] = 7 << 3; // no detune
+        p[15] = 1 << 1; // ratio 1
+    }
+    for (int k = 0; k < 4; k++) {
+        packed[102 + k] = 99; // flat pitch envelope
+        packed[106 + k] = 50;
+    }
+    packed[110] = algorithm - 1;
+    packed[117] = 24;
+    return packed;
+}
+
+static uint8_t* dx7Operator(std::vector<uint8_t>& packed, int op) {
+    return &packed[(6 - op) * 17];
+}
+
+static Pfm3TimbreParams& convertDx7Sound(const std::vector<uint8_t>& packed) {
+    synth.getTimbre(0)->loadDx7Patch(packed.data());
+    synth.afterNewParamsLoad(0);
+    return SynthEngineFactory::getPfm3(0)->pfm3Params();
+}
+
+TEST_CASE("DX7 to PFM3: output levels are in dB") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    std::vector<uint8_t> packed = makeDx7Sound(5);
+    dx7Operator(packed, 1)[14] = 99;
+    dx7Operator(packed, 2)[14] = 99;
+    dx7Operator(packed, 3)[14] = 91; // one octave of level = 8 steps
+    dx7Operator(packed, 4)[14] = 83;
+    const Pfm3TimbreParams& p = convertDx7Sound(packed);
+    CHECK((int)p.engine1.algo == ALG12);
+    CHECK(p.engineMix1.mixOsc1 == doctest::Approx(1.0f));
+    CHECK(p.engineMix1.mixOsc2 == doctest::Approx(0.5f)); // the second carrier
+    CHECK(p.engineIm1.modulationIndex1 == doctest::Approx(12.566f));
+    CHECK(p.engineIm1.modulationIndex2 == doctest::Approx(12.566f / 4.0f));
+    CHECK(p.engineIm1.modulationIndexVelo1 == 0.0f);
+    CHECK(p.engineIm2.modulationIndex3 < 0.01f);
+}
+
+TEST_CASE("DX7 to PFM3: the velocity changes the modulation") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    // Octaves of level lost on the DX7 at velocity 75, sensitivity 4 to 7.
+    const float lost[4] = {0.625f, 0.8125f, 0.9375f, 1.125f};
+    float last = -1.0f;
+    for (int sensitivity = 0; sensitivity < 8; sensitivity++) {
+        CAPTURE(sensitivity);
+        std::vector<uint8_t> packed = makeDx7Sound(5);
+        dx7Operator(packed, 1)[14] = 99;
+        dx7Operator(packed, 2)[14] = 80;
+        dx7Operator(packed, 2)[13] = sensitivity << 2;
+        const Pfm3TimbreParams& p = convertDx7Sound(packed);
+        const float index = p.engineIm1.modulationIndex1;
+        const float velocity = p.engineIm1.modulationIndexVelo1;
+        CHECK(index >= 0.0f);
+        const float full = 12.566f * powf(2.0f, -19 / 8.0f);
+        if (sensitivity < 4) {
+            // About the same sound at velocity 100
+            CHECK(index + velocity * 100.0f / 128.0f == doctest::Approx(full).epsilon(0.05));
+            CHECK(velocity > last);
+            last = velocity;
+        } else {
+            CHECK(index + velocity * 75.0f / 128.0f == doctest::Approx(full * powf(2.0f, -lost[sensitivity - 4])).epsilon(0.01));
+        }
+    }
+}
+
+TEST_CASE("DX7 to PFM3: ratios, fixed frequencies and transpose") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    std::vector<uint8_t> packed = makeDx7Sound(32);
+    dx7Operator(packed, 1)[15] = 0 << 1;
+    dx7Operator(packed, 2)[15] = 14 << 1;
+    dx7Operator(packed, 3)[15] = 3 << 1;
+    dx7Operator(packed, 3)[16] = 46;
+    dx7Operator(packed, 4)[15] = (2 << 1) | 1;
+    dx7Operator(packed, 5)[15] = (3 << 1) | 1;
+    dx7Operator(packed, 5)[16] = 50;
+    {
+        const Pfm3TimbreParams& p = convertDx7Sound(packed);
+        CHECK(p.osc1.frequencyMul == doctest::Approx(0.5f));
+        CHECK(p.osc2.frequencyMul == doctest::Approx(14.0f));
+        CHECK(p.osc3.frequencyMul == doctest::Approx(4.38f));
+        CHECK((int)p.osc3.frequencyType == OSC_FT_KEYBOARD);
+        CHECK((int)p.osc4.frequencyType == OSC_FT_FIXE);
+        CHECK(p.osc4.frequencyMul == doctest::Approx(0.1f)); // 100 Hz
+        CHECK(p.osc5.frequencyMul == doctest::Approx(3.1623f).epsilon(0.001));
+    }
+    packed[117] = 24 + 7;
+    {
+        const Pfm3TimbreParams& p = convertDx7Sound(packed);
+        CHECK(p.osc1.frequencyMul == doctest::Approx(0.5f * powf(2.0f, 7 / 12.0f)));
+        CHECK(p.osc4.frequencyMul == doctest::Approx(0.1f));
+    }
+    packed[117] = 0;
+    CHECK(convertDx7Sound(packed).osc2.frequencyMul == doctest::Approx(3.5f));
+}
+
+TEST_CASE("DX7 to PFM3: a decay lasts as long as on the DX7") {
+    // Level reached after a while by the same sound on both engines.
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DX7, 4);
+    h.setEngine(1, SYNTH_ENGINE_PFM3, 4);
+    const int rates[] = {30, 45, 60};
+    const double times[] = {1200, 400, 80};
+    for (int k = 0; k < 3; k++) {
+        CAPTURE(rates[k]);
+        std::vector<uint8_t> packed = makeDx7Sound(5);
+        dx7Operator(packed, 1)[14] = 99;
+        dx7Operator(packed, 1)[1] = rates[k];
+        dx7Operator(packed, 1)[5] = 0;
+        dx7Operator(packed, 1)[6] = 0;
+        float drop[2];
+        for (int t = 0; t < 2; t++) {
+            synth.getTimbre(t)->loadDx7Patch(packed.data());
+            synth.afterNewParamsLoad(t);
+            h.noteOn(72, 100, t + 1);
+            h.render(10);
+            h.clearAudio();
+            h.render(20);
+            const float start = rmsDb(h.mono().data(), h.mono().size());
+            h.render(times[k]);
+            h.clearAudio();
+            h.render(20);
+            drop[t] = start - rmsDb(h.mono().data(), h.mono().size());
+            h.noteOff(72, t + 1);
+            h.render(500);
+        }
+        CAPTURE(drop[0]);
+        CAPTURE(drop[1]);
+        CHECK(drop[0] > 3.0f);
+        CHECK(std::fabs(drop[0] - drop[1]) < 4.0f);
+    }
+}
+
+TEST_CASE("DX7 to PFM3: feedback") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    std::vector<uint8_t> packed = makeDx7Sound(5);
+    dx7Operator(packed, 5)[14] = 99;
+    dx7Operator(packed, 6)[14] = 91;
+    CHECK(convertDx7Sound(packed).engineIm3.modulationIndex6 == 0.0f);
+    packed[111] = 4;
+    CHECK(convertDx7Sound(packed).engineIm3.modulationIndex6 == doctest::Approx(0.125f));
+    packed[111] = 7;
+    CHECK(convertDx7Sound(packed).engineIm3.modulationIndex6 == doctest::Approx(1.0f));
+    CHECK((int)convertDx7Sound(packed).osc6.shape == OSC_SHAPE_SIN);
+
+    // PFM3 has the feedback of this one on another operator.
+    packed[110] = 0;
+    CHECK(convertDx7Sound(packed).engineIm3.modulationIndex6 == 0.0f);
+    CHECK((int)convertDx7Sound(packed).osc6.shape == OSC_SHAPE_SAW);
+    packed[111] = 2;
+    CHECK((int)convertDx7Sound(packed).osc6.shape == OSC_SHAPE_SIN);
+}
+
+// Pitch of a pure sine, from the time between its rising edges.
+static double sinePitch(const std::vector<float>& audio) {
+    double first = -1, last = -1;
+    int periods = -1;
+    for (size_t i = 1; i < audio.size(); i++) {
+        if (audio[i - 1] < 0 && audio[i] >= 0) {
+            last = i - audio[i] / (audio[i] - audio[i - 1]);
+            if (periods < 0) {
+                first = last;
+            }
+            periods++;
+        }
+    }
+    return periods > 0 ? periods * kSampleRate / (last - first) : 0;
+}
+
+TEST_CASE("DX7 to PFM3: the vibrato has the depth of the DX7") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_DX7, 4);
+    h.setEngine(1, SYNTH_ENGINE_PFM3, 4);
+    std::vector<uint8_t> packed = makeDx7Sound(5);
+    dx7Operator(packed, 1)[14] = 99;
+    packed[112] = 3;                       // about 0.4 Hz
+    packed[114] = 99;                      // depth
+    packed[116] = 1 | (3 << 1) | (5 << 4); // key sync, square, sensitivity 5
+    double range[2];
+    for (int t = 0; t < 2; t++) {
+        synth.getTimbre(t)->loadDx7Patch(packed.data());
+        synth.afterNewParamsLoad(t);
+        h.noteOn(69, 100, t + 1);
+        double low = 1e9, high = 0;
+        for (int k = 0; k < 15; k++) {
+            h.render(150);
+            h.clearAudio();
+            h.render(50);
+            const double pitch = sinePitch(h.mono());
+            low = std::min(low, pitch);
+            high = std::max(high, pitch);
+        }
+        h.noteOff(69, t + 1);
+        h.render(300);
+        range[t] = cents(high, low);
+    }
+    CAPTURE(range[0]);
+    CAPTURE(range[1]);
+    CHECK(range[0] > 100.0);
+    CHECK(std::fabs(range[0] - range[1]) < range[0] * 0.15);
+
+    // Depth without sensitivity: no vibrato.
+    packed[116] = 1 | (3 << 1);
+    synth.getTimbre(1)->loadDx7Patch(packed.data());
+    CHECK(SynthEngineFactory::getPfm3(1)->pfm3Params().matrixRowState1.mul == 0.0f);
+}
+
+TEST_CASE("PFM3: the LFO moves from the first note of a voice") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    std::vector<uint8_t> packed = makeDx7Sound(5);
+    dx7Operator(packed, 1)[14] = 99;
+    Pfm3TimbreParams& p = convertDx7Sound(packed);
+    p.lfoOsc1.shape = LFO_SIN;
+    p.lfoOsc1.freq = 2.0f;
+    p.matrixRowState1.mul = 1.0f;
+    synth.afterNewParamsLoad(0);
+    h.noteOn(69);
+    double low = 1e9, high = 0;
+    for (int k = 0; k < 10; k++) {
+        h.clearAudio();
+        h.render(50);
+        const double pitch = sinePitch(h.mono());
+        low = std::min(low, pitch);
+        high = std::max(high, pitch);
+    }
+    CHECK(cents(high, low) > 200.0);
+}
+
+TEST_CASE("DX7 to PFM3: every algorithm sounds and stops") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    for (int algorithm = 1; algorithm <= 32; algorithm++) {
+        CAPTURE(algorithm);
+        std::vector<uint8_t> packed = makeDx7Sound(algorithm);
+        for (int op = 1; op <= 6; op++) {
+            dx7Operator(packed, op)[14] = 85;
+        }
+        packed[111] = 7;
+        convertDx7Sound(packed);
+        h.clearAudio();
+        h.noteOn(60);
+        h.render(200);
+        CHECK(h.allFinite());
+        CHECK(h.peak() > 0.02f);
+        CHECK(h.peak() < 1.0f);
+        h.noteOff(60);
+        h.render(300);
+        CHECK(h.playingVoices() == 0);
+    }
 }

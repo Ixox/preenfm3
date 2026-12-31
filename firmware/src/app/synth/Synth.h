@@ -172,6 +172,16 @@ public:
         return cpuUsage_;
     }
 
+    // Called after each block with the CPU it used (100 = no time left): stops
+    // notes when it is too high.
+    void protectCpu(float cpuPercent);
+    // True once after notes were stopped.
+    bool consumeNotesStopped() {
+        const bool stopped = notesStopped_;
+        notesStopped_ = false;
+        return stopped;
+    }
+
     chunkware_simple::SimpleComp& getCompInstrument(int t) {
         return instrumentCompressor_[t];
     }
@@ -193,6 +203,18 @@ private:
     float cpuUsage_;
     float totalNumberofCyclesInv_;
     CYCCNT_buffer cycles_all_;
+
+    // Cpu protection
+    int findVoiceToStop();
+    bool isStopping(int v) {
+        return (stoppingVoices_ & (1u << v)) != 0;
+    }
+    float cpuSum_;
+    uint32_t stoppingVoices_; // one bit per voice: stopped, still fading
+    uint8_t cpuSumCount_;
+    uint8_t blocksSinceStop_;
+    // Set by the audio ISR, read by the main loop.
+    volatile bool notesStopped_;
 
     // Sequencer
     Sequencer* sequencer_;

@@ -18,14 +18,12 @@
 #include "SynthState.h"
 #include "TftDisplay.h"
 
-// Longer than a press that changes the state of the page.
-#define ACTION_BOXES_DELAY_MS 250
-
 bool ScreenSequencer::isStepMenuOpen() const {
     return stepMenu_ != STEP_MENU_NONE && isDrumPage();
 }
 
 void ScreenSequencer::openStepMenu(StepMenu menu) {
+    showActionBoxes(false, actionEdit_);
     stepMenu_ = menu;
     menuDrum_ = (uint8_t)selectedDrum();
     menuStep_ = (uint8_t)stepCursor_;
@@ -59,20 +57,17 @@ void ScreenSequencer::actionWindow(int instrument, int& first, int& count) const
     }
 }
 
-// Main loop. Steps or Edit held long enough: the boxes show the actions.
-void ScreenSequencer::setHeldButton(int button) {
-    if (button != heldButton_) {
-        heldButton_ = (int8_t)button;
-        heldSince_ = HAL_GetTick();
+// Steps or Edit held: the boxes show the actions.
+bool ScreenSequencer::buttonHeld(int button) {
+    if ((button != BUTTON_SWITCH_2 && button != BUTTON_SWITCH_3) || seqPage_ != SEQ_PAGE_STEPS || isStepMenuOpen()) {
+        return false;
     }
-    if (likely(button != BUTTON_SWITCH_2 && button != BUTTON_SWITCH_3) || !visible() || seqPage_ != SEQ_PAGE_STEPS || isStepMenuOpen()) {
-        if (unlikely(actionBoxes_)) {
-            showActionBoxes(false, actionEdit_);
-        }
-    } else if (HAL_GetTick() - heldSince_ >= ACTION_BOXES_DELAY_MS) {
-        showActionBoxes(true, button == BUTTON_SWITCH_3);
-    }
-    refreshHeldLabels();
+    showActionBoxes(true, button == BUTTON_SWITCH_3);
+    return true;
+}
+
+void ScreenSequencer::buttonReleased(int button) {
+    showActionBoxes(false, actionEdit_);
 }
 
 uint8_t ScreenSequencer::heldLabels() const {
@@ -146,7 +141,7 @@ void ScreenSequencer::drawActionBoxes(bool bottom) {
     if (actionEdit_) {
         const char bars[2] = {(char)('0' + sequencer_->getNumberOfBars(instrument)), 0};
         drawStepBox(0, SEQ_STEP_TOP_Y, "Bars", bars, COLOR_WHITE);
-        tft_->fillArea(SEQ_STEP_BOX_X + SEQ_STEP_BOX_DX, SEQ_STEP_TOP_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
+        drawStepBox(1, SEQ_STEP_TOP_Y, "", "", COLOR_WHITE);
     } else {
         drawStepBox(0, SEQ_STEP_TOP_Y, "Move", "1/16", COLOR_WHITE);
         drawStepBox(1, SEQ_STEP_TOP_Y, "Move", "1/4", COLOR_WHITE);

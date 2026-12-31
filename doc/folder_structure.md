@@ -36,7 +36,7 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | Path | Contents |
 |------|----------|
 | `include/` | `preenfm3.h`, `version.h` (firmware version string) |
-| `src/app/engine/` | PFM3, DX7/MSFA, BYOS and 909 engines, their editors and vendored DSP |
+| `src/app/engine/` | PFM3, DX7/MSFA, BYOS, 909, PreenWave and other engines, their editors and vendored DSP |
 | `src/app/synth/` | Shared synth host, voice/timbre, FX bus and compressor |
 | `src/app/ui/` | Display screens and the firmware TFT extensions |
 | `src/app/midi/` | MIDI decoder and sequencer |
@@ -57,6 +57,7 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | `msfa/` | DX7 (Dexed/MSFA) engine: `Dx7Engine`, `Dx7SynthEngine`, `Dx7Params`, `Dx7ControlChange`, `EditorDx7`, `EditorDx7Algo`, vendored `msfa/` |
 | `byos/` | Example third engine: `ByosEngine`, `EditorByos`, params and README |
 | `drum909/` | TR-909 engine: `Drum909Engine`, `Drum909Params`, `EditorDrum909`, vendored `9W9/` DSP, samples and generator |
+| `preenwave/` | PreenWave wavetable engine: `PreenWaveEngine`, `PreenWaveDsp`, `PreenWaveTables`, `EditorPreenWave`, generator of the tables. See [preenwave_engine.md](preenwave_engine.md) |
 
 ### `firmware/src/app/synth/`
 
@@ -85,9 +86,14 @@ Main synth application. CMake globs `src/app/**` and `src/platform/**`.
 | `ScreenMixer.*` | Mixer screen |
 | `ScreenEditor.*` | Common editor entry point, page routing and dispatch |
 | `EditorEngine.*` | Editor interface and shared page/menu helpers |
+| `ParamCell.*` | Name, value and bar of one encoder, and the row of the PFM3 matrix |
+| `LevelMeter.*` | LEDs of a level meter: peak, gain reduction, and what has to be drawn again |
+| `MixerPictures.*` | Value boxes of the mixer, with a small picture of each value |
 | `EditorParamPage.*` | Generic menu/encoder page mechanics over `Pfm3Preset` |
 | `EditorCommon.*` | Shared Arp/Fx page |
+| `SharedPictures.*` | Pictures of the steps and of the effects, for all the engines |
 | `ScreenMenu.*` | Menu/file browser |
+| `PresetNames.*` | Words and generator of the preset names |
 | `ScreenSequencer.*` | Sequencer screen |
 | `FirmwareTftDisplay.*` | Oscilloscope background / firmware-specific TFT actions |
 | `ScreenTypes.h`, `Menu.*`, `VisualInfo.h` | Shared UI types |
@@ -117,7 +123,7 @@ Shared library linked by both the firmware and the bootloader.
 | `include/` | Public headers: `TftDisplay.h`, `TftAlgo.h`, `Encoders.h`, `RingBuffer.h`, `preenfm3lib.h`, `preenfm3_pins.h`, `stm32h7xx_hal_conf.h` |
 | `src/board/` | `preenfm3lib.c` — board ID, GPIO and SD init |
 | `src/core/` | `RingBuffer.cpp` |
-| `src/display/` | `TftDisplay.cpp`, `TftAlgo.cpp` (generic algorithm raster primitives; engine tables live in `engine/*/Editor*Algo.*`) |
+| `src/display/` | `TftDisplay.cpp`, `TftAlgo.cpp` (positions of the operators of an algorithm, drawn by `FirmwareTftDisplay`; engine tables live in `engine/*/Editor*Algo.*`) |
 | `src/input/` | `Encoders.cpp` — HC165 buttons/encoders |
 | `src/platform/` | `syscalls.c`, `sysmem.c` |
 | `src/storage/` | Reserved (storage lives in `firmware/src/app/storage`) |

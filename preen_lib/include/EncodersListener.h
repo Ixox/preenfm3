@@ -27,6 +27,14 @@ public:
     virtual void buttonPressed(int button) = 0;
     virtual void buttonLongPressed(int button) = 0;
     virtual void twoButtonsPressed(int button1, int button2) = 0;
+    // The button is down for BUTTON_HELD_MS. Returns true if the page shows what
+    // it does with the encoders: its release is then not a click.
+    virtual bool buttonHeld(int button) {
+        return false;
+    }
+    // After buttonHeld(), an encoder turned with the button, or a short press.
+    virtual void buttonReleased(int button) {
+    }
     EncodersListener* nextListener_;
 };
 

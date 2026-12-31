@@ -47,6 +47,7 @@ class Timbre {
     friend class FminiEngine;
     friend class PreenSampEngine;
     friend class Jp8000Engine;
+    friend class PreenWaveEngine;
 
 public:
     Timbre();
@@ -102,6 +103,8 @@ public:
     void setArpeggiatorClock(float bpm);
     void resetArpeggiator();
     uint16_t getArpeggiatorPattern() const;
+    // Step of the pattern played now, -1 when the arpeggiator does not play.
+    int getArpeggiatorStep() const;
 
     void noteOn(char note, char velocity);
     void noteOff(char note);
@@ -264,6 +267,11 @@ public:
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
         engineImpl_->randomizePreset(operatorRandom, envelopeTypeRandom, imRandom, modulationRandom);
     }
+    const char* const* getRandomizerNames() const {
+        return engineImpl_->getRandomizerNames();
+    }
+    // FX1, FX2 and reverb send, for any engine. 0 = no change, 3 = strongest.
+    void randomizeEffects(int effectRandom);
     int getStepSelection(int which) const {
         return engineImpl_->getStepSelection(which);
     }

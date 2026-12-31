@@ -15,6 +15,7 @@
  */
 
 #include "InstrumentColors.h"
+#include "MixerPictures.h"
 #include "ScreenMixer.h"
 #include "PersistenceMagic.h"
 #include "ScreenMeter.h"
@@ -34,35 +35,26 @@
 struct MixerTheme {
     TFT_COLOR screenBackground = COLOR_BLACK;
 
-    TFT_COLOR headerBackground = COLOR_GREEN_DARK;
-    TFT_COLOR headerMixTitle = COLOR_YELLOW;
-    TFT_COLOR headerMixPreset = COLOR_WHITE;
-
     TFT_COLOR timbreNumber = COLOR_GRAY_LIGHT;
     TFT_COLOR timbreNumberSelected = COLOR_YELLOW;
-    TFT_COLOR timbreMuted = COLOR_GRAY_DARK;
-    TFT_COLOR mpeLabel = COLOR_GRAY_LIGHT;
 
     TFT_COLOR valueText = COLOR_WHITE;
     TFT_COLOR valueWarning = COLOR_RED;
     TFT_COLOR valueTitle = COLOR_GREEN;
     TFT_COLOR valueBox = COLOR_BLUE_VERY_DARK;
-    TFT_COLOR valueBoxInactive = COLOR_GRAY_DARK;
+    TFT_COLOR valueBoxEdge = COLOR_BLUE_EDGE;
     TFT_COLOR valueInactive = COLOR_GRAY_MEDIUM;
     TFT_COLOR name = COLOR_WHITE;
     TFT_COLOR engineName = COLOR_GREEN;
 
-    TFT_COLOR buttonBackground = COLOR_GREEN_VERY_DARK;
-    TFT_COLOR buttonBackgroundInactive = COLOR_GREEN_DARK;
-    TFT_COLOR buttonText = COLOR_YELLOW;
-    TFT_COLOR buttonTextInactive = COLOR_WHITE;
-    TFT_COLOR buttonIndicatorActive = COLOR_YELLOW;
-    TFT_COLOR buttonIndicatorInactive = COLOR_GRAY_DARK;
+    TFT_COLOR buttonColor = COLOR_GREEN;
 
     TFT_COLOR globalOptionText = COLOR_GRAY_LIGHT;
 };
 
 static const MixerTheme mixerTheme;
+
+static MixerPictures mixerPictures;
 
 const char* outDisplay[] = {"1", "1-2", "  2", "3", "3-4", "  4", "5", "5-6", "  6"};
 const char* compDisplay[] = {"Off", "Glue", "Punch", "Round", "Limit", "Tame", "Squash"};
@@ -516,9 +508,9 @@ static const int EDIT_METER_DY = 22;
 static const int EDIT_METER_W = 142;
 static const int EDIT_METER_H = 12;
 static const int EDIT_BOX_X = 168;
-static const int EDIT_BOX_W = 70;
+static const int EDIT_BOX_W = MixerPictures::WIDTH;
 static const int EDIT_BOX_DY = 3;
-static const int EDIT_BOX_H = 30;
+static const int EDIT_BOX_H = MixerPictures::HEIGHT;
 // Frame of the selected instrument.
 static const int SELECTED_LINE_W = 1;
 
@@ -611,30 +603,35 @@ static char* appendText(char* out, const char* text) {
     return out;
 }
 
-// Characters written by TftDisplay::print(int): sign and digits.
-static int intChars(int value) {
-    int n = (value < 0) ? 2 : 1;
-    if (value < 0) {
+// Two decimals below 10, else one.
+static void formatFloat(char* out, float value) {
+    if (value < 0.0f) {
+        *out++ = '-';
         value = -value;
     }
-    while (value >= 10) {
-        value /= 10;
-        ++n;
+    const bool two = value < 9.995f;
+    const int scale = two ? 100 : 10;
+    const int number = (int)(value * (float)scale + 0.5f);
+    out = appendNumber(out, number / scale);
+    *out++ = '.';
+    if (two && number % scale < 10) {
+        *out++ = '0';
     }
-    return n;
+    appendNumber(out, number % scale);
 }
 
-// Characters written by TftDisplay::print(float): a leading space or '-', then
-// 4 characters below 10, 5 characters from 10 up, and one more digit per
-// extra power of 10.
-static int floatChars(float value) {
-    int n = 5;  // sign + digits + '.' + decimals, for magnitudes below 100
-    float v = value < 0.0f ? -value : value;
-    while (v >= 100.0f) {
-        v /= 10.0f;
-        ++n;
-    }
-    return n;
+static void setBlocks(MixerValue& value, int count, int first, int last) {
+    value.picture = MIXER_PICTURE_BLOCKS;
+    value.count = (int8_t)count;
+    value.first = (int8_t)first;
+    value.last = (int8_t)last;
+}
+
+// The outputs of the instruments are "1", "1-2", "2", "3"...
+static void setJacks(MixerValue& value, int out) {
+    value.picture = MIXER_PICTURE_JACKS;
+    value.first = (int8_t)(out / 3 * 2 + (out % 3 == 2 ? 1 : 0));
+    value.last = (int8_t)(out / 3 * 2 + (out % 3 == 0 ? 0 : 1));
 }
 
 // The Strip page.
@@ -822,9 +819,6 @@ void ScreenMixer::formatValue(int timbre, int valueType, char* text, bool& warni
 }
 
 TFT_COLOR ScreenMixer::getValueColor(int counterIndex, bool inactive, bool warning) {
-    if (valueChangedCounter_[counterIndex] > MIXER_CHANGED_TICKS) {
-        return COLOR_RED;
-    }
     if (valueChangedCounter_[counterIndex] == MIXER_CHANGED_TICKS) {
         return COLOR_YELLOW;
     }
@@ -844,8 +838,7 @@ void ScreenMixer::drawCentered(int left, int y, int width, const char* text, TFT
     tft_->printSmallChars(text);
 }
 
-// The value in the blue box. Only the margins are filled around the text, so
-// it can change without erasing first.
+// The value in the blue box, with its picture.
 void ScreenMixer::drawEditRowValue(int timbre) {
     if (isUnderLogo(timbre)) {
         return;
@@ -853,33 +846,77 @@ void ScreenMixer::drawEditRowValue(int timbre) {
     const int button = synthState_->fullState_.mixerCurrentEdit;
     const int buttonState = synthState_->fullState_.buttonState[BUTTONID_MIXER_FIRST_BUTTON + button];
     const int type = mixerMenu.mixerButton[button]->state[buttonState]->mixerValueType;
+    const MixerInstrumentState& state = synthState_->mixerState_.instrumentState_[timbre];
 
-    char value[10];
+    MixerValue value = {};
     bool warning;
-    formatValue(timbre, type, value, warning);
+    formatValue(timbre, type, value.text, warning);
+    value.color = (TFT_COLOR)(COLOR_INSTRUMENT_1 + timbre);
+    value.lit = !isValueInactive(timbre, type);
 
-    const int top = EDIT_ROW_Y + timbre * EDIT_ROW_H + EDIT_BOX_DY;
+    switch (type) {
+    case MIXER_VALUE_VOLUME:
+        value.picture = MIXER_PICTURE_BAR;
+        value.amount = (state.volume - MIXER_VOLUME_MIN_DB) / (MIXER_VOLUME_MAX_DB - MIXER_VOLUME_MIN_DB);
+        break;
+    case MIXER_VALUE_THRESHOLD:
+        value.picture = MIXER_PICTURE_BAR;
+        value.amount = (float)(state.thresholdDb - COMPRESSOR_THRESHOLD_MIN) / (COMPRESSOR_THRESHOLD_MAX - COMPRESSOR_THRESHOLD_MIN);
+        break;
+    case MIXER_VALUE_NUMBER_OF_VOICES:
+        value.picture = MIXER_PICTURE_BAR;
+        value.amount = (float)state.numberOfVoices / synthState_->getTimbre(timbre)->getEngineMaxVoices();
+        break;
+    case MIXER_VALUE_PAN:
+        value.picture = MIXER_PICTURE_CENTER;
+        value.amount = state.pan / 63.0f;
+        break;
+    case MIXER_VALUE_MIDI_SHIFT_NOTE:
+        value.picture = MIXER_PICTURE_CENTER;
+        value.amount = state.shiftNote / 64.0f;
+        break;
+    case MIXER_VALUE_COMPRESSOR:
+        // No block for "Off"
+        setBlocks(value, 6, state.compressorType - 1, state.compressorType - 1);
+        value.lit = value.lit && state.compressorType != 0;
+        break;
+    case MIXER_VALUE_MIDI_CHANNEL:
+        if (synthState_->mixerState_.MPE_inst1_ > 0 && timbre == 0) {
+            const int max = synthState_->getTimbre(timbre)->getEngineMaxVoices();
+            const int last = 1 + state.numberOfVoices;
+            setBlocks(value, 16, 0, (last > max ? max : last) - 1);
+        } else if (state.midiChannel == 0) {
+            setBlocks(value, 16, 0, 15);
+        } else {
+            setBlocks(value, 16, state.midiChannel - 1, state.midiChannel - 1);
+        }
+        break;
+    case MIXER_VALUE_OUT:
+        setJacks(value, state.out);
+        break;
+    case MIXER_VALUE_MIDI_FIRST_NOTE:
+    case MIXER_VALUE_MIDI_LAST_NOTE:
+        value.picture = MIXER_PICTURE_RANGE;
+        value.first = (int8_t)state.firstNote;
+        value.last = (int8_t)state.lastNote;
+        value.amount = type == MIXER_VALUE_MIDI_FIRST_NOTE ? state.firstNote : state.lastNote;
+        break;
+    case MIXER_VALUE_SCALA_ENABLE:
+        value.picture = MIXER_PICTURE_SWITCH;
+        value.lit = value.lit && state.scalaEnable;
+        break;
+    case MIXER_VALUE_INSTRUMENT_COLOR:
+        value.picture = MIXER_PICTURE_COLOR;
+        break;
+    default:
+        break;
+    }
+
     // Scale file names are in the small font, and what the large one would draw
     // out of the box: its last letter is wider than its step.
-    const bool small = (type == MIXER_VALUE_SCALA_SCALE && synthState_->mixerState_.instrumentState_[timbre].scalaEnable) ||
-                       getLength(value) * Font_Large.stepX >= EDIT_BOX_W;
-    const int height = small ? Font_Small.height : Font_Large.height;
-    const int width = getLength(value) * (small ? Font_Small.stepX : Font_Large.stepX);
-    const int x = EDIT_BOX_X + (EDIT_BOX_W - width) / 2;
-    const int y = top + (EDIT_BOX_H - height) / 2;
-    const TFT_COLOR background = mixerTheme.valueBox;
-    tft_->fillArea(EDIT_BOX_X, top, EDIT_BOX_W, y - top, background);
-    tft_->fillArea(EDIT_BOX_X, y + height, EDIT_BOX_W, top + EDIT_BOX_H - y - height, background);
-    tft_->fillArea(EDIT_BOX_X, y, x - EDIT_BOX_X, height, background);
-    tft_->fillArea(x + width, y, EDIT_BOX_X + EDIT_BOX_W - x - width, height, background);
-    tft_->setCharBackgroundColor(background);
-    tft_->setCharColor(getValueColor(timbre, isValueInactive(timbre, type), warning));
-    tft_->setCursorInPixel(x, y);
-    if (small) {
-        tft_->printSmallChars(value);
-    } else {
-        tft_->print(value);
-    }
+    value.small = (type == MIXER_VALUE_SCALA_SCALE && state.scalaEnable) || getLength(value.text) * Font_Large.stepX >= EDIT_BOX_W;
+    value.textColor = getValueColor(timbre, !value.lit, warning);
+    mixerPictures.draw(tft_, timbre, EDIT_BOX_X, EDIT_ROW_Y + timbre * EDIT_ROW_H + EDIT_BOX_DY, value);
 }
 
 // Just below the row of the instrument, or just above the last three.
@@ -973,7 +1010,7 @@ void ScreenMixer::drawEditRow(int timbre, int currentTimbre) {
 
     Rect meterRect;
     if (getMeterGeometry(timbre, meterRect)) {
-        drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false);
+        drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false, true);
     }
     if (selected) {
         drawSelectedFrame(timbre, y, EDIT_ROW_H);
@@ -989,9 +1026,9 @@ void ScreenMixer::drawHeaderTitle(const char* title) {
     const int titleX = 236 - getLength(title) * Font_Small.stepX;
     const int nameX = 2 + 4 * Font_Large.stepX;
 
-    tft_->fillArea(nameX, 0, 240 - nameX, 21, mixerTheme.headerBackground);
-    tft_->setCharBackgroundColor(mixerTheme.headerBackground);
-    tft_->setCharColor(mixerTheme.headerMixPreset);
+    tft_->fillArea(nameX, 0, 240 - nameX, TFT_HEADER_BAR_HEIGHT, COLOR_BUTTON);
+    tft_->setCharBackgroundColor(COLOR_BUTTON);
+    tft_->setCharColor(COLOR_WHITE);
     tft_->setCursorInPixel(nameX, 2);
     const char* mixName = synthState_->mixerState_.mixName_;
     const int room = (titleX - 2 - nameX) / Font_Large.stepX;
@@ -1124,7 +1161,7 @@ void ScreenMixer::drawMixOpenRow(int timbre) {
 
     Rect meterRect;
     if (getMeterGeometry(timbre, meterRect)) {
-        drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false);
+        drawTimbreMeter(tft_, synthState_, timbre, meterRect, MeterColors{}, false, true);
     }
 }
 
@@ -1145,33 +1182,13 @@ void ScreenMixer::drawMixCellValue(int cell) {
 void ScreenMixer::drawMixCell(int cell) {
     const int x = MIX_CELL_X + (cell % 3) * MIX_CELL_DX;
     const int y = getMixCellY(cell);
-    tft_->fillArea(x - 1, y - 3, MIX_CELL_W + 2, MIX_CELL_H, mixerTheme.valueBox);
+    tft_->fillArea(x - 1, y - 3, MIX_CELL_W + 2, MIX_CELL_H - 1, mixerTheme.valueBox);
+    tft_->fillArea(x - 1, y - 3 + MIX_CELL_H - 1, MIX_CELL_W + 2, 1, mixerTheme.valueBoxEdge);
     if (mixCells[getMixState()][cell] == nullptr) {
         return;
     }
     drawMixCellName(cell);
     drawMixCellValue(cell);
-}
-
-// Paints the box around a centred text and places the cursor. Only the margins
-// are filled: erasing under the text would flicker.
-void ScreenMixer::setValueCursor(int timbre, int textWidth, int textHeight) {
-    const int boxHeight = EDIT_BOX_H;
-    const int top = EDIT_ROW_Y + timbre * EDIT_ROW_H + EDIT_BOX_DY;
-    const int width = textWidth < EDIT_BOX_W ? textWidth : EDIT_BOX_W;
-    const int x = EDIT_BOX_X + (EDIT_BOX_W - width) / 2;
-    const int y = top + (boxHeight - textHeight) / 2;
-
-    tft_->fillArea(EDIT_BOX_X, top, EDIT_BOX_W, y - top, valueBoxColor_);
-    tft_->fillArea(EDIT_BOX_X, y + textHeight, EDIT_BOX_W, top + boxHeight - y - textHeight, valueBoxColor_);
-    if (x > EDIT_BOX_X) {
-        tft_->fillArea(EDIT_BOX_X, y, x - EDIT_BOX_X, textHeight, valueBoxColor_);
-    }
-    if (x + width < EDIT_BOX_X + EDIT_BOX_W) {
-        tft_->fillArea(x + width, y, EDIT_BOX_X + EDIT_BOX_W - x - width, textHeight, valueBoxColor_);
-    }
-    tft_->setCharBackgroundColor(valueBoxColor_);
-    tft_->setCursorInPixel(x, y);
 }
 
 // Instrument without voice, or a value that does not apply to it.
@@ -1193,68 +1210,59 @@ bool ScreenMixer::isValueInactive(int timbre, int valueType) {
     }
 }
 
-void ScreenMixer::displayMixerValueInteger(int timbre, int value) {
-    setValueCursor(timbre, intChars(value) * Font_Large.stepX, Font_Large.height);
-    tft_->print(value);
-}
-
-void ScreenMixer::displayMixerValue(int timbre) {
+void ScreenMixer::displayMixerValue(int row) {
     if (isRowPage()) {
-        drawEditRowValue(timbre);
+        drawEditRowValue(row);
         return;
     }
 
     const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[synthState_->fullState_.mixerCurrentEdit];
-    const int globalSettingPage = synthState_->fullState_.buttonState[BUTTONID_MIXER_GLOBAL];
-    if (timbre >= numberOfGlobalSettings[globalSettingPage]) {
+    const int page = synthState_->fullState_.buttonState[BUTTONID_MIXER_GLOBAL];
+    if (row >= numberOfGlobalSettings[page]) {
         return;
     }
-    const uint8_t mixerValueType = currentButton->state[globalSettingPage]->mixerValueType;
-    const Pfm3MixerButtonStateParam* buttonStateParam = &globalSettings[globalSettingPage][timbre];
-    void* valueP = getValuePointer(mixerValueType, timbre);
-    valueBoxColor_ = mixerTheme.valueBox;
+    const uint8_t type = currentButton->state[page]->mixerValueType;
+    const Pfm3MixerButtonStateParam& param = globalSettings[page][row];
+    const void* valueP = getValuePointer(type, row);
 
-    switch (buttonStateParam->displayType) {
-    case DISPLAY_TYPE_INT:
-        displayMixerValueInteger(timbre, (*((int8_t*)valueP)));
-        break;
-    case DISPLAY_TYPE_STRINGS: {
-        const char* label = buttonStateParam->valueName[(int)(*((uint8_t*)valueP))];
-        int len = getLength(label);
+    MixerValue value = {};
+    value.color = mixerTheme.valueTitle;
+    value.lit = true;
+    value.picture = MIXER_PICTURE_BAR;
 
-        setValueCursor(timbre, len * Font_Large.stepX, Font_Large.height);
-        tft_->print(label, 7);
-        break;
-    }
-    case DISPLAY_TYPE_FLOAT: {
-        float toDisplay = *((float*)valueP);
-        setValueCursor(timbre, floatChars(toDisplay) * Font_Large.stepX, Font_Large.height);
-        tft_->print(toDisplay);
-        break;
-    }
-    case DISPLAY_TYPE_PERCENT: {
-        int percent = (int)(*((float*)valueP) * 100.0f + 0.5f);
-        char buf[8];
-        int n = 0;
-        if (percent >= 100) {
-            buf[n++] = '1';
-            buf[n++] = '0';
-            buf[n++] = '0';
-        } else if (percent >= 10) {
-            buf[n++] = (char)('0' + percent / 10);
-            buf[n++] = (char)('0' + percent % 10);
+    if (param.displayType == DISPLAY_TYPE_STRINGS) {
+        const int choice = *((const uint8_t*)valueP);
+        const int count = (int)param.numberOfValues;
+        copyTrimmed(value.text, param.valueName[choice]);
+        if (param.valueName == enableNames) {
+            value.picture = MIXER_PICTURE_SWITCH;
+            value.lit = choice != 0;
+#ifdef REVERB_ENABLED
+        } else if (param.valueName == reverbOutput) {
+            setJacks(value, choice * 3 + 1);
+        } else if (param.valueName == reverbPresets) {
+            setBlocks(value, count, choice, choice);
+#endif
         } else {
-            buf[n++] = (char)('0' + percent);
+            // The first choice is "Off", "No" or "None".
+            setBlocks(value, count - 1, choice - 1, choice - 1);
+            value.lit = choice != 0;
         }
-        buf[n++] = '%';
-        buf[n] = 0;
-        setValueCursor(timbre, n * Font_Large.stepX, Font_Large.height);
-        tft_->print(buf);
-        break;
+    } else if (param.displayType == DISPLAY_TYPE_INT) {
+        const int number = *((const int8_t*)valueP);
+        appendNumber(value.text, number);
+        value.amount = (number - param.minValue) / (param.maxValue - param.minValue);
+    } else {
+        const float number = *((const float*)valueP);
+        formatFloat(value.text, number);
+        value.amount = (number - param.minValue) / (param.maxValue - param.minValue);
+        if (valueP == &synthState_->mixerState_.tuning_) {
+            value.picture = MIXER_PICTURE_CENTER;
+            value.amount = value.amount * 2.0f - 1.0f;
+        }
     }
-    default:
-        break;
-    }
+    value.textColor = getValueColor(row, !value.lit, false);
+    mixerPictures.draw(tft_, row, EDIT_BOX_X, EDIT_ROW_Y + row * EDIT_ROW_H + EDIT_BOX_DY, value);
 }
 
 void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int& endRefreshStatus) {
@@ -1271,10 +1279,10 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
         logoTicks_ = 0;
         tft_->pauseRefresh();
         tft_->clear(mixerTheme.screenBackground);
-        tft_->fillArea(0, 0, 240, 21, mixerTheme.headerBackground);
+        tft_->drawHeader(mixerTheme.buttonColor);
         tft_->setCursorInPixel(2, 2);
-        tft_->print("MIX ", mixerTheme.headerMixTitle, mixerTheme.headerBackground);
-        tft_->print(synthState_->mixerState_.mixName_, mixerTheme.headerMixPreset, mixerTheme.headerBackground);
+        tft_->print("MIX ", mixerTheme.buttonColor, COLOR_BUTTON);
+        tft_->print(synthState_->mixerState_.mixName_, COLOR_WHITE, COLOR_BUTTON);
         break;
     case 19:
     case 18:
@@ -1319,7 +1327,6 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
         if (isMixPage()) {
             drawMixCell(12 - refreshStatus);
         } else if (isGlobalPage()) {
-            tft_->setCharColor(mixerTheme.valueText);
             displayMixerValue(12 - refreshStatus);
         }
         break;
@@ -1348,13 +1355,10 @@ void ScreenMixer::refreshMixerByStep(int currentTimbre, int& refreshStatus, int&
 
         const Pfm3MixerButton* currentButton = mixerMenu.mixerButton[button];
 
-        bool isActive = synthState_->fullState_.mixerCurrentEdit == button;
-        uint8_t activeState = isActive ? synthState_->fullState_.buttonState[BUTTONID_MIXER_FIRST_BUTTON + button] + 1 : 0;
-        TFT_COLOR buttonBackground = isActive ? mixerTheme.buttonBackground : mixerTheme.buttonBackgroundInactive;
+        const ButtonType type = synthState_->fullState_.mixerCurrentEdit == button ? BUTTON_TYPE_TAB_SELECTED : BUTTON_TYPE_TAB;
+        const uint8_t state = synthState_->fullState_.buttonState[BUTTONID_MIXER_FIRST_BUTTON + button];
 
-        tft_->drawButton(currentButton->buttonLabel, 270, 29, button, currentButton->numberOfStates, activeState, buttonBackground,
-                         mixerTheme.buttonText, mixerTheme.buttonTextInactive, mixerTheme.buttonIndicatorActive,
-                         mixerTheme.buttonIndicatorInactive);
+        tft_->drawButton(button, type, currentButton->buttonLabel, mixerTheme.buttonColor, currentButton->numberOfStates, state);
 
         break;
     }
@@ -1490,7 +1494,11 @@ void ScreenMixer::refreshAllRows() {
 }
 
 void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldValue, float newValue, int& refreshStatus) {
-    if (mixerValue == MIXER_VALUE_INSTRUMENT_COLOR && oldValue != newValue) {
+    // At a limit
+    if (oldValue == newValue) {
+        return;
+    }
+    if (mixerValue == MIXER_VALUE_INSTRUMENT_COLOR) {
         const uint8_t color = synthState_->mixerState_.instrumentState_[timbre].color;
         tft_->setPaletteColor(COLOR_INSTRUMENT_1 + timbre, instrumentColors[color].screen);
         synthState_->updateInstrumentLeds();
@@ -1499,7 +1507,7 @@ void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldVal
             drawSelectedFrame(timbre, EDIT_ROW_Y + timbre * EDIT_ROW_H, EDIT_ROW_H);
         }
     }
-    if (mixerValue == MIXER_VALUE_ENGINE && oldValue != newValue) {
+    if (mixerValue == MIXER_VALUE_ENGINE) {
         synthState_->fullState_.mainPage = -1;
         // Redraw this row so the engine magic follows the new engine. A refresh
         // in flight keeps the rows it still has to draw.
@@ -1521,7 +1529,7 @@ void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldVal
         }
         for (int cell = 0; cell < 6; cell++) {
             if (mixCells[getMixState()][cell] != nullptr && mixCells[getMixState()][cell]->mixerValueType == mixerValue) {
-                valueChangedCounter_[cell] = oldValue != newValue ? MIXER_CHANGED_TICKS : MIXER_CHANGED_TICKS + 1;
+                valueChangedCounter_[cell] = MIXER_CHANGED_TICKS;
                 drawMixCellValue(cell);
             }
         }
@@ -1533,18 +1541,11 @@ void ScreenMixer::newMixerValue(uint8_t mixerValue, uint8_t timbre, float oldVal
         }
         return;
     }
-    if (isRowPage()) {
-        valueChangedCounter_[timbre] = oldValue != newValue ? MIXER_CHANGED_TICKS : MIXER_CHANGED_TICKS + 1;
-        drawEditRowValue(timbre);
-        return;
-    }
-    if (oldValue != newValue) {
-        tft_->setCharColor(COLOR_YELLOW);
-    } else {
-        tft_->setCharColor(COLOR_RED);
-    }
     valueChangedCounter_[timbre] = MIXER_CHANGED_TICKS;
     displayMixerValue(timbre);
+    if (isRowPage()) {
+        return;
+    }
 
     // Did we change the Reverb Preset
     if (reverbParamVisible_) {
@@ -1600,7 +1601,6 @@ void ScreenMixer::slowTick() {
                 if (isMixPage()) {
                     drawMixCellValue(timbre);
                 } else {
-                    tft_->setCharColor(COLOR_WHITE);
                     displayMixerValue(timbre);
                 }
             }

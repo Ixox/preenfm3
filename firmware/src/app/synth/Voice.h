@@ -32,6 +32,7 @@ class Voice {
     friend class FminiEngine;
     friend class PreenSampEngine;
     friend class Jp8000Engine;
+    friend class PreenWaveEngine;
 
 public:
     Voice();
@@ -41,6 +42,7 @@ public:
     void emptyBuffer();
     void fxAfterBlock(float matrixFilterFrequency, float matrixFilterParam2, float matrixFilterAmp);
     void setNewEffectParam(int encoder);
+    void startFxGain();
 
     bool isReleased() {
         return this->released_;

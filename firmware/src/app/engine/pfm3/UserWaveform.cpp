@@ -26,6 +26,7 @@ extern char lineBuffer[1024];
 extern char* oscShapeNames[];
 
 #include "Pfm3DspTables.h"
+#include "Pfm3Waves.h"
 #include "UserWaveform.h"
 #include "stm32h7xx_hal.h"
 
@@ -40,7 +41,7 @@ UserWaveform::~UserWaveform() {
 }
 
 void UserWaveform::setUserWaveformSample(int index, int position, float value) {
-    if (index < 0 || index >= 6 || position < 0 || position >= 1024) {
+    if (index < 0 || index >= 6 || position < 0 || position >= WAVE_SAMPLES) {
         return;
     }
     if (value != value) {
@@ -55,16 +56,11 @@ void UserWaveform::setUserWaveformSample(int index, int position, float value) {
     userWaveform[index][position] = value;
 }
 
-void UserWaveform::finalizeUserWaveform(int index, const char name[4], int sampleCount) {
+void UserWaveform::finalizeUserWaveform(int index, const char name[4]) {
     if (index < 0 || index >= 6) {
         return;
     }
-    if (sampleCount < 1) {
-        sampleCount = 1;
-    }
-    if (sampleCount > 1024) {
-        sampleCount = 1024;
-    }
+    buildWaveLevels(index + 8);
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
     for (int i = 0; i < 4; ++i) {
@@ -73,8 +69,6 @@ void UserWaveform::finalizeUserWaveform(int index, const char name[4], int sampl
     }
     userWaveFormNames_[index][4] = 0;
     oscShapeNames[8 + index] = userWaveFormNames_[index];
-    waveTables[index + 8].max = sampleCount - 1;
-    waveTables[index + 8].precomputedValue = (float)sampleCount * waveTables[index + 8].useFreq * PREENFM_FREQUENCY_INVERSED;
     __set_PRIMASK(primask);
 }
 
@@ -82,7 +76,7 @@ bool UserWaveform::saveUserWaveform(int index) {
     if (index < 0 || index >= 6) {
         return false;
     }
-    numberOfSample_ = waveTables[index + 8].max + 1;
+    numberOfSample_ = WAVE_SAMPLES;
     char fileName[30];
     fsu_->copy_string(fileName, USERWAVEFORM_FILENAME_BIN);
     fileName[20] = (char)('1' + index);
@@ -135,6 +129,8 @@ void UserWaveform::loadUserWaveforms() {
                     }
 
                     normalize(userWaveform[f], numberOfSample_);
+                    convertUserWaveform(f, numberOfSample_);
+                    numberOfSample_ = WAVE_SAMPLES;
 
                     fsu_->copy_string(fileName, USERWAVEFORM_FILENAME_BIN);
                     fileName[20] = (char)('1' + f);
@@ -194,7 +190,6 @@ int UserWaveform::fillUserWaveFormFromTxt(int f, char* buffer, int filled, bool 
             if (numberOfSample_ < 32 || numberOfSample_ > 1024) {
                 return numberOfSampleError(f);
             }
-            waveTables[f + 8].max = (numberOfSample_ - 1);
             index += floatSize;
         }
 
@@ -270,8 +265,7 @@ void UserWaveform::loadUserWaveformFromBin(int f, const char* fileName, int file
         }
     }
 
-    waveTables[f + 8].max = numberOfSample_ - 1;
-    waveTables[f + 8].precomputedValue = (waveTables[f + 8].max + 1) * waveTables[f + 8].useFreq * PREENFM_FREQUENCY_INVERSED;
+    convertUserWaveform(f, numberOfSample_);
 }
 
 bool UserWaveform::saveUserWaveformToBin(int f, const char* fileName) {

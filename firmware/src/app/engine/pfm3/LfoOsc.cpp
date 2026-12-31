@@ -27,6 +27,7 @@ void LfoOsc::init(struct LfoParams* lfoParams, float* phase, Matrix* matrix, Sou
     this->rampInv_ = 10000000;
     this->currentRamp_ = 0;
     this->lfo_ = lfoParams;
+    valueChanged(1);
     valueChanged(3);
     this->destination_ = dest;
     this->currentRandomValue_ = 0.0f;

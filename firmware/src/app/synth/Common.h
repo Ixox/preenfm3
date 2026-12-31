@@ -30,6 +30,7 @@
 #define IMAGE_303
 #define IMAGE_JT8000
 #define IMAGE_PREENSAMP
+#define IMAGE_PREENWAVE
 #endif
 
 // Engine list used by the build (the 1 MB flash build defines its own).

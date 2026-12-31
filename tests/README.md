@@ -45,7 +45,8 @@ What must be true whatever the synth sounds like.
 
 | File | Checks |
 |---|---|
-| `engines_test.cpp` | On every engine: a note starts and stops, no stuck note after random playing, the output stays under the limiter ceiling, All Sound Off works. Also the pitch of the pitched engines, within 3 cents |
+| `engines_test.cpp` | On every engine: a note starts and stops, no stuck note after random playing, the output stays under the limiter ceiling, All Sound Off works. Also the pitch of the pitched engines, PreenWave included, within 3 cents |
+| `preenwave_test.cpp` | PreenWave: each CC and NRPN moves the right parameter and nothing else, what the encoders send, envelope times, LFO tempo, every source and target of the matrix, MPE, voice limits, random playing, presets |
 | `voices_test.cpp` | Number of voices, two timbres sharing the 20 voices, engine change. Voice stealing: which voice is taken, every engine from every other, MIDI received while the stolen voice fades, random playing on six timbres |
 | `midi_test.cpp` | Channels, running status, sustain pedal, pitch bend, All Notes Off |
 | `arp_test.cpp` | Note order and timing, latch, external clock |
@@ -141,7 +142,8 @@ rounding differences between compilers. The margins are
 this is how each test starts from a clean state. CTest does it, and runs them in
 parallel. If you start `behaviour_tests` or `sound_tests` yourself, for example in
 a debugger, always choose one test with `--test-case="..."`: with several in the
-same process, the program can hang.
+same process, the program can hang. Write a comma of the name as `\,`: alone, it
+separates two names, and no test runs.
 
 The tests are written with [doctest](../third_party/doctest/).
 

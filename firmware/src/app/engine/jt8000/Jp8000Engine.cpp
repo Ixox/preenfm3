@@ -146,11 +146,20 @@ void Jp8000Engine::noteOn(char note, char velocity) {
     }
     jpCore.noteOn(note & 0x7f, velocity & 0x7f);
     awake_ = true;
+
+    if (note <= timbre_->lowerNote_ || timbre_->lowerNoteReleased_) {
+        timbre_->lowerNote_ = note;
+        timbre_->lowerNoteReleased_ = false;
+        timbre_->lowerNoteFrequency_ = diatonicScaleFrequency[(int)note];
+    }
 }
 
 void Jp8000Engine::noteOff(char note) {
     if (timbre_ == nullptr || !ownsCore()) {
         return;
+    }
+    if (note == timbre_->lowerNote_) {
+        timbre_->lowerNoteReleased_ = true;
     }
 
     const int count = (int)timbre_->numberOfVoices_;

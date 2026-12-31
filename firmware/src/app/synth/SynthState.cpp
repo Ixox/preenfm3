@@ -67,6 +67,7 @@ SynthState::SynthState() {
     fullState_.randomizer.EnvT = 1;
     fullState_.randomizer.IM = 1;
     fullState_.randomizer.Modl = 1;
+    fullState_.randomizer.Effects = 1;
 
     // Mixer
     fullState_.mixerCurrentEdit = 0;
@@ -107,6 +108,10 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
     const bool menuUndo = (button1 == BUTTON_SWITCH_MENU || button1 == BUTTON_BACK) && button2 == BUTTON_SWITCH_5;
     if (fullState_.synthMode == SYNTH_MODE_SEQUENCER && (button1 == BUTTON_SWITCH_2 || menuUndo)) {
         displaySequencer_->twoButtonsPressed(button1, button2);
+        return;
+    }
+    if (fullState_.synthMode == SYNTH_MODE_EDITOR && button1 <= BUTTON_SWITCH_6) {
+        displayEditor_->twoButtonsPressed(button1, button2);
         return;
     }
 
@@ -197,7 +202,6 @@ bool SynthState::newRandomizerValue(int encoder, int ticks) {
         newValue = fullState_.randomizer.Oper;
         break;
     case 1:
-    case 2:
         oldValue = fullState_.randomizer.EnvT;
         fullState_.randomizer.EnvT += (ticks > 0 ? 1 : -1);
         fullState_.randomizer.EnvT = fullState_.randomizer.EnvT > 3 ? 3 : fullState_.randomizer.EnvT;
@@ -212,12 +216,18 @@ bool SynthState::newRandomizerValue(int encoder, int ticks) {
         newValue = fullState_.randomizer.IM;
         break;
     case 4:
-    case 5:
         oldValue = fullState_.randomizer.Modl;
         fullState_.randomizer.Modl += (ticks > 0 ? 1 : -1);
         fullState_.randomizer.Modl = fullState_.randomizer.Modl > 3 ? 3 : fullState_.randomizer.Modl;
         fullState_.randomizer.Modl = fullState_.randomizer.Modl < 0 ? 0 : fullState_.randomizer.Modl;
         newValue = fullState_.randomizer.Modl;
+        break;
+    case 5:
+        oldValue = fullState_.randomizer.Effects;
+        fullState_.randomizer.Effects += (ticks > 0 ? 1 : -1);
+        fullState_.randomizer.Effects = fullState_.randomizer.Effects > 3 ? 3 : fullState_.randomizer.Effects;
+        fullState_.randomizer.Effects = fullState_.randomizer.Effects < 0 ? 0 : fullState_.randomizer.Effects;
+        newValue = fullState_.randomizer.Effects;
         break;
     }
     return newValue != oldValue;
@@ -446,6 +456,23 @@ void SynthState::buttonLongPressed(int button) {
     }
 }
 
+bool SynthState::buttonHeld(int button) {
+    switch (fullState_.synthMode) {
+    case SYNTH_MODE_SEQUENCER:
+        return displaySequencer_->buttonHeld(button);
+    case SYNTH_MODE_EDITOR:
+        return displayEditor_->buttonHeld(button);
+    default:
+        return false;
+    }
+}
+
+// To every screen: the mode can change while the button is held.
+void SynthState::buttonReleased(int button) {
+    displaySequencer_->buttonReleased(button);
+    displayEditor_->buttonReleased(button);
+}
+
 void SynthState::buttonPressed(int button) {
     if (button == BUTTON_BACK) {
         if (fullState_.synthMode == SYNTH_MODE_EDITOR) {
@@ -502,6 +529,9 @@ void SynthState::buttonPressed(int button) {
                 break;
             case MENU_PRESET:
                 fullState_.previousChoice = fullState_.previousMenuChoice.preset;
+                break;
+            case MENU_PRESET_RANDOM:
+                fullState_.previousChoice = fullState_.previousMenuChoice.random;
                 break;
             case MENU_SEQUENCER:
                 fullState_.previousChoice = fullState_.previousMenuChoice.sequencer;
@@ -626,6 +656,7 @@ void SynthState::slowTick() {
 void SynthState::randomizePreset() {
     timbres_[currentTimbre_].randomizePreset(fullState_.randomizer.Oper, fullState_.randomizer.EnvT, fullState_.randomizer.IM,
                                              fullState_.randomizer.Modl);
+    timbres_[currentTimbre_].randomizeEffects(fullState_.randomizer.Effects);
 }
 
 Timbre* SynthState::getTimbre(int timbre) {

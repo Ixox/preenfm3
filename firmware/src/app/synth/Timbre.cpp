@@ -18,6 +18,7 @@
 #include "Timbre.h"
 #include "MidiControlChange.h"
 #include "Pfm3Param.h"
+#include "RandomTools.h"
 #include "SynthEngineFactory.h"
 #include "SynthState.h"
 #include "Voice.h"
@@ -166,6 +167,20 @@ int Timbre::getArpeggiatorPatternLength() const {
     if (pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT)
         return arpPresetLength(arpAdvancedGetEuclideanSeed(sharedParams().arpAdvanced));
     return arpAdvancedGetUserLength(sharedParams().arpAdvanced, pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT);
+}
+
+int Timbre::getArpeggiatorStep() const {
+    if (sharedParams().engineArp1.clock == CLOCK_OFF || !running_ || note_stack_.size() == 0) {
+        return -1;
+    }
+    // Tick() moves the mask to the next step as soon as one is played.
+    const uint32_t next = bitmask_;
+    const int length = getArpeggiatorPatternLength();
+    int step = 0;
+    while (step < length && (next >> step & 1u) == 0) {
+        step++;
+    }
+    return step == 0 || step >= length ? length - 1 : step - 1;
 }
 
 int Timbre::getArpeggiatorStepMode() const {
@@ -1307,6 +1322,55 @@ void Timbre::setArpUserPattern(int index, arp_pattern_t pattern) {
         return;
     }
     sharedParams().engineArpUserPatterns.patterns[index] = pattern;
+}
+
+void Timbre::randomizeEffects(int effectRandom) {
+    if (effectRandom <= 0) {
+        return;
+    }
+    TimbreSharedParams& shared = sharedParams();
+
+    static const uint8_t softTypes[] = {FILTER2_CHORUS, FILTER2_DIMENSION, FILTER2_WIDE, FILTER2_DOUBLER};
+    static const uint8_t mediumTypes[] = {FILTER2_CHORUS, FILTER2_DIMENSION, FILTER2_WIDE,     FILTER2_DOUBLER,
+                                          FILTER2_FLANGE, FILTER2_TRIPLER,   FILTER2_PINGPONG, FILTER2_DIFFUSER};
+    switch (effectRandom) {
+    case 1:
+        shared.effect2.type = softTypes[getRandomInt(sizeof(softTypes))];
+        shared.effect2.param1 = getRandomFloat(0.1f, 0.4f);
+        shared.effect2.param2 = getRandomFloat(0.1f, 0.4f);
+        shared.effect2.param3 = getRandomFloat(0.2f, 0.4f);
+        shared.reverbSend = getRandomFloat(0.0f, 0.2f);
+        shared.effect1.type = FILTER_OFF;
+        shared.effect1.param3 = 1.0f;
+        return;
+    case 2:
+        shared.effect2.type = mediumTypes[getRandomInt(sizeof(mediumTypes))];
+        shared.effect2.param1 = getRandomFloat(0.1f, 0.7f);
+        shared.effect2.param2 = getRandomFloat(0.1f, 0.6f);
+        shared.effect2.param3 = getRandomFloat(0.3f, 0.6f);
+        shared.reverbSend = getRandomFloat(0.1f, 0.4f);
+        break;
+    default:
+        shared.effect2.type = getRandomBetween(FILTER2_FLANGE, FILTER2_LAST - 1);
+        shared.effect2.param1 = getRandomFloat(0.0f, 1.0f);
+        shared.effect2.param2 = getRandomFloat(0.2f, 0.7f);
+        shared.effect2.param3 = getRandomFloat(0.4f, 0.7f);
+        shared.reverbSend = getRandomFloat(0.1f, 0.8f);
+        break;
+    }
+
+    // One time out of 3 (medium) or 2 (high). The ranges keep the sound audible.
+    if (getRandomInt(effectRandom == 2 ? 3 : 2) != 0) {
+        shared.effect1.type = FILTER_OFF;
+        shared.effect1.param3 = 1.0f;
+        return;
+    }
+    const int type = getRandomBetween(FILTER_LP, FILTER_CRUSHER);
+    shared.effect1.type = type;
+    const bool lowCut = type == FILTER_HP || type == FILTER_BP;
+    shared.effect1.param1 = lowCut ? getRandomFloat(0.15f, 0.35f) : getRandomFloat(0.4f, 0.8f);
+    shared.effect1.param2 = effectRandom == 2 ? getRandomFloat(0.2f, 0.5f) : getRandomFloat(0.4f, 0.8f);
+    shared.effect1.param3 = type == FILTER_HP ? 0.8f : 0.6f;
 }
 
 void Timbre::setNewEffectParam(int encoder) {

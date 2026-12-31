@@ -40,9 +40,7 @@ public:
     EditorParamPage();
 
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
-    void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                            const struct EditorPageButton* page) override;
-    void displayParamValueImpl(int encoder, bool changed) override;
+    void readParamCell(int encoder, ParamCell& cell) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void slowTick() override;
     void encoderTurned(int encoder, int ticks) override;
@@ -61,13 +59,11 @@ public:
 
 protected:
     void encoderTurnedForCustom(int encoder, const EditorSlot& slot, int ticks);
-    void displayCustomValue(int encoder, const EditorSlot& slot);
+    void readCustomCell(const EditorSlot& slot, ParamCell& cell) const;
     void getArpStepDisplay(int index, bool factory, uint16_t& mask, uint16_t& accent, int& length, int modes[16]) const;
     bool isInArpPatternPage() const;
     bool copyArpUserPattern();
     bool pasteArpUserPattern();
-    void queueArpStepsBg();
-    void queueArpStepsBg(const ArpBgUpdate& update);
     void notifyCommonChanged(CommonParamId cid, float oldValue);
     // Current arp pattern, read from TimbreSharedParams (the owner).
     int arpPatternIndex() const;
@@ -81,11 +77,10 @@ protected:
      * `ticks` is narrowed for string parameters, hence the reference.
      */
     static bool computeTicks(const ParamDesc& desc, const ParamUiDesc& ui, float maxValue, float value, int& ticks, float& newValue);
-    virtual void updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue,
-                                                 float newFloatValue);
-    void resetHideParams();
+    static const char* longName(const char* name);
+    void readValue(const EditorParamInfo& info, float value, ParamCell& cell) const;
+    void readPlayMode(int mode, ParamCell& cell) const;
 
-    bool hideParam_[NUMBER_OF_ENCODERS];
     char patternSelect_;
     arp_pattern_t arpPatternBuffer_;
     uint8_t arpStepModesBuffer_[16];

@@ -36,6 +36,14 @@ public:
     const EditorTheme& getTheme() const override;
     const struct EditorMenu* getEngineMenu(int page) const override;
     const struct EditorMenu* getCommonMenu(int commonPage) const;
+    void refreshOscilloBG() override;
+    void mainLoopTask() override;
+
+private:
+    // Steps of the arpeggiator, or effects. All the engines use these pictures.
+    void showPicture(bool force);
+
+    uint32_t pictureMillis_ = 0;
 };
 
 #endif

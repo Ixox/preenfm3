@@ -2,11 +2,9 @@
 """Regenerate preenFM3 fonts from a TTF/OTF.
 
 Targets (one is required):
-  -l      large font (FontLarge)
-  -m      medium font (FontLarge, 10x16)
+  -l      large font (FontLarge, 10x16)
   -s      small font (FontSmall)
-  -d      segment digits (segmentFont)
-  -all    large, small and digit
+  -all    large and small
 
 Content (optional, default = all characters):
   -n      regenerate only 0-9 . + - * / (other glyphs kept)
@@ -20,10 +18,10 @@ line.
 Examples:
   scripts/generate_font.py -s --font scripts/fonts/RobotoMono-Light.ttf
   scripts/generate_font.py -all --font scripts/fonts/DroidSansMono-Regular.ttf
-  scripts/generate_font.py -d --font scripts/fonts/RobotoMono-Regular.ttf --threshold 80
-  scripts/generate_font.py -m -n --font scripts/fonts/RobotoMono-Light.ttf
-  scripts/generate_font.py -m -a --font scripts/fonts/RobotoMono-Light.ttf
-  scripts/generate_font.py -m --font /usr/share/fonts/misc/ter-u18b.otb
+  scripts/generate_font.py -l --font scripts/fonts/RobotoMono-Regular.ttf --threshold 80
+  scripts/generate_font.py -l -n --font scripts/fonts/RobotoMono-Light.ttf
+  scripts/generate_font.py -l -a --font scripts/fonts/RobotoMono-Light.ttf
+  scripts/generate_font.py -l --font /usr/share/fonts/misc/ter-u18b.otb
   scripts/generate_font.py -s --font /usr/share/fonts/misc/ter-u14n.otb
 
 Terminus is a bitmap font: "size" in the font-params line must be its real
@@ -59,26 +57,6 @@ SPECS = {
         "def": "FontDef Font_Large",
         "decl": "static const uint16_t FontLarge[] = {",
         "data": "FontLarge",
-        "width": 11,
-        "height": 18,
-        "count": 116,
-        "stepX": 11,
-        "stepY": 20,
-        "size": 18,
-        "xoff": 1,
-        "baseline": 14,
-        "shift": 5,
-        "ascii_count": 95,
-        "kind": "row16",
-        "title": "Big font ASCII glyphs",
-        "custom_note": "Custom glyphs 127..147 are original preenFM3 glyphs.",
-    },
-    "medium": {
-        "file": os.path.join("third_party", "fonts", "font_large.c"),
-        "array": "FontLarge",
-        "def": "FontDef Font_Large",
-        "decl": "static const uint16_t FontLarge[] = {",
-        "data": "FontLarge",
         "width": 10,
         "height": 16,
         "count": 101,
@@ -89,7 +67,6 @@ SPECS = {
         "baseline": 13,
         "shift": 6,
         "ascii_count": 95,
-        "kind": "row16",
         "title": "Big font ASCII glyphs",
         "custom_note": "Custom glyphs 127..132 are original preenFM3 glyphs.",
     },
@@ -109,28 +86,8 @@ SPECS = {
         "baseline": 10,
         "shift": 8,
         "ascii_count": 95,
-        "kind": "row16",
         "title": "Small font ASCII glyphs",
         "custom_note": "Custom glyph 127 is an original preenFM3 glyph.",
-    },
-    "digit": {
-        "file": os.path.join("third_party", "fonts", "font_digit.c"),
-        "array": "segmentFont",
-        "def": "FontDef Font_digit",
-        "decl": "const uint8_t segmentFont[] = {",
-        "data": "segmentFont",
-        "width": 5,
-        "height": 9,
-        "count": 12,
-        "stepX": 11,
-        "stepY": 9,
-        "size": 9,
-        "xoff": 0,
-        "baseline": 7,
-        "ascii_count": 10,
-        "kind": "digit",
-        "title": "Segment digit glyphs",
-        "custom_note": None,
     },
 }
 
@@ -153,7 +110,7 @@ ATTRIBUTIONS = {
     ],
 }
 
-TOKEN_RE = re.compile(r"0[xX][0-9A-Fa-f]+|0[bB][01]+")
+TOKEN_RE = re.compile(r"0[xX][0-9A-Fa-f]+")
 
 
 def font_label(font_path):
@@ -183,9 +140,8 @@ def format_params(cfg):
         "size=%d" % cfg["size"],
         "xoff=%d" % cfg["xoff"],
         "baseline=%d" % cfg["baseline"],
+        "shift=%d" % cfg["shift"],
     ]
-    if cfg["kind"] == "row16":
-        parts.append("shift=%d" % cfg["shift"])
     return "// font-params: " + " ".join(parts)
 
 
@@ -227,20 +183,7 @@ def parse_glyphs(body, height):
 
 
 def format_glyph(glyph, comment, cfg):
-    if cfg["kind"] == "digit":
-        lines = []
-        if comment:
-            lines.append("    // " + comment)
-        for row in glyph:
-            lines.append("    0b%08b," % row)
-        return "\n".join(lines)
-
-    if cfg["height"] == 18:
-        first = ", ".join("0x%04X" % value for value in glyph[:12])
-        second = ", ".join("0x%04X" % value for value in glyph[12:])
-        line = "    %s,\n    %s," % (first, second)
-    else:
-        line = "    " + ", ".join("0x%04X" % value for value in glyph) + ","
+    line = "    " + ", ".join("0x%04X" % value for value in glyph) + ","
     if comment:
         line += " // " + comment
     return line
@@ -266,27 +209,6 @@ def rasterize(font, cfg, lut, codes):
     glyphs = {}
     width = cfg["width"]
     height = cfg["height"]
-
-    if cfg["kind"] == "digit":
-        for digit in range(10):
-            img = Image.new("L", (width, height), 0)
-            ImageDraw.Draw(img).text(
-                (cfg["xoff"], cfg["baseline"]),
-                chr(ord("0") + digit),
-                font=font,
-                fill=255,
-                anchor="ls",
-            )
-            data = img.point(lut).tobytes()
-            rows = []
-            for y in range(height):
-                row = 0
-                for x in range(width):
-                    if data[y * width + x]:
-                        row |= 1 << (7 - x)
-                rows.append(row)
-            glyphs[digit] = rows
-        return glyphs
 
     for code in codes:
         img = Image.new("L", (width, height), 0)
@@ -371,23 +293,15 @@ def process_target(target, font_path, threshold, rebuild=False, mode="both"):
         if len(old_glyphs) < custom_count:
             sys.exit("%s: not enough glyphs to preserve" % target)
 
-    # Which codes to rasterise. The digit font has no letter/number split.
-    if cfg["kind"] == "digit":
-        codes = list(range(10))
-    else:
-        codes = selected_codes(mode)
+    codes = selected_codes(mode)
 
     lut = [255 if value >= threshold else 0 for value in range(256)]
     font = ImageFont.truetype(font_path, cfg["size"])
     generated = rasterize(font, cfg, lut, codes)
 
     # Build the full glyph block in order, regenerating only `codes` and
-    # preserving every other glyph from the existing array. The digit font is
-    # keyed by index (0..9); row16 fonts by ASCII code.
-    if cfg["kind"] == "digit":
-        keys = list(range(cfg["ascii_count"]))
-    else:
-        keys = list(range(ASCII_START, ASCII_START + cfg["ascii_count"]))
+    # preserving every other glyph from the existing array.
+    keys = list(range(ASCII_START, ASCII_START + cfg["ascii_count"]))
     ascii_glyphs = []
     ascii_comments = []
     for idx, key in enumerate(keys):
@@ -455,15 +369,11 @@ def build_parser():
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
-        "-l", "--large", action="store_true", help="large font (FontLarge)"
-    )
-    group.add_argument(
-        "-m", "--medium", action="store_true", help="medium font (FontLarge 10x16)"
+        "-l", "--large", action="store_true", help="large font (FontLarge 10x16)"
     )
     group.add_argument("-s", "--small", action="store_true", help="small font")
-    group.add_argument("-d", "--digit", action="store_true", help="segment digits")
     group.add_argument(
-        "-all", "--all", dest="all", action="store_true", help="all three fonts"
+        "-all", "--all", dest="all", action="store_true", help="large and small fonts"
     )
     parser.add_argument(
         "--rebuild",
@@ -507,7 +417,7 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     if (
-        not (args.large or args.medium or args.small or args.digit or args.all)
+        not (args.large or args.small or args.all)
         or not args.font
     ):
         parser.print_help()
@@ -516,13 +426,9 @@ def main():
         parser.error("--threshold must be between 1 and 255")
 
     if args.all:
-        targets = ["large", "small", "digit"]
-    elif args.medium:
-        targets = ["medium"]
+        targets = ["large", "small"]
     elif args.small:
         targets = ["small"]
-    elif args.digit:
-        targets = ["digit"]
     else:
         targets = ["large"]
 

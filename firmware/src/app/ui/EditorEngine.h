@@ -22,6 +22,7 @@
 
 #include "Common.h"
 #include "FirmwareTftDisplay.h"
+#include "ParamCell.h"
 #include "ScreenTypes.h"
 #include "engine/pfm3/Pfm3Param.h"
 
@@ -33,37 +34,23 @@ struct EditorTheme {
     TFT_COLOR pageLabelColor = COLOR_CYAN_LIGHT;
     TFT_COLOR pageLabelBackground = COLOR_NONE;
     // Editor layout (pixels), tuned for the 10x16 font.
-    int16_t paramX = 8;                    // header + param left edge
-    int16_t paramY = 32;                   // header title top
-    int16_t paramHeaderBottomPadding = 12; // header -> row 1
-    int16_t paramCellSpaceX = 84;          // between params in a row
-    int16_t paramCellSpaceY = 44;          // row1 name -> row2 name
-    int16_t paramNameValueDy = 20;         // name -> value within a param
-    TFT_COLOR buttonBackground = COLOR_BLUE_DARK;
-    TFT_COLOR buttonBackgroundInactive = COLOR_BLUE_DARK;
-    TFT_COLOR buttonText = COLOR_WHITE;
-    TFT_COLOR buttonTextInactive = COLOR_GRAY;
-    TFT_COLOR buttonIndicatorActive = COLOR_WHITE;
-    TFT_COLOR buttonIndicatorInactive = COLOR_GRAY;
+    int16_t paramX = 8;  // header left edge
+    int16_t paramY = 32; // header title top
+    TFT_COLOR buttonColor = COLOR_CYAN; // Buttons and header. The darker shades are made from it
     TFT_COLOR titleTextColor = COLOR_BLUE_LIGHT;
     TFT_COLOR titleBackgroundColor = COLOR_BLUE_VERY_DARK;
 
-    bool buttonSelectorFilled = true;
-    TFT_COLOR paramNameColor = COLOR_WHITE;
-    TFT_COLOR paramValueColor = COLOR_GRAY_MEDIUM;
-    TFT_COLOR paramValueChangedColor = COLOR_YELLOW;
-    TFT_COLOR headerBackground = COLOR_BLUE_DARK;
-    TFT_COLOR headerInstrumentColor = COLOR_YELLOW;
-    TFT_COLOR headerPresetName = COLOR_WHITE;
-    TFT_COLOR headerBorderBottom = COLOR_NONE;
     TFT_COLOR backgroundColor = COLOR_BLACK;
     uint8_t oscilloX = 0;
     uint8_t oscilloY = 160;
     uint8_t algoX = 160;
     uint8_t algoY = 160;
+    // Carriers of the algorithm. The modulators are darker.
+    TFT_COLOR algoColor = COLOR_BLUE_LIGHT;
     uint8_t oscilloW = 160;
     uint8_t oscilloH = 100;
-    // Colour of the live audio oscilloscope trace (saturation still turns red).
+    // Colour of the live audio oscilloscope trace. A shape, an envelope or a
+    // LFO is drawn in buttonColor, with the trace in grey.
     TFT_COLOR oscilloTraceColor = COLOR_CYAN_LIGHT;
     // Level meter for the editor screen. Width 0 = no meter.
     Rect meterRect = {0, 0, 0, 0};
@@ -118,7 +105,7 @@ enum class EditorSelectorKind : uint8_t {
  * editor, and dispatches to the active one. Calls are per page/note/block,
  * never per sample.
  */
-class EditorEngine {
+class EditorEngine : public CanvasPainter {
 public:
     // Virtual destructor: ScreenEditor deletes through this interface.
     virtual ~EditorEngine() {
@@ -206,20 +193,24 @@ public:
     }
     // Draw one page button.
     virtual void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) = 0;
-    // Draw one parameter name.
-    virtual void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                    const struct EditorPageButton* page) = 0;
+    // Fill `cell` with the name, the value and the bar of encoder `encoder`.
+    // Called when the cell is drawn. Without a name, nothing is drawn.
+    virtual void readParamCell(int encoder, ParamCell& cell) = 0;
     // Extra work after the page header (operator highlight, hidden params, ...).
     virtual void preparePage() {
     }
-    // Print the value of encoder `encoder` (normal colour).
+    // Ask for the name and the value of encoder `encoder` (normal colour).
     void displayParamValue(int encoder) {
-        displayParamValueImpl(encoder, false);
+        changedCells_ &= (uint8_t)~(1u << encoder);
+        requestParamCell(encoder);
     }
-    // Print the value of encoder `encoder` with the transient "changed" colour.
+    // Same, with the transient "changed" colour.
     void displayParamValueChanged(int encoder) {
-        displayParamValueImpl(encoder, true);
+        changedCells_ |= (uint8_t)(1u << encoder);
+        requestParamCell(encoder);
     }
+    // Draws the cells asked by displayParamValue().
+    void paintCanvas(int zone, Canvas& canvas) override;
     // An engine-specific parameter changed (engine-defined paramId); update UI feedback.
     virtual void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
         (void)refreshStatus;
@@ -264,11 +255,32 @@ public:
     }
     // Button pressed.
     virtual void buttonPressed(int button) = 0;
+    // Button down for BUTTON_HELD_MS. Returns true if the editor shows what the
+    // encoders do with it: its release is then not a click.
+    virtual bool buttonHeld(int button) {
+        return false;
+    }
+    // Button released, after a short press too: hide what buttonHeld() or
+    // encoderTurnedWhileButtonPressed() has shown.
+    virtual void buttonReleased(int button) {
+    }
+    // button2 pressed while button1, one of the six page buttons, is down.
+    virtual void twoButtonsPressed(int button1, int button2) {
+    }
     // Button held: copy/paste and other long-press actions.
     virtual void buttonLongPressed(int instrument, int button) {
     }
     // Redraw the oscilloscope background for the current page.
     virtual void refreshOscilloBG() = 0;
+    // An engine can draw everything under the header itself, with
+    // FirmwareTftDisplay::drawCanvas(). ScreenEditor then skips the standard
+    // layout, and also sends the buttons and the encoders on the main page.
+    virtual bool drawsWholeScreen() const {
+        return false;
+    }
+    // Ask for the rows 21 to 319. Animations go in mainLoopTask().
+    virtual void drawWholeScreen() {
+    }
     // Whether the live audio oscilloscope should be shown. Engines that draw
     // their own visualisation (e.g. ROM waveform) return false.
     virtual bool wantsLiveOscillo() const {
@@ -334,24 +346,16 @@ public:
     EditorEngine* nextEditor_ = nullptr;
 
 protected:
-    // Place the cursor for a parameter name/value. `encoder` is 0..5 (0..2 on
-    // the first row, 3..5 on the second). `isValue` selects the value line
-    // (below the name line). Layout comes from EditorTheme.
-    void setRowCursor(int encoder, bool isValue) {
-        const int col = encoder % 3;
-        const int row = encoder / 3;
-        const int x = theme_.paramX + col * theme_.paramCellSpaceX;
-        const int rowNameY = theme_.paramY + Font_Large.height + theme_.paramHeaderBottomPadding;
-        const int y = rowNameY + row * theme_.paramCellSpaceY + (isValue ? theme_.paramNameValueDy : 0);
-        tft_->setCursorInPixel(x, y);
+    // Draw the cell of `encoder` again, with the same colour.
+    void requestParamCell(int encoder);
+    virtual void paintParamCell(Canvas& canvas, int encoder, const ParamCell& cell);
+    // Colour of a value that has just changed.
+    virtual TFT_COLOR changedColor() const {
+        return COLOR_YELLOW;
     }
-
-    // Draw the value of `encoder`; `changed` selects the transient flash colour.
-    virtual void displayParamValueImpl(int encoder, bool changed) = 0;
-
-    // Value colour for the current flash state, from the engine theme.
-    virtual TFT_COLOR themeValueColor(bool changed) const {
-        return changed ? theme_.paramValueChangedColor : theme_.paramValueColor;
+    // COLOR_NONE when the value of `encoder` has not just changed.
+    TFT_COLOR cellChangedColor(int encoder) const {
+        return ((changedCells_ >> encoder) & 1u) != 0 ? changedColor() : COLOR_NONE;
     }
 
     // Helpers for the current page; defined in EditorEngine.cpp.
@@ -370,6 +374,7 @@ protected:
     SynthState* synthState_ = nullptr;
     FirmwareTftDisplay* tft_ = nullptr;
 
+    uint8_t changedCells_ = 0;
     uint8_t editPage_ = 0;
     uint8_t operatorNumber_ = 0;
     uint8_t editPageSelected_[6] = {0, 0, 0, 0, 0, 0};

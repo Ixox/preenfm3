@@ -26,7 +26,7 @@ public:
     virtual ~UserWaveform();
     void loadUserWaveforms();
     void setUserWaveformSample(int index, int position, float value);
-    void finalizeUserWaveform(int index, const char name[4], int sampleCount);
+    void finalizeUserWaveform(int index, const char name[4]);
     bool saveUserWaveform(int index);
 
 protected:

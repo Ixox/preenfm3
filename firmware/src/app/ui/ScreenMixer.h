@@ -19,8 +19,8 @@
 #define SCREEN_MIXER
 
 #include "Common.h"
+#include "FirmwareTftDisplay.h"
 #include "ScreenTypes.h"
-#include "TftDisplay.h"
 
 class SynthState;
 
@@ -59,7 +59,7 @@ class ScreenMixer {
 public:
     ScreenMixer();
 
-    void init(SynthState* synthState, TftDisplay* tft) {
+    void init(SynthState* synthState, FirmwareTftDisplay* tft) {
         synthState_ = synthState;
         tft_ = tft;
     }
@@ -126,7 +126,6 @@ private:
     int getMixCellY(int cell);
     void drawMixCell(int cell);
     void drawMixCellValue(int cell);
-    void displayMixerValueInteger(int timbre, int value);
     void drawEditRow(int timbre, int currentTimbre);
     void drawEditRowValue(int timbre);
     void drawHeaderTitle(const char* title);
@@ -138,10 +137,8 @@ private:
     void formatValue(int timbre, int valueType, char* text, bool& warning);
     TFT_COLOR getValueColor(int counterIndex, bool inactive, bool warning);
     void drawCentered(int left, int y, int width, const char* text, TFT_COLOR color, TFT_COLOR background);
-    void setValueCursor(int timbre, int textWidth, int textHeight);
     bool isValueInactive(int timbre, int valueType);
-    TFT_COLOR valueBoxColor_;
-    TftDisplay* tft_;
+    FirmwareTftDisplay* tft_;
     SynthState* synthState_;
     uint8_t valueChangedCounter_[NUMBER_OF_TIMBRES];
     int* refreshStatusP_;

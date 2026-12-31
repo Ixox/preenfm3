@@ -45,40 +45,6 @@ static const char* const drum909InfoLines[] = {
 };
 
 
-static void printParamName(FirmwareTftDisplay* tft, const char* name, int width) {
-    int len = (int)strlen(name);
-    if (len > width) {
-        len = width;
-    }
-    for (int i = 0; i < len; i++) {
-        tft->print(name[i]);
-    }
-    for (int i = len; i < width; i++) {
-        tft->print(' ');
-    }
-}
-
-static void printValue(FirmwareTftDisplay* tft, int value) {
-    tft->print(value);
-    int digits = 1;
-    int v = value;
-    while (v >= 10) {
-        v /= 10;
-        digits++;
-    }
-    for (int i = digits; i < 5; i++) {
-        tft->print(' ');
-    }
-}
-
-static void printName(FirmwareTftDisplay* tft, const char* name) {
-    tft->print(name);
-    const int len = (int)strlen(name);
-    for (int i = len; i < 5; i++) {
-        tft->print(' ');
-    }
-}
-
 // Short names telling apart the drums that share a Mix page.
 static const char* mixParamName(int drum, const char* name, bool cowbell) {
     // Level, Pan, Rev. The third column has room for 5 characters.
@@ -405,22 +371,13 @@ static void selectModelPages(const Drum909Params& params) {
 }
 
 EditorDrum909::EditorDrum909() {
-    theme_.headerBackground = COLOR_ORANGE;
-    theme_.headerInstrumentColor = COLOR_BLACK;
-    theme_.headerPresetName = COLOR_BLACK;
-
     theme_.titleBackgroundColor = COLOR_ORANGE;
     theme_.titleTextColor = COLOR_BLACK;
 
     theme_.infoPopupTitle = COLOR_ORANGE;
 
     theme_.pageLabelColor = COLOR_ORANGE;
-    theme_.buttonBackground = COLOR_ORANGE;
-    theme_.buttonBackgroundInactive = COLOR_ORANGE;
-    theme_.buttonText = COLOR_BLACK;
-    theme_.buttonTextInactive = COLOR_GRAY_DARK;
-    theme_.buttonIndicatorActive = COLOR_WHITE;
-    theme_.buttonIndicatorInactive = COLOR_BLACK;
+    theme_.buttonColor = COLOR_ORANGE;
 
 
 #ifdef IMAGE_909
@@ -522,46 +479,21 @@ void EditorDrum909::drawEditorButton(int button, const struct EditorMenu* editMe
     drawEditorButtonDefault(button, editMenu, page);
 }
 
-void EditorDrum909::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                       const struct EditorPageButton* page) {
-    (void)page;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-
-    // The third column starts at pixel 176; only 5 big chars fit before 240.
-    const int width = (button % 3 == 2) ? 5 : 7;
-    const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909ParamDesc(slot.id, slot.context) : nullptr;
-    if (desc != nullptr) {
-        printParamName(tft_, editMenu == &drum909MixMenu ? mixParamName(slot.context, desc->name, params().model[DR_RD] != 0) : desc->name, width);
-    } else {
-        for (int i = 0; i < width; i++) {
-            tft_->print(' ');
-        }
-    }
-}
-
-void EditorDrum909::displayParamValueImpl(int encoder, bool changed) {
+void EditorDrum909::readParamCell(int encoder, ParamCell& cell) {
     const EditorSlot slot = slotForEncoder(encoder);
-    const bool isModel = slot.kind == EditorSlotKind::Param && slot.context == DRUM909_CONTEXT_MODEL;
-    const TFT_COLOR color = isModel && !changed ? COLOR_ORANGE : themeValueColor(changed);
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-
     const x0x_param_t* desc = slot.kind == EditorSlotKind::Param ? drum909ParamDesc(slot.id, slot.context) : nullptr;
     if (desc == nullptr) {
-        tft_->print("     ");
         return;
     }
 
+    cell.setName(currentEditMenu() == &drum909MixMenu ? mixParamName(slot.context, desc->name, params().model[DR_RD] != 0) : desc->name);
     const int value = drum909ParamValue(params(), slot.id, slot.context);
     if (desc->names != nullptr) {
-        printName(tft_, desc->names[value]);
+        cell.setText(desc->names[value]);
+        cell.setChoice(value, desc->max + 1);
     } else {
-        printValue(tft_, value);
+        cell.setInt(value);
+        cell.setRange(value, 0, desc->max);
     }
 }
 
@@ -589,20 +521,13 @@ void EditorDrum909::encoderTurned(int encoder, int ticks) {
 
 void EditorDrum909::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
     (void)timbre;
+    (void)paramId;
     (void)oldValue;
     (void)newValue;
 
     // The model decides the parameters of the page: draw it again.
     if (context == DRUM909_CONTEXT_MODEL && synthState_->fullState_.mainPage == 0) {
         refreshStatus = 20;
-        return;
-    }
-
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        const EditorSlot slot = slotForEncoder(e);
-        if (slot.kind == EditorSlotKind::Param && (int)slot.context == context && (int)slot.id == paramId) {
-            displayParamValue(e);
-        }
     }
 }
 

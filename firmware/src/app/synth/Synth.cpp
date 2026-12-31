@@ -27,6 +27,13 @@
 extern RNG_HandleTypeDef hrng;
 extern float noise[32];
 
+// Cpu protection, in % of the time of one block.
+#define CPU_FULL 100.0f
+#define CPU_TOO_HIGH 90.0f
+#define CPU_TARGET 85.0f
+#define CPU_AVERAGE_BLOCKS 4
+#define CPU_FADE_BLOCKS 12 // 8 ms
+
 Synth::Synth(void) {
 }
 
@@ -93,6 +100,11 @@ void Synth::init(SynthState* synthState) {
     numberOfPlayingVoices_ = 0;
     cpuUsage_ = 0.0f;
     totalNumberofCyclesInv_ = 1 / (SystemCoreClock * 32.0f * PREENFM_FREQUENCY_INVERSED);
+    cpuSum_ = 0.0f;
+    cpuSumCount_ = 0;
+    stoppingVoices_ = 0;
+    blocksSinceStop_ = 0;
+    notesStopped_ = false;
 }
 
 void Synth::noteOn(int timbre, char note, char velocity) {
@@ -522,14 +534,100 @@ uint8_t Synth::buildNewSampleBlock(int32_t* buffer1, int32_t* buffer2, int32_t* 
     CYCLE_MEASURE_END();
 
     // Take 100 of them to have a 0-100 percent value
-    totalCyclesUsedInSynth_ += cycles_all_.remove();
+    const uint32_t blockCycles = cycles_all_.remove();
+    totalCyclesUsedInSynth_ += blockCycles;
     if (cptCpuUsage_++ == 100) {
         cpuUsage_ = totalNumberofCyclesInv_ * ((float)totalCyclesUsedInSynth_);
         cptCpuUsage_ = 0;
         totalCyclesUsedInSynth_ = 0;
     }
+    protectCpu(totalNumberofCyclesInv_ * (float)blockCycles * 100.0f);
 
     return outputSaturated;
+}
+
+// Released notes first, then the oldest. An instrument keeps its last note.
+int Synth::findVoiceToStop() {
+    uint8_t notes[NUMBER_OF_TIMBRES] = {};
+    for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+        const int t = voicePool_.owner(v);
+        if (t >= 0 && voices_[v].isPlaying() && !voices_[v].isTransferPending() && !isStopping(v)) {
+            notes[t]++;
+        }
+    }
+
+    int best = -1;
+    for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+        const int t = voicePool_.owner(v);
+        if (t < 0 || !voices_[v].isPlaying() || voices_[v].isTransferPending() || isStopping(v)) {
+            continue;
+        }
+        // Unison: all the voices are one note.
+        if (notes[t] < 2 || timbres_[t].isUnisonMode()) {
+            continue;
+        }
+        if (best == -1 || (voices_[v].isReleased() && !voices_[best].isReleased()) ||
+            (voices_[v].isReleased() == voices_[best].isReleased() && voices_[v].getIndex() < voices_[best].getIndex())) {
+            best = v;
+        }
+    }
+    return best;
+}
+
+void Synth::protectCpu(float cpuPercent) {
+    int stopping = 0;
+    if (unlikely(stoppingVoices_ != 0)) {
+        for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+            // Not released: a new note already uses this voice.
+            if (isStopping(v) && (!voices_[v].isPlaying() || !voices_[v].isReleased())) {
+                stoppingVoices_ &= ~(1u << v);
+            }
+            stopping += isStopping(v) ? 1 : 0;
+        }
+        if (blocksSinceStop_ < 255) {
+            blocksSinceStop_++;
+        }
+    }
+
+    cpuSum_ += cpuPercent;
+    cpuSumCount_++;
+    if (likely(cpuPercent <= CPU_FULL)) {
+        if (cpuSumCount_ < CPU_AVERAGE_BLOCKS) {
+            return;
+        }
+        cpuPercent = cpuSum_ / (float)cpuSumCount_;
+    }
+    cpuSum_ = 0.0f;
+    cpuSumCount_ = 0;
+    if (likely(cpuPercent <= CPU_TOO_HIGH) || numberOfPlayingVoices_ == 0) {
+        return;
+    }
+
+    // Some engines keep their own release time: cut what should be silent now.
+    if (stopping > 0 && blocksSinceStop_ > CPU_FADE_BLOCKS) {
+        for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+            const int t = voicePool_.owner(v);
+            if (isStopping(v) && t >= 0 && !voices_[v].isTransferPending()) {
+                timbres_[t].killVoice(&voices_[v]);
+            }
+        }
+        stoppingVoices_ = 0;
+        return;
+    }
+
+    // The voices still fading will free their part soon.
+    const float cpuPerVoice = cpuPercent / (float)numberOfPlayingVoices_;
+    const int toStop = (int)ceilf((cpuPercent - CPU_TARGET) / cpuPerVoice) - stopping;
+    for (int k = 0; k < toStop; k++) {
+        const int v = findVoiceToStop();
+        if (v == -1) {
+            break;
+        }
+        stoppingVoices_ |= 1u << v;
+        blocksSinceStop_ = 0;
+        notesStopped_ = true;
+        timbres_[voicePool_.owner(v)].noteOffVoiceQuick(&voices_[v]);
+    }
 }
 
 void Synth::beforeNewParamsLoad(int timbre) {
@@ -794,10 +892,13 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
         if ((int)newValue != 0) {
             setCompressorThreshold(timbre, synthState_->mixerState_.instrumentState_[timbre].thresholdDb);
         }
+        // The meter has another shape, even if the level does not move.
+        instrumentCompressor_[timbre].forceRedraw();
         break;
     case MIXER_VALUE_THRESHOLD:
         // The threshold is shared by all the profiles: just apply it.
         setCompressorThreshold(timbre, (int)newValue);
+        instrumentCompressor_[timbre].forceRedraw();
         break;
     case MIXER_VALUE_VOLUME:
         // Stored in dB, applied as a linear gain.

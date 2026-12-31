@@ -25,6 +25,7 @@
 #include "Timbre.h"
 #include "preenfm3.h"
 #include <FirmwareTftDisplay.h>
+#include <string.h>
 
 const char* lfoOscMidiClock[] = {"C/16", "Ck/8", "Ck/4", "Ck/2", "Ck  ", "Ck*2", "Ck*3", "Ck*4", "Ck*8"};
 
@@ -60,9 +61,6 @@ const TimbreSharedParams& EditorParamPage::sharedParams() const {
 }
 
 EditorParamPage::EditorParamPage() {
-    for (int i = 0; i < NUMBER_OF_ENCODERS; i++) {
-        hideParam_[i] = false;
-    }
     patternSelect_ = 0;
     arpPatternBuffer_ = 0;
     arpPatternLengthBuffer_ = 16;
@@ -157,7 +155,6 @@ bool EditorParamPage::pasteArpUserPattern() {
     for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
         displayParamValue(e);
     }
-    queueArpStepsBg();
     parent_->displayPopup(COLOR_GREEN, "Paste Usr", 9);
     return true;
 }
@@ -180,27 +177,6 @@ static const char* arpStepModeName(int mode) {
         mode = 0;
     }
     return names[mode];
-}
-
-static TFT_COLOR arpStepColor(int mode, bool accentOn) {
-    switch (mode) {
-    case ARP_STEP_MODE_TIE:
-        return COLOR_CYAN_LIGHT;
-    case ARP_STEP_MODE_OCT_UP:
-        return COLOR_BLUE;
-    case ARP_STEP_MODE_RATCHET2:
-        return COLOR_GREEN;
-    case ARP_STEP_MODE_CHORD:
-        return COLOR_YELLOW;
-    case ARP_STEP_MODE_SLAP:
-        return COLOR_RED;
-    case ARP_STEP_MODE_DYAD:
-        return COLOR_ORANGE;
-    case ARP_STEP_MODE_OCT_DOWN:
-        return COLOR_GREEN_LIGHT;
-    default:
-        return accentOn ? COLOR_RED : COLOR_WHITE;
-    }
 }
 
 void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask, uint16_t& accent, int& length, int modes[16]) const {
@@ -250,26 +226,20 @@ void EditorParamPage::getArpStepDisplay(int index, bool factory, uint16_t& mask,
     }
 }
 
-void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot) {
+void EditorParamPage::readCustomCell(const EditorSlot& slot, ParamCell& cell) const {
     const int index = arpPatternIndex();
     const bool factory = index < ARPEGGIATOR_PRESET_PATTERN_COUNT;
     const int sel = (int)patternSelect_;
 
     if (slot.context == (uint8_t)EditorCustomContext::ArpAdvanced) {
         const ArpAdvancedParams& adv = sharedParams().arpAdvanced;
-        switch (slot.id) {
-        case 0:
-            tft_->printValueWithSpace(arpAdvancedGetSwing(adv));
-            break;
-        case 1:
-            tft_->printValueWithSpace(arpAdvancedGetGroove(adv));
-            break;
-        case 2:
-            tft_->printValueWithSpace(arpAdvancedGetHumanize(adv));
-            break;
-        default:
-            break;
-        }
+        static const char* const names[3] = {"Swing", "Groove", "Humanize"};
+        static const uint8_t max[3] = {50, 9, 100};
+        const int id = slot.id < 3 ? slot.id : 0;
+        const int value = id == 0 ? arpAdvancedGetSwing(adv) : (id == 1 ? arpAdvancedGetGroove(adv) : arpAdvancedGetHumanize(adv));
+        cell.setName(names[id]);
+        cell.setInt(value);
+        cell.setRange(value, 0, max[id]);
         return;
     }
 
@@ -279,36 +249,44 @@ void EditorParamPage::displayCustomValue(int encoder, const EditorSlot& slot) {
     int modes[16];
     getArpStepDisplay(index, factory, mask, accent, length, modes);
 
-    if (slot.id == 0) {
-        // Cursor value: selected step, 1..16. The steps themselves are drawn
-        // in the oscilloscope background by queueArpStepsBg().
-        tft_->printValueWithSpace(sel + 1);
-        return;
-    }
-
-    if (slot.id == 1) {
-        static const char* states[3] = {"Off ", "On  ", "Acc "};
+    switch (slot.id) {
+    case 0:
+        // Selected step, 1..16. EditorCommon draws the steps themselves.
+        cell.setName("Cursor");
+        cell.setInt(sel + 1);
+        cell.setChoice(sel, 16);
+        break;
+    case 1: {
+        static const char* const states[3] = {"Off", "On", "Acc"};
         const bool on = ((mask >> sel) & 0x1u) != 0;
         const bool acc = ((accent >> sel) & 0x1u) != 0;
-        if (factory) {
-            tft_->setCharColor(COLOR_GRAY_DARK);
-        }
-        tft_->print(states[on ? (acc ? 2 : 1) : 0]);
-        return;
+        const int state = on ? (acc ? 2 : 1) : 0;
+        cell.setName("Step");
+        cell.setText(states[state]);
+        cell.setChoice(state, 3);
+        break;
     }
-
-    if (slot.id == 2) {
+    case 2:
+        cell.setName("Mode");
+        cell.setText(arpStepModeName(modes[sel]));
+        cell.setChoice(modes[sel], ARP_STEP_MODE_COUNT);
+        break;
+    default:
         if (factory) {
-            tft_->setCharColor(COLOR_GRAY_DARK);
+            const int seed = arpAdvancedGetEuclideanSeed(sharedParams().arpAdvanced);
+            cell.setName("Euclid");
+            cell.setInt(seed);
+            cell.setRange(seed, 0, 15);
+        } else {
+            cell.setName("Length");
+            cell.setInt(length);
+            cell.setRange(length, 1, 16);
         }
-        tft_->print(arpStepModeName(modes[sel]));
-        return;
+        break;
     }
-
-    if (factory) {
-        tft_->printValueWithSpace(arpAdvancedGetEuclideanSeed(sharedParams().arpAdvanced));
-    } else {
-        tft_->printValueWithSpace(length);
+    if (factory && (slot.id == 1 || slot.id == 2)) {
+        // Only the user patterns can be edited.
+        cell.setReadOnly();
     }
 }
 
@@ -344,9 +322,6 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         return;
     }
 
-    const int oldStep = (int)patternSelect_;
-    ArpBgUpdate update;
-
     switch (slot.id) {
     case 0: {
         int pos = (int)patternSelect_ + dir;
@@ -356,7 +331,6 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             pos = 0;
         }
         patternSelect_ = (char)pos;
-        update.cursorMask = (uint16_t)((1u << oldStep) | (1u << (int)patternSelect_));
         displayParamValue(2);
         displayParamValue(3);
         displayParamValue(4);
@@ -395,7 +369,6 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         ARP_PATTERN_SETACCENT(word, accent);
         timbre->setArpUserPattern(user, word);
         notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)user, (uint8_t)(sel * 2)), (float)oldState);
-        update.stepMask = (uint16_t)(1u << (int)patternSelect_);
         displayParamValue(2);
         displayParamValueChanged(3);
         break;
@@ -416,7 +389,6 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
         arpAdvancedSetStepMode(adv, user, (int)patternSelect_, mode);
         timbre->setArpAdvanced(adv);
         notifyCommonChanged(commonParam(CommonBlock::ArpPattern, (uint8_t)user, (uint8_t)((int)patternSelect_ * 2 + 1)), (float)oldMode);
-        update.modeMask = (uint16_t)(1u << (int)patternSelect_);
         displayParamValue(2);
         displayParamValue(3);
         displayParamValueChanged(4);
@@ -435,7 +407,6 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             arpAdvancedSetEuclideanSeed(adv, seed);
             timbre->setArpAdvanced(adv);
             notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, 8), (float)oldSeed);
-            update.full = true;
             displayParamValue(2);
             displayParamValue(3);
             displayParamValue(4);
@@ -451,117 +422,66 @@ void EditorParamPage::encoderTurnedForCustom(int encoder, const EditorSlot& slot
             arpAdvancedSetUserLength(adv, user, length);
             timbre->setArpAdvanced(adv);
             notifyCommonChanged(commonParam(CommonBlock::Arp2, 0, (uint8_t)(4 + user)), (float)oldLength);
-            update.lengthMask = (uint16_t)((1u << (oldLength - 1)) | (1u << (length - 1)));
             displayParamValue(2);
         }
         displayParamValueChanged(5);
         break;
     }
     default:
-        update.full = true;
         break;
     }
-    queueArpStepsBg(update);
 }
 
 void EditorParamPage::drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) {
     drawEditorButtonDefault(button, editMenu, page);
 }
 
-void EditorParamPage::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                         const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-    tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-    if (slot.kind == EditorSlotKind::Custom) {
-        if (slot.context == (uint8_t)EditorCustomContext::ArpAdvanced) {
-            static const char* names[3] = {"Swing", "Grve", "Humn"};
-            tft_->print(names[slot.id < 3 ? slot.id : 0]);
-        } else {
-            const bool factory = arpPatternIndex() < ARPEGGIATOR_PRESET_PATTERN_COUNT;
-            if (factory && (slot.id == 1 || slot.id == 2)) {
-                tft_->setCharColor(COLOR_GRAY_DARK);
-            }
-            switch (slot.id) {
-            case 0:
-                tft_->print("Cursr");
-                break;
-            case 1:
-                tft_->print("Step");
-                break;
-            case 2:
-                tft_->print("Mode");
-                break;
-            case 3:
-                tft_->print(factory ? "Eucl" : "Len");
-                break;
-            default:
-                break;
-            }
+// The names of the tables have four characters, and the console reads them.
+const char* EditorParamPage::longName(const char* name) {
+    static const char* const names[][2] = {
+        {"Shap", "Shape"},   {"FTyp", "F Type"},  {"FTun", "Fine"},      {"Attk", "Attack"},   {"Deca", "Decay"},   {"Dec", "Decay"},
+        {"Sust", "Sustain"}, {"Rel", "Release"},  {"Rele", "Release"},   {"Sile", "Silence"},  {"Srce", "Source"},  {"Mult", "Amount"},
+        {"Dest1", "Dest 1"}, {"Dest2", "Dest 2"}, {"KSyn", "KeySync"},   {"Befo", "Before"},   {"Brk", "Break"},    {"Afte", "After"},
+        {"Velo", "Velocity"}, {"Dire", "Direction"}, {"Octav", "Octave"}, {"Ptrn", "Pattern"}, {"Divi", "Division"}, {"Dura", "Duration"},
+        {"Latc", "Latch"},   {"Sprd", "Spread"},  {"Driv", "Drive"},     {"Thrs", "Threshold"}, {"Vowl", "Vowel"},  {"Feed", "Feedback"},
+        {"Vibr", "Vibrato"}, {"Detu", "Detune"},  {"Ptch", "Pitch"},     {"Ptc1", "Pitch 1"},  {"Ptc2", "Pitch 2"}, {"Boos", "Boost"},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcmp(names[i][0], name) == 0) {
+            return names[i][1];
         }
-        return;
     }
-    if (slot.kind != EditorSlotKind::Param) {
-        return;
-    }
-    CommonParamId cid = (CommonParamId)slot.id;
-    CommonBlock block = (CommonBlock)commonBlockOf(cid);
-    if (block == CommonBlock::Effect1 || block == CommonBlock::Effect2) {
-        const TimbreSharedParams& shared = synthState_->getTimbre(currentTimbre())->sharedParams();
-        int effect = (int)commonGetParam(shared, commonParam(block, 0, 0));
-        int field = commonFieldOf(cid);
-        if (field == 0) {
-            tft_->print(paramInfoFor(button).name);
-            return;
-        }
-        const char* name =
-            (block == CommonBlock::Effect1) ? fx1RowDisplay[effect].paramName[field - 1] : fx2RowDisplay[effect].paramName[field - 1];
-        if (name != nullptr) {
-            tft_->print(name);
-        } else {
-            hideParam_[button] = true;
-            tft_->setCharColor(COLOR_GRAY_DARK);
-            tft_->print("None");
-        }
-        return;
-    }
-    tft_->print(paramInfoFor(button).name);
+    return name;
 }
 
-void EditorParamPage::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
-    EditorSlot slot = slotForEncoder(encoder);
-    setRowCursor(encoder, true);
+void EditorParamPage::readParamCell(int encoder, ParamCell& cell) {
+    const EditorSlot slot = slotForEncoder(encoder);
     if (slot.kind == EditorSlotKind::Custom) {
-        tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-        tft_->setCharColor(color);
-        displayCustomValue(encoder, slot);
+        readCustomCell(slot, cell);
         return;
     }
-    if (slot.kind != EditorSlotKind::Param || hideParam_[encoder]) {
-        if (hideParam_[encoder]) {
-            tft_->print("     ");
+    // Engine parameters belong to the engine editor.
+    if (slot.kind != EditorSlotKind::Param || slot.context != (uint8_t)CONTEXT_COMMON) {
+        return;
+    }
+    const CommonParamId cid = (CommonParamId)slot.id;
+    const CommonBlock block = (CommonBlock)commonBlockOf(cid);
+    const uint8_t field = commonFieldOf(cid);
+    const EditorParamInfo info = paramInfoFor(encoder);
+    const char* name = info.name;
+    if ((block == CommonBlock::Effect1 || block == CommonBlock::Effect2) && field > 0) {
+        const int effect = (int)commonGetParam(sharedParams(), commonParam(block, 0, 0));
+        name = (block == CommonBlock::Effect1) ? fx1RowDisplay[effect].paramName[field - 1] : fx2RowDisplay[effect].paramName[field - 1];
+        if (name == nullptr) {
+            cell.setName("None");
+            cell.setUnavailable();
+            return;
         }
-        return;
     }
-    if (slot.context != (uint8_t)CONTEXT_COMMON) {
-        // Engine parameters are drawn by the engine editor.
-        return;
-    }
-    uint16_t flatIndex = commonFlatIndex((CommonParamId)slot.id);
-    // A block with no flat Pfm3Preset mirror (the reverb send) has no layout
-    // hint either, so its value goes in its own encoder's column.
-    int column = (flatIndex == 0xFFFF) ? encoder : (int)(flatIndex % PFM3_PARAMS_PER_ROW);
+    cell.setName(longName(name));
     // Read the owner (TimbreSharedParams), not the PFM3 mirror: this page is
     // shared by every engine.
-    float value = commonGetParam(synthState_->getTimbre(currentTimbre())->sharedParams(), (CommonParamId)slot.id);
-    EditorParamInfo info = paramInfoFor(encoder);
-    tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-    tft_->setCharColor(color);
-    updateEncoderValueWithoutCursor(column, 0, info, value, value);
-    return;
+    readValue(info, commonGetParam(sharedParams(), cid), cell);
 }
 
 void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
@@ -579,7 +499,6 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
             for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
                 displayParamValue(e);
             }
-            queueArpStepsBg();
         }
         return;
     }
@@ -609,48 +528,22 @@ void EditorParamPage::newEngineParamValue(int& refreshStatus, int timbre, int pa
             return;
         }
     }
-    int encoder = -1;
-    for (int enc = 0; enc < NUMBER_OF_ENCODERS; enc++) {
-        const EditorSlot slot = slotForEncoder(enc);
-        if (slot.kind == EditorSlotKind::Param && slot.id == (uint16_t)paramId && slot.context == (uint8_t)context) {
-            encoder = enc;
-            break;
-        }
-    }
-
-    // Can be called when new param value is received on Midi
-    // So encoder can often be -1
-    if (encoder == -1) {
-        return;
-    }
-
     // Shared Arp/Fx page special cases.
     CommonBlock block = (CommonBlock)commonBlockOf((CommonParamId)paramId);
     uint8_t field = commonFieldOf((CommonParamId)paramId);
     if (block == CommonBlock::Arp2 && field == 0) {
-        // Pattern changed: names can change colour (Step/Mode are only
-        // editable on user patterns), so redraw names as well as values.
-        refreshStatus = 12;
         const EditorSlot gridSlot = slotForEncoder(2);
         if (gridSlot.kind == EditorSlotKind::Custom && gridSlot.context == (uint8_t)EditorCustomContext::ArpPattern) {
             for (int e = 2; e < NUMBER_OF_ENCODERS; e++) {
                 displayParamValue(e);
             }
-            queueArpStepsBg();
         }
     } else if ((block == CommonBlock::Effect1 || block == CommonBlock::Effect2) && field == 0) {
-        resetHideParams();
-        refreshStatus = 11;
+        // Each effect has its own parameters.
+        for (int e = 1; e < NUMBER_OF_ENCODERS; e++) {
+            displayParamValue(e);
+        }
     }
-
-    uint16_t flatIndex = commonFlatIndex((CommonParamId)paramId);
-    int encoderInRow = (flatIndex == 0xFFFF) ? encoder : (int)(flatIndex % PFM3_PARAMS_PER_ROW);
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(parent_->editorForEngine()->getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramValueColor);
-    EditorParamInfo info = paramInfoFor(encoder);
-    updateEncoderValueWithoutCursor(encoderInRow, 0, info, oldValue, newValue);
 }
 
 void EditorParamPage::slowTick() {
@@ -778,186 +671,89 @@ void EditorParamPage::buttonPressed(int button) {
 }
 
 void EditorParamPage::preparePage() {
-    resetHideParams();
-}
-
-void EditorParamPage::queueArpStepsBg() {
-    ArpBgUpdate update;
-    update.full = true;
-    queueArpStepsBg(update);
-}
-
-void EditorParamPage::queueArpStepsBg(const ArpBgUpdate& update) {
-    if (!isInArpPatternPage()) {
-        return;
-    }
-    const int index = arpPatternIndex();
-    const bool factory = index < ARPEGGIATOR_PRESET_PATTERN_COUNT;
-    uint16_t mask = 0;
-    uint16_t accent = 0;
-    int length = 16;
-    int modes[16];
-    getArpStepDisplay(index, factory, mask, accent, length, modes);
-
-    uint8_t levels[16];
-    uint8_t colors[16];
-    uint8_t modeColors[16];
-    uint16_t modeMask = 0;
-    for (int k = 0; k < 16; k++) {
-        const bool on = ((mask >> k) & 0x1u) != 0;
-        const bool acc = ((accent >> k) & 0x1u) != 0;
-        const bool isMode = modes[k] != ARP_STEP_MODE_NORM;
-        levels[k] = on ? 15 : 0;
-        colors[k] = (uint8_t)(acc ? COLOR_RED : COLOR_WHITE);
-        modeColors[k] = (uint8_t)(isMode ? arpStepColor(modes[k], acc) : COLOR_WHITE);
-        if (isMode) {
-            modeMask |= (uint16_t)(1u << k);
-        }
-    }
-    tft_->oscilloBgSetArpSteps(levels, colors, modeColors, modeMask, (int)patternSelect_, length);
-    tft_->oscilloBgArp(update);
 }
 
 void EditorParamPage::refreshOscilloBG() {
-    if (isInArpPatternPage()) {
-        queueArpStepsBg();
-    } else {
-        tft_->oscilloBgActionClear();
-    }
+    tft_->oscilloBgActionClear();
 }
 
-void EditorParamPage::resetHideParams() {
-    for (int h = 0; h < NUMBER_OF_ENCODERS; h++) {
-        hideParam_[h] = false;
-    }
-}
-
-void EditorParamPage::updateEncoderValueWithoutCursor(int encoder, int element, const EditorParamInfo& info, float oldValue,
-                                                      float newFloatValue) {
-
-    int newValue = (int)newFloatValue;
+void EditorParamPage::readValue(const EditorParamInfo& info, float value, ParamCell& cell) const {
+    const int intValue = (int)value;
 
     switch (info.displayType) {
     case DISPLAY_TYPE_STRINGS:
-
-        // Special case for play mode (mono, poly, unis)
-        if (likely(info.valueNames != polyMonoNames)) {
-            tft_->print(info.valueNames[newValue]);
-        } else {
-            // Display color error information
-            if (synthState_->mixerState_.MPE_inst1_ > 0 && newValue != 1) {
-                tft_->setCharColor(COLOR_RED);
-            }
-            tft_->print(info.valueNames[newValue]);
-            int numberOfVoices = synthState_->mixerState_.instrumentState_[synthState_->getCurrentTimbre()].numberOfVoices;
-            if (numberOfVoices == 0 || (newValue == 1 && numberOfVoices == 1) || (newValue == 0 && numberOfVoices > 1) ||
-                (newValue == 2 && numberOfVoices == 1)) {
-                tft_->setCharColor(COLOR_RED);
-            } else {
-                tft_->setCharColor(COLOR_GRAY);
-            }
-            int displayedVoices = numberOfVoices;
-            if (newValue == PLAY_MODE_UNISON && displayedVoices > MAX_UNISON_VOICES) {
-                displayedVoices = MAX_UNISON_VOICES;
-            }
-            tft_->print("(");
-            tft_->print(displayedVoices);
-            tft_->print(')');
-            // Clear the last character left by a longer previous value.
-            tft_->print(' ');
+        cell.setText(info.valueNames[intValue]);
+        cell.setChoice(info.valueOrderReversed != nullptr ? info.valueOrderReversed[intValue] : intValue, info.nameCount);
+        if (info.valueNames == polyMonoNames) {
+            readPlayMode(intValue, cell);
         }
         break;
     case DISPLAY_TYPE_FLOAT_LFO_FREQUENCY:
-        if (newFloatValue * 10.0f > LFO_FREQ_MAX_TIMES_10) {
-
-            int stringIndex = newFloatValue * 10.0f + .005f;
-            tft_->print(' ');
-            tft_->print(lfoOscMidiClock[stringIndex - LFO_FREQ_MAX_TIMES_10 - 1]);
-
-            if (oldValue * 10.0f <= ((float)LFO_FREQ_MAX_TIMES_10) + .5f) {
-                // Update Sync : Second button in the page
-                displayParamValue(1);
-            }
+        if (value * 10.0f > LFO_FREQ_MAX_TIMES_10) {
+            const int index = (int)(value * 10.0f + .005f) - LFO_FREQ_MAX_TIMES_10 - 1;
+            cell.setText(lfoOscMidiClock[index]);
+            cell.setChoice(index, sizeof(lfoOscMidiClock) / sizeof(lfoOscMidiClock[0]));
         } else {
-            tft_->printFloatWithSpace(newFloatValue);
-            if (oldValue * 10.0f > LFO_FREQ_MAX_TIMES_10) {
-                // Update Sync : Second button in the page
-                displayParamValue(1);
-            }
+            cell.setFloat(value);
+            cell.setRange(value, info.min, LFO_FREQ_MAX);
         }
         break;
     case DISPLAY_TYPE_STEP_SEQ_BPM:
-        if (newValue > 240.5f) {
-            tft_->print(lfoSeqMidiClock[newValue - 241]);
-            if (oldValue < 240.5f) {
-                // Update Sync : Second button in the page
-                displayParamValue(0);
-            }
+        if (intValue > 240) {
+            cell.setText(lfoSeqMidiClock[intValue - 241]);
+            cell.setChoice(intValue - 241, sizeof(lfoSeqMidiClock) / sizeof(lfoSeqMidiClock[0]));
         } else {
-            tft_->printValueWithSpace(newValue);
-            if (oldValue > 240.5f) {
-                // Update Sync : Second button in the page
-                displayParamValue(0);
-            }
+            cell.setInt(intValue);
+            cell.setRange(intValue, info.min, 240);
         }
         break;
     case DISPLAY_TYPE_LFO_KSYN:
-        if (unlikely(newFloatValue < 0.0f)) {
-            tft_->print(" Off ");
-            break;
+        if (value < 0.0f) {
+            cell.setText("Off");
+        } else {
+            cell.setFloat(value);
         }
-        tft_->printFloatWithSpace(newFloatValue);
+        cell.setRange(value, 0.0f, info.max);
         break;
     case DISPLAY_TYPE_FLOAT:
-        tft_->printFloatWithSpace(newFloatValue);
-        break;
-        // else what follows
-    case DISPLAY_TYPE_INT:
-        tft_->printValueWithSpace(newValue);
-        break;
     case DISPLAY_TYPE_FLOAT_OSC_FREQUENCY:
-        // Engines with a "fixed frequency" variant override this method.
-        tft_->printFloatWithSpace(newFloatValue);
+        cell.setFloat(value);
+        cell.setRange(value, info.min, info.max);
         break;
-    case DISPLAY_TYPE_PERCENT: {
-        // 0..1 as a 5-character field like printFloatWithSpace(): "  0%",
-        // " 50%", "100%". The trailing width keeps the erase complete when a
-        // longer previous value is replaced.
-        int percent = (int)(newFloatValue * 100.0f + 0.5f);
-        if (percent < 0) {
-            percent = 0;
-        } else if (percent > 100) {
-            percent = 100;
-        }
-        char buf[6];
-        int n = 0;
-        if (percent < 10) {
-            buf[n++] = ' ';
-            buf[n++] = ' ';
-        } else if (percent < 100) {
-            buf[n++] = ' ';
-        }
-        if (percent >= 100) {
-            buf[n++] = '1';
-            buf[n++] = '0';
-            buf[n++] = '0';
-        } else if (percent >= 10) {
-            buf[n++] = (char)('0' + percent / 10);
-            buf[n++] = (char)('0' + percent % 10);
-        } else {
-            buf[n++] = (char)('0' + percent);
-        }
-        buf[n++] = '%';
-        buf[n] = 0;
-        tft_->print(buf);
+    case DISPLAY_TYPE_INT:
+        cell.setInt(intValue);
+        cell.setRange(value, info.min, info.max);
         break;
-    }
-    case DISPLAY_TYPE_NONE:
-        tft_->print("    ");
+    case DISPLAY_TYPE_PERCENT:
+        cell.setPercent(value);
+        cell.setRange(value, info.min, info.max);
         break;
     default:
         break;
     }
+}
+
+// Poly, mono or unison with its number of voices, in red when they do not match.
+void EditorParamPage::readPlayMode(int mode, ParamCell& cell) const {
+    const int numberOfVoices = synthState_->mixerState_.instrumentState_[currentTimbre()].numberOfVoices;
+    if ((synthState_->mixerState_.MPE_inst1_ > 0 && mode != 1) || numberOfVoices == 0 || (mode == 1 && numberOfVoices == 1) ||
+        (mode == 0 && numberOfVoices > 1) || (mode == 2 && numberOfVoices == 1)) {
+        cell.setWrong();
+    }
+    const int shown = mode == PLAY_MODE_UNISON && numberOfVoices > MAX_UNISON_VOICES ? MAX_UNISON_VOICES : numberOfVoices;
+    char text[16];
+    int n = 0;
+    for (const char* c = polyMonoNames[mode]; *c != 0 && *c != ' ' && n < 5; c++) {
+        text[n++] = *c;
+    }
+    text[n++] = '(';
+    if (shown > 9) {
+        text[n++] = (char)('0' + shown / 10);
+    }
+    text[n++] = (char)('0' + shown % 10);
+    text[n++] = ')';
+    text[n] = 0;
+    cell.setText(text);
 }
 
 EditorParamInfo EditorParamPage::paramInfoFor(int encoder) const {

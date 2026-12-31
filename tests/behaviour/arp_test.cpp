@@ -102,3 +102,48 @@ TEST_CASE("arp: follows the external MIDI clock") {
     CHECK(h.recordNotes(0, 200).empty());
     CHECK(h.heldVoices(0) == 0);
 }
+
+TEST_CASE("arp: gives the step played now") {
+    SynthHarness h;
+    startArp(h, CLOCK_INTERNAL);
+    Timbre* timbre = synth.getTimbre(0);
+    // One step in four plays, on 8 steps.
+    timbre->setArpUserPattern(0, ARP_PATTERN_ACCENT(0x0011u, 0u));
+    ArpAdvancedParams adv = timbre->sharedParams().arpAdvanced;
+    arpAdvancedSetUserLength(adv, 0, 8);
+    timbre->setArpAdvanced(adv);
+    CHECK(timbre->getArpeggiatorStep() == -1);
+
+    h.noteOn(60);
+    int previous = -1;
+    int changes = 0;
+    int notes = 0;
+    for (int i = 0; i < 1000; i++) {
+        const bool started = !h.recordNotes(0, 4).empty();
+        const int step = timbre->getArpeggiatorStep();
+        REQUIRE(step >= -1);
+        REQUIRE(step < 8);
+        if (started && i > 10) {
+            CHECK(step % 4 == 0);
+            notes++;
+        }
+        if (previous >= 0 && step != previous) {
+            CHECK(step == (previous + 1) % 8);
+            changes++;
+        }
+        previous = step;
+    }
+    // 4 seconds, 125 ms by step.
+    CHECK(changes >= 30);
+    CHECK(changes <= 33);
+    CHECK(notes >= 7);
+
+    h.noteOff(60);
+    h.render(5);
+    CHECK(timbre->getArpeggiatorStep() == -1);
+    h.noteOn(60);
+    h.render(50);
+    CHECK(timbre->getArpeggiatorStep() == 0);
+    h.setCommonParam(0, SHARED_PARAM_ARP_CLOCK, CLOCK_OFF);
+    CHECK(timbre->getArpeggiatorStep() == -1);
+}

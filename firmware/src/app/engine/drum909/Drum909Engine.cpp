@@ -13,6 +13,7 @@
 
 #include "DrumStep.h"
 #include "PersistenceMagic.h"
+#include "RandomTools.h"
 #include "Timbre.h"
 #include "Voice.h"
 
@@ -201,6 +202,72 @@ void Drum909Engine::initNewPreset() {
     afterNewParamsLoad();
 }
 
+const char* const* Drum909Engine::getRandomizerNames() const {
+    static const char* const names[] = {"Drums", "Decay", "Tone", "Drive"};
+    return names;
+}
+
+// True when the parameter has one of these names.
+static bool isNamed(const x0x_param_t* desc, const char* const* names, int count) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(desc->name, names[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A pot around its default position.
+static uint8_t randomAround(const x0x_param_t* desc, int distance) {
+    const int value = desc->def + getRandomBetween(-distance, distance);
+    return (uint8_t)(value < 0 ? 0 : (value > desc->max ? desc->max : value));
+}
+
+// The levels, the pans, the sends and the kit do not change.
+static void randomizePot(uint8_t& value, const x0x_param_t* desc, int drums, int decay, int tone, int drive) {
+    static const char* const tuneNames[] = {"Tune"};
+    static const char* const decayNames[] = {"Decay", "NzDec", "Body", "Tail"};
+    static const char* const toneNames[] = {"Attack", "P.Dpth", "Pitch", "Snappy", "Tone", "Noise"};
+    static const char* const driveNames[] = {"Drive"};
+    static const char* const distNames[] = {"Dist"};
+    static const uint8_t distances[] = {0, 12, 28, 60};
+    static const uint8_t decays[][2] = {{0, 0}, {15, 60}, {90, 127}, {20, 127}};
+    static const uint8_t drives[][2] = {{0, 0}, {0, 15}, {8, 32}, {20, 55}};
+
+    if (desc == nullptr) {
+        return;
+    }
+    if (drums > 0 && isNamed(desc, tuneNames, 1)) {
+        value = randomAround(desc, distances[drums]);
+    } else if (decay > 0 && isNamed(desc, decayNames, 4)) {
+        value = getRandomBetween(decays[decay][0], decays[decay][1]);
+    } else if (tone > 0 && isNamed(desc, toneNames, 6)) {
+        value = randomAround(desc, distances[tone]);
+    } else if (drive > 0 && isNamed(desc, driveNames, 1)) {
+        value = getRandomBetween(drives[drive][0], drives[drive][1]);
+    } else if (drive > 0 && isNamed(desc, distNames, 1)) {
+        value = drive == 1 ? 0 : getRandomInt(drive == 2 ? 3 : desc->max + 1);
+    }
+}
+
+void Drum909Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
+    for (int drum = 0; drum < DR_NUM; drum++) {
+        if (operatorRandom > 0) {
+            // The third model is another instrument (conga, claves, maracas).
+            const int last = drum909ParamDesc(drum, DRUM909_CONTEXT_MODEL)->max;
+            params_.model[drum] = getRandomInt((operatorRandom < 3 && last > 1 ? 1 : last) + 1);
+        }
+        for (int i = 0; i < DRUM909_MAX_PARAMS; i++) {
+            randomizePot(params_.pots[drum][i], drum909ParamDesc(i, drum), operatorRandom, envelopeTypeRandom, imRandom, modulationRandom);
+        }
+        for (int i = 0; i < DRUM808_MAX_PARAMS; i++) {
+            randomizePot(params_.pots808[drum][i], drum909ParamDesc(i, DRUM909_CONTEXT_808 + drum), operatorRandom, envelopeTypeRandom,
+                         imRandom, modulationRandom);
+        }
+    }
+    applyParams();
+}
+
 void Drum909Engine::afterNewParamsLoad() {
     applyParams();
 }
@@ -305,6 +372,7 @@ void Drum909Engine::noteOn(char note, char velocity) {
 
     carrier_ = timbre_->voices_[voiceIndex];
     carrier_->note_ = (char)(note & 0x7f);
+    carrier_->startFxGain();
     carrier_->playing_ = true;
     carrier_->released_ = false;
 

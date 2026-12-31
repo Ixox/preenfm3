@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "PersistenceMagic.h"
+#include "RandomTools.h"
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
@@ -75,6 +76,58 @@ void Tb303Engine::initNewPreset() {
     params_.driveMix = 1.0f;
     params_.oversampling = 1.0f; // 2x
     afterNewParamsLoad();
+}
+
+const char* const* Tb303Engine::getRandomizerNames() const {
+    static const char* const names[] = {"Wave", "Decay", "Filter", "Accent"};
+    return names;
+}
+
+// The tuning, the volume and the oversampling do not change.
+void Tb303Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
+    if (operatorRandom > 0) {
+        params_.waveform = (float)getRandomInt(2);
+        params_.driveModel = operatorRandom == 1 ? 0.0f : (float)getRandomInt(2);
+        params_.drive = getRandomFloat(0.2f * (operatorRandom - 1), 0.3f * operatorRandom);
+        params_.driveMix = getRandomFloat(0.5f, 1.0f);
+    }
+
+    // The normal and accent decays and the attack are only heard with Devilfish.
+    switch (envelopeTypeRandom) {
+    case 1:
+        params_.decay = getRandomFloat(0.0f, 0.35f);
+        params_.normalDecay = getRandomFloat(0.1f, 0.4f);
+        params_.accentDecay = getRandomFloat(0.0f, 0.3f);
+        params_.softAttack = 0.0f;
+        break;
+    case 2:
+        params_.decay = getRandomFloat(0.6f, 1.0f);
+        params_.normalDecay = getRandomFloat(0.6f, 1.0f);
+        params_.accentDecay = getRandomFloat(0.4f, 1.0f);
+        params_.softAttack = getRandomFloat(0.3f, 0.6f);
+        break;
+    case 3:
+        params_.decay = getRandomFloat(0.0f, 1.0f);
+        params_.normalDecay = getRandomFloat(0.1f, 1.0f);
+        params_.accentDecay = getRandomFloat(0.0f, 1.0f);
+        params_.softAttack = getRandomFloat(0.0f, 0.6f);
+        break;
+    }
+
+    if (imRandom > 0) {
+        params_.cutoff = getRandomFloat(0.4f - 0.1f * imRandom, 0.5f + 0.15f * imRandom);
+        params_.resonance = getRandomFloat(0.2f * imRandom, 0.4f + 0.2f * imRandom);
+        params_.envMod = getRandomFloat(0.15f * imRandom, 0.4f + 0.2f * imRandom);
+        params_.feedbackHpf = imRandom == 3 ? getRandomFloat(0.0f, 1.0f) : 0.5f;
+    }
+
+    if (modulationRandom > 0) {
+        params_.accent = getRandomFloat(0.25f * (modulationRandom - 1), 0.4f + 0.2f * modulationRandom);
+        params_.slideTime = getRandomFloat(0.1f, 0.25f * modulationRandom);
+        params_.devil = modulationRandom == 3 || (modulationRandom == 2 && getRandomInt(2) == 0) ? 1.0f : 0.0f;
+    }
+
+    applyAllParams();
 }
 
 void Tb303Engine::afterNewParamsLoad() {
@@ -175,13 +228,24 @@ void Tb303Engine::noteOn(char note, char velocity) {
     }
     carrier_ = timbre_->voices_[voiceIndex];
     carrier_->note_ = (char)(note & 0x7f);
+    carrier_->startFxGain();
     carrier_->playing_ = true;
     carrier_->released_ = false;
 
     engine_.noteOn(note & 0x7f, velocity & 0x7f, 0.0);
+
+    if ((note & 0x7f) <= timbre_->lowerNote_ || timbre_->lowerNoteReleased_) {
+        timbre_->lowerNote_ = note & 0x7f;
+        timbre_->lowerNoteReleased_ = false;
+        timbre_->lowerNoteFrequency_ = diatonicScaleFrequency[note & 0x7f];
+    }
 }
 
 void Tb303Engine::noteOff(char note) {
+    if ((note & 0x7f) == timbre_->lowerNote_) {
+        timbre_->lowerNoteReleased_ = true;
+    }
+
     engine_.noteOn(note & 0x7f, 0, 0.0);
 }
 

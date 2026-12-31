@@ -48,27 +48,27 @@ EditorPfm3::EditorPfm3() {
     for (int l = 0; l < 5; l++) {
         lfoFreqPreviousValue_[l] = -1.0f;
     }
-    theme_.headerBackground = COLOR_BLUE_DARK;
-    theme_.pageLabelColor = COLOR_BLUE_LIGHT;
-    theme_.buttonTextInactive = COLOR_GRAY_LIGHT;
-    theme_.buttonBackground = COLOR_BLUE_DARK;
-    theme_.buttonBackgroundInactive = COLOR_BLUE_VERY_DARK;
-    theme_.buttonSelectorFilled = false;
+    theme_.pageLabelColor = COLOR_LOGO_BLUE;
+    theme_.titleTextColor = COLOR_LOGO_BLUE;
+    theme_.titleBackgroundColor = COLOR_LOGO_BLUE_VERY_DARK;
+    theme_.buttonColor = COLOR_LOGO_BLUE;
+    theme_.algoColor = COLOR_LOGO_BLUE;
+    theme_.oscilloTraceColor = COLOR_LOGO_BLUE_LIGHT;
 
-    theme_.oscilloX = 8;
+    theme_.oscilloX = 4;
     theme_.oscilloY = 156;
-    theme_.oscilloW = 128;
-    theme_.oscilloH = 100;
+    theme_.oscilloW = 136;
+    theme_.oscilloH = 106;
 
-    theme_.algoX = 136;
+    theme_.algoX = 140;
     theme_.algoY = 156;
 
     theme_.meterVertical = true;
-    theme_.meterRect.x = 216; // 240 - (16 + 8);
+    theme_.meterRect.x = 222; // 240 - (16 + 2);
     theme_.meterRect.y = 156;
     theme_.meterRect.w = 16;
     theme_.meterRect.h = 100;
-    theme_.meterColors = {COLOR_BLUE, COLOR_YELLOW, COLOR_RED};
+    theme_.meterColors = {COLOR_LOGO_BLUE, COLOR_YELLOW, COLOR_RED};
 }
 
 const char* syncNames[] = {"Int", "Ext"};
@@ -668,9 +668,6 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
     if (context == 0 && pfm3ParamBlockOf((Pfm3Param)paramId) == (uint8_t)Pfm3Block::StepSeq) {
         displayParamValue(3);
         displayParamValue(4);
-        if (synthState_->fullState_.mainPage == 3 && editPage_ == 2) {
-            queueStepSeqBg(false);
-        }
         return;
     }
     if (context == CONTEXT_COMMON && commonBlockOf((CommonParamId)paramId) == (uint8_t)CommonBlock::ArpPattern) {
@@ -688,12 +685,8 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
     // Can be called when new param value is received on Midi
     // So encoder can often be -1
     if (encoder != -1) {
-        uint16_t flatIndex = (context == 0) ? pfm3FlatIndex((Pfm3Param)paramId) : commonFlatIndex((CommonParamId)paramId);
-        int encoderInRow = flatIndex % PFM3_PARAMS_PER_ROW;
-
-        setRowCursor(encoder, true);
-
-        EditorParamInfo info = paramInfoFor(encoder);
+        ParamCell cell;
+        readParamCell(encoder, cell);
 
         // Special cases
         if (context == 0) {
@@ -709,7 +702,7 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
                        block == (uint8_t)Pfm3Block::EnvCurve) {
                 refreshOscillatorOperatorEnvelope();
             } else if (block == (uint8_t)Pfm3Block::Mod) {
-                if (hideParam_[encoder]) {
+                if (cell.isEmpty() || !cell.isAvailable()) {
                     return;
                 }
                 struct ModulationIndex im = EditorPfm3Algo::modulationIndex[(int)pfm3Preset()->engine1.algo][encoder];
@@ -720,7 +713,7 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
                 }
                 imChangedCounter_[encoder] = 4;
             } else if (block == (uint8_t)Pfm3Block::OscMix) {
-                if (hideParam_[encoder]) {
+                if (cell.isEmpty() || !cell.isAvailable()) {
                     return;
                 }
                 int currentAlgo = (int)pfm3Preset()->engine1.algo;
@@ -734,25 +727,33 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
                     refreshOscillatorOperatorShape();
                     break;
                 case 1: // frequency type, refresh frequency and fine tune
-                    refreshStatus = 10;
+                    displayParamValue(2);
+                    displayParamValue(3);
                     break;
                 case 2: { // frequency
                     struct OscillatorParams* opParams = &pfm3Preset()->osc1;
                     if (opParams[operatorNumber_].frequencyType == OSC_FT_FIXE) {
-                        refreshStatus = 9;
+                        displayParamValue(3);
                     }
                     break;
                 }
                 case 3: { // fine tune
                     struct OscillatorParams* opParams = &pfm3Preset()->osc1;
                     if (opParams[operatorNumber_].frequencyType == OSC_FT_FIXE) {
-                        refreshStatus = 10;
+                        displayParamValue(2);
                     }
                     break;
                 }
                 }
             } else if (block == (uint8_t)Pfm3Block::LfoOsc || block == (uint8_t)Pfm3Block::LfoPhase) {
+                if (block == (uint8_t)Pfm3Block::LfoOsc && field == 1) {
+                    displayParamValue(1); // Sync
+                }
                 refreshLfoOscillator();
+            } else if (block == (uint8_t)Pfm3Block::LfoSeq && field == 0) {
+                displayParamValue(0); // Sync
+            } else if (block == (uint8_t)Pfm3Block::Matrix && field == 3) {
+                requestParamCell(1); // It draws the line to the second destination
             } else if (block == (uint8_t)Pfm3Block::LfoEnv1 || block == (uint8_t)Pfm3Block::LfoEnv2) {
                 refreshLfoEnv();
             }
@@ -763,79 +764,109 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
                 // Refresh pattern
                 refreshStatus = 3;
             } else if ((block == CommonBlock::Effect1 || block == CommonBlock::Effect2) && field == 0) {
-                resetHideParams();
-                refreshStatus = 11;
+                refreshStatus = 5;
             }
         }
-
-        tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(getTheme().paramValueColor);
-        updateEncoderValueWithoutCursor(encoderInRow, (context == 0) ? (int)pfm3ParamElementOf((Pfm3Param)paramId) : 0, info, oldValue,
-                                        newValue);
     }
 }
 
-TFT_COLOR EditorPfm3::themeValueColor(bool changed) const {
-    if (changed && multipleEdition_) {
-        return COLOR_GREEN;
-    }
-    return EditorParamPage::themeValueColor(changed);
+TFT_COLOR EditorPfm3::changedColor() const {
+    return multipleEdition_ ? COLOR_GREEN : EditorParamPage::changedColor();
 }
 
-void EditorPfm3::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
-    EditorSlot slot = slotForEncoder(encoder);
-    setRowCursor(encoder, true);
+void EditorPfm3::readParamCell(int encoder, ParamCell& cell) {
+    const EditorSlot slot = slotForEncoder(encoder);
     if (slot.kind == EditorSlotKind::Action) {
-        tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(color);
-        if (slot.id == (uint16_t)EditorActionId::LfoSync) {
-            int lfoState = synthState_->fullState_.buttonState[BUTTONID_EDIT_LFOS];
-            struct LfoParams* lfoParams = &pfm3Preset()->lfoOsc1;
-            tft_->print(syncNames[lfoParams[lfoState].freq < 100.0f ? 0 : 1]);
+        const FullState& fullState = synthState_->fullState_;
+        const bool external = slot.id == (uint16_t)EditorActionId::LfoSync
+                                  ? (&pfm3Preset()->lfoOsc1)[fullState.buttonState[BUTTONID_EDIT_LFOS]].freq >= 100.0f
+                                  : (&pfm3Preset()->lfoSeq1)[fullState.buttonState[BUTTONID_EDIT_STEPS]].bpm >= 240.5f;
+        cell.setName("Sync");
+        cell.setText(syncNames[external ? 1 : 0]);
+        cell.setChoice(external, 2);
+        return;
+    }
+    if (slot.kind == EditorSlotKind::Custom && slot.context == (uint8_t)EditorCustomContext::StepSeq) {
+        const int which = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
+        const StepSequencerSteps* seqSteps = &((const StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
+        const int sel = getStepSelection(which);
+        if (slot.id == 0) {
+            cell.setName("Cursor");
+            cell.setInt(sel + 1);
+            cell.setChoice(sel, 16);
         } else {
-            int stepState = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
-            struct StepSequencerParams* stepParams = &pfm3Preset()->lfoSeq1;
-            tft_->print(syncNames[stepParams[stepState].bpm < 240.5f ? 0 : 1]);
+            cell.setName("Level");
+            cell.setInt((int)seqSteps->steps[sel]);
+            cell.setRange(seqSteps->steps[sel], 0, 15);
         }
         return;
     }
-    if (slot.kind == EditorSlotKind::Custom) {
-        if (slot.context == (uint8_t)EditorCustomContext::StepSeq) {
-            const int which = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
-            StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
-            const int sel = getStepSelection(which);
-            tft_->setCharBackgroundColor(getTheme().backgroundColor);
-            tft_->setCharColor(color);
-            tft_->printValueWithSpace(slot.id == 0 ? sel + 1 : (int)seqSteps->steps[sel]);
-            return;
-        }
-        // Arp pattern / advanced slots use the shared custom-value renderer.
-        EditorParamPage::displayParamValueImpl(encoder, changed);
+    if (slot.kind != EditorSlotKind::Param || slot.context != 0) {
+        EditorParamPage::readParamCell(encoder, cell);
         return;
     }
-    if (slot.kind != EditorSlotKind::Param || hideParam_[encoder]) {
-        if (hideParam_[encoder]) {
-            tft_->print("     ");
-        }
-        return;
-    }
-    uint16_t flatIndex;
-    if (slot.context == 0) {
-        flatIndex = pfm3FlatIndex((Pfm3Param)slot.id);
-    } else {
-        flatIndex = commonFlatIndex((CommonParamId)slot.id);
-    }
+
+    const Pfm3Param id = (Pfm3Param)slot.id;
+    const Pfm3Block block = (Pfm3Block)pfm3ParamBlockOf(id);
+    const int field = pfm3ParamFieldOf(id);
+    const int element = pfm3ParamElementOf(id);
+    const uint16_t flatIndex = pfm3FlatIndex(id);
     if (flatIndex == 0xFFFF) {
         return;
     }
-    float value = ((float*)pfm3Preset())[flatIndex];
-    EditorParamInfo info = paramInfoFor(encoder);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-    updateEncoderValueWithoutCursor((int)(flatIndex % PFM3_PARAMS_PER_ROW),
-                                    (slot.context == 0) ? (int)pfm3ParamElementOf((Pfm3Param)slot.id) : 0, info, value, value);
-    return;
+    const EditorParamInfo info = paramInfoFor(encoder);
+    const int algo = (int)pfm3Preset()->engine1.algo;
+
+    if (block == Pfm3Block::Mod) {
+        const struct ModulationIndex im = EditorPfm3Algo::modulationIndex[algo][element];
+        if (im.source == 0) {
+            return;
+        }
+        const char name[] = {(char)('0' + im.source), '-', (char)('0' + im.destination), 0};
+        cell.setName(element < 5 ? name : "Feedback");
+    } else if (block == Pfm3Block::OscMix) {
+        // "Mix 1 (3)": the number of the output, and its operator.
+        char name[] = "    1 (1)";
+        for (int i = 0; i < 3 && info.name[i] != 0; i++) {
+            name[i] = info.name[i];
+        }
+        name[4] = (char)('1' + element);
+        if (element < algoInformation[algo].mix) {
+            name[7] = (char)('0' + EditorPfm3Algo::table(algo)[element * 2 + 1]);
+        } else {
+            name[5] = 0;
+            cell.setUnavailable();
+        }
+        cell.setName(name);
+    } else {
+        cell.setName(longName(info.name));
+        const float playMode = pfm3Preset()->engine1.playMode;
+        if (block == Pfm3Block::Engine2 && ((field == 0 && playMode == PLAY_MODE_POLY) ||
+                                            ((field == 1 || field == 2) && playMode != PLAY_MODE_UNISON))) {
+            cell.setUnavailable();
+        }
+    }
+
+    const float value = ((float*)pfm3Preset())[flatIndex];
+    readValue(info, value, cell);
+
+    const OscillatorParams& osc = (&pfm3Preset()->osc1)[element];
+    if (info.displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY && osc.frequencyType == OSC_FT_FIXE) {
+        // Both show the frequency in Hz.
+        const int hertz = osc.frequencyMul * 1000.0f + osc.detune * 100.0f;
+        cell.setInt(hertz < 0 ? 0 : hertz);
+    }
+}
+
+void EditorPfm3::paintParamCell(Canvas& canvas, int encoder, const ParamCell& cell) {
+    if (!isInMatrixPage(synthState_->fullState_.mainPage)) {
+        EditorParamPage::paintParamCell(canvas, encoder, cell);
+        return;
+    }
+    ParamCell second;
+    readParamCell(5, second);
+    const EditorTheme& theme = getTheme();
+    cell.paintMatrix(canvas, encoder, !second.isNone(), theme.buttonColor, theme.backgroundColor, cellChangedColor(encoder));
 }
 
 void EditorPfm3::encoderTurned(int encoder, int ticks) {
@@ -1029,40 +1060,6 @@ EditorParamInfo EditorPfm3::paramInfoFor(int encoder) const {
     return info;
 }
 
-void EditorPfm3::updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue,
-                                                float newFloatValue) {
-    if (info.displayType != DISPLAY_TYPE_FLOAT_OSC_FREQUENCY) {
-        EditorParamPage::updateEncoderValueWithoutCursor(encoderInRow, element, info, oldValue, newFloatValue);
-        return;
-    }
-    // Hack... to deal with the special case of the fixed frequency.....
-    int oRow = element;
-    OscillatorParams* oParam = (OscillatorParams*)&pfm3Preset()->osc1;
-    OscFrequencyType ft = (OscFrequencyType)oParam[oRow].frequencyType;
-
-    if (ft == OSC_FT_FIXE) {
-        int newValue = oParam[oRow].frequencyMul * 1000.0 + oParam[oRow].detune * 100;
-        if (newValue < 0) {
-            newValue = 0;
-        }
-        tft_->print(newValue);
-        if (newValue < 10000) {
-            tft_->print(' ');
-        }
-        if (newValue < 1000) {
-            tft_->print(' ');
-        }
-        if (newValue < 100) {
-            tft_->print(' ');
-        }
-        if (newValue < 10) {
-            tft_->print(' ');
-        }
-    } else {
-        tft_->printFloatWithSpace(newFloatValue);
-    }
-}
-
 void EditorPfm3::drawAlgorithm() {
     tft_->drawAlgoTable(EditorPfm3Algo::table(pfm3Preset()->engine1.algo));
 }
@@ -1126,80 +1123,6 @@ void EditorPfm3::drawEditorButton(int button, const struct EditorMenu* editMenu,
         drawEditorButtonDefault(button, editMenu, page);
         return;
     }
-}
-
-void EditorPfm3::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                    const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-
-    if (slot.kind == EditorSlotKind::Action) {
-        tft_->print("Sync");
-        return;
-    }
-    if (slot.kind == EditorSlotKind::Custom) {
-        if (slot.context == (uint8_t)EditorCustomContext::StepSeq) {
-            tft_->print(slot.id == 0 ? "Cursr" : "Level");
-        } else {
-            tft_->print("Steps");
-        }
-        return;
-    }
-    if (slot.kind != EditorSlotKind::Param) {
-        return;
-    }
-    if (slot.context != 0) {
-        EditorParamPage::printParameterName(button, slot, editMenu, page);
-        return;
-    }
-    Pfm3Param id = (Pfm3Param)slot.id;
-    int element = pfm3ParamElementOf(id);
-    int currentAlgo = (int)pfm3Preset()->engine1.algo;
-    EditorParamInfo info = paramInfoFor(button);
-
-    if (pfm3ParamBlockOf(id) == (uint8_t)Pfm3Block::Mod) {
-        struct ModulationIndex im = EditorPfm3Algo::modulationIndex[currentAlgo][element];
-        if (im.source == 0) {
-            hideParam_[button] = true;
-        } else if (element < 5) {
-            tft_->print((int)im.source);
-            tft_->print('-');
-            tft_->print((int)im.destination);
-        } else {
-            tft_->print("Fdbk");
-        }
-        return;
-    }
-
-    if (pfm3ParamBlockOf(id) == (uint8_t)Pfm3Block::OscMix) {
-        if (element < algoInformation[currentAlgo].mix) {
-            tft_->print(info.name);
-            tft_->print(element + 1);
-            tft_->printSmallChar('(');
-            tft_->printSmallChar(EditorPfm3Algo::table(currentAlgo)[element * 2 + 1]);
-            tft_->printSmallChar(')');
-        } else {
-            tft_->setCharColor(COLOR_GRAY_DARK);
-            tft_->print(info.name);
-            tft_->print(element + 1);
-            hideParam_[button] = true;
-        }
-        return;
-    }
-
-    if (id == pfm3Param(Pfm3Block::Engine2, 0, 0) && pfm3Preset()->engine1.playMode == PLAY_MODE_POLY) {
-        hideParam_[button] = true;
-        tft_->setCharColor(COLOR_GRAY_DARK);
-    } else if ((id == pfm3Param(Pfm3Block::Engine2, 0, 1) || id == pfm3Param(Pfm3Block::Engine2, 0, 2)) &&
-               pfm3Preset()->engine1.playMode != PLAY_MODE_UNISON) {
-        hideParam_[button] = true;
-        tft_->setCharColor(COLOR_GRAY_DARK);
-    }
-    tft_->print(info.name);
-    return;
 }
 
 void EditorPfm3::preparePage() {
@@ -1451,7 +1374,7 @@ void EditorPfm3::refreshOscilloBG() {
         } else if (editPage_ == 1) {
             refreshLfoEnv();
         } else if (editPage_ == 2) {
-            queueStepSeqBg(true);
+            showStepSeq(true);
         } else {
             tft_->oscilloBgActionClear();
         }
@@ -1460,21 +1383,29 @@ void EditorPfm3::refreshOscilloBG() {
     }
 }
 
-void EditorPfm3::queueStepSeqBg(bool full) {
-    (void)full;
+void EditorPfm3::showStepSeq(bool force) {
     const int which = synthState_->fullState_.buttonState[BUTTONID_EDIT_STEPS];
-    StepSequencerSteps* seqSteps = &((StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
-    const int sel = synthState_->getTimbre(synthState_->getCurrentTimbre())->getStepSelection(which);
-    uint8_t levels[16];
-    uint8_t colors[16];
+    const StepSequencerSteps* seqSteps = &((const StepSequencerSteps*)(&pfm3Preset()->lfoSteps1))[which];
+    StepPicture steps;
+    memset(&steps, 0, sizeof(steps));
     for (int k = 0; k < 16; k++) {
-        levels[k] = (uint8_t)seqSteps->steps[k];
-        colors[k] = COLOR_WHITE;
+        steps.height[k] = (uint8_t)((int)seqSteps->steps[k] * 100 / 15);
     }
-    tft_->oscilloBgSetStepSeq(levels, colors, sel);
-    ArpBgUpdate update;
-    update.full = true;
-    tft_->oscilloBgArp(update);
+    steps.length = 16;
+    steps.cursor = (int8_t)synthState_->getTimbre(currentTimbre())->getStepSelection(which);
+    steps.played = (int8_t)SynthEngineFactory::getPfm3(currentTimbre())->getSeqStepPlayed(which);
+    tft_->oscilloBgActionSteps(steps, force);
+}
+
+// The steps move by themselves.
+void EditorPfm3::mainLoopTask() {
+    const uint32_t now = HAL_GetTick();
+    if (now - pictureMillis_ >= 20) {
+        pictureMillis_ = now;
+        if (synthState_->fullState_.mainPage == 3 && editPage_ == 2) {
+            showStepSeq(false);
+        }
+    }
 }
 
 void EditorPfm3::refreshOscillatorOperatorShape() {

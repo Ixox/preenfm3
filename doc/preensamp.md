@@ -786,7 +786,8 @@ live audio trace. `EditorPreenSamp::drawAlgorithm()` paints a static min/max
 waveform (blue) of the **visible window** in the oscillo rect, with
 **yellow = start**, **red = end**, **green = loop start** (when Loop is `On`), and
 the anchored marker (the zoom pivot) drawn 2 px wide. When the loop start is on the
-start, the yellow line hides it.
+start, the yellow line hides it. The shared Arp/Fx pages show the steps or the
+effects at this place instead.
 
 **Sample view (zoom / scroll).** The view is state of the editor, never stored in
 the preset: `zoomX10_` (10 = 1.0x), `viewStart_`, `viewAnchor_` (start,

@@ -106,6 +106,7 @@ void ByosEngine::startVoice(Voice* voice, int note, int velocity, uint32_t index
     voice->noteFrequency_ = noteFrequency;
     voice->velocity_ = state.velocityGain;
     voice->index_ = index;
+    voice->startFxGain();
     voice->playing_ = true;
     voice->released_ = false;
     voice->isFullOfZero_ = false;

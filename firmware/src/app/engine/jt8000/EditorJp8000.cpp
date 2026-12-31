@@ -41,9 +41,7 @@ static const char* const jt8000InfoLines[] = {
 };
 
 
-// The third encoder column only has 64 px before the screen edge: six large
-// characters, which does not even hold "20000.0". Values are therefore drawn in
-// the small font (8 px a character, so eight of them) and formatted to fit.
+// A value of more than 7 characters is drawn in the small font.
 constexpr int kValueChars = 8;
 
 const JT::Params::ParamDesc* descOf(int index) {
@@ -212,8 +210,7 @@ const NormScale* normScaleFor(uint16_t id) {
     return nullptr;
 }
 
-// One value, at most kValueChars characters, space padded so that a shorter
-// value erases the longer one it replaces.
+// One value, at most kValueChars characters, space padded.
 void formatValue(char* out, const JT::Params::ParamDesc* d, float norm) {
     int n = 0;
 
@@ -305,23 +302,6 @@ void formatValue(char* out, const JT::Params::ParamDesc* d, float norm) {
     out[kValueChars] = '\0';
 }
 
-void printValue(FirmwareTftDisplay* tft, const JT::Params::ParamDesc* d, float norm) {
-    char text[kValueChars + 1];
-    formatValue(text, d, norm);
-    tft->printSmallChars(text);
-}
-
-void printText(FirmwareTftDisplay* tft, const char* s) {
-    char text[kValueChars + 1];
-    int n = 0;
-    appendString(text, n, s);
-    while (n < kValueChars) {
-        text[n++] = ' ';
-    }
-    text[n] = '\0';
-    tft->printSmallChars(text);
-}
-
 } // namespace
 
 
@@ -331,38 +311,21 @@ EditorJp8000::EditorJp8000() {
     // is told apart by its label colour and its state bar, not by its fill.
     theme_.backgroundColor = COLOR_BLACK;
 
-    theme_.headerBackground = COLOR_STEEL_BLUE_DARK;
-    theme_.headerInstrumentColor = COLOR_CREAM;
-    theme_.headerPresetName = COLOR_CREAM;
-
     theme_.titleBackgroundColor = COLOR_STEEL_BLUE;
     theme_.titleTextColor = COLOR_CREAM;
 
     theme_.pageLabelBackground = COLOR_STEEL_BLUE;
     theme_.pageLabelColor = COLOR_CREAM;
 
-    theme_.buttonBackground = COLOR_STEEL_BLUE;
-    theme_.buttonBackgroundInactive = COLOR_STEEL_BLUE_DARK;
-    theme_.buttonText = COLOR_CREAM;
-    theme_.buttonTextInactive = COLOR_GRAY_LIGHT;
-    theme_.buttonIndicatorActive = COLOR_CREAM;
-    theme_.buttonIndicatorInactive = COLOR_GRAY_DARK;
+    theme_.buttonColor = COLOR_STEEL_BLUE_LIGHT;
 
-    theme_.paramNameColor = COLOR_CREAM;
-    theme_.paramValueColor = COLOR_CREAM;
-    theme_.paramValueChangedColor = COLOR_YELLOW;
 
     theme_.infoPopupBorder = COLOR_STEEL_BLUE_LIGHT;
     theme_.infoPopupBackground = COLOR_STEEL_BLUE_DARK;
     theme_.infoPopupTitle = COLOR_YELLOW;
     theme_.infoPopupText = COLOR_WHITE;
 
-    // Three encoder columns. The third one starts at paramX + 2 x cell, so a
-    // 7-character name (the table's longest) must end before x = 240:
-    // 6 + 2 x 78 + 70 = 232. Values are drawn in the small font, 8 px a
-    // character, so they fit in the same width.
     theme_.paramX = 6;
-    theme_.paramCellSpaceX = 78;
 
     theme_.oscilloX = 20;
     theme_.oscilloW = 152;
@@ -440,53 +403,42 @@ void EditorJp8000::printPageHeader() {
     }
 }
 
-void EditorJp8000::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                      const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-
-    if (slot.kind == EditorSlotKind::Param && slot.context == (uint8_t)CONTEXT_COMMON) {
-        EditorParamPage::printParameterName(button, slot, editMenu, page);
-        return;
-    }
-    if (slot.kind == EditorSlotKind::Param && slot.id < JP8000_PARAM_COUNT) {
-        tft_->print(kJp8000ParamLabels[slot.id]);
-    } else {
-        tft_->print("       ");
-    }
-}
-
-void EditorJp8000::displayParamValueImpl(int encoder, bool changed) {
+void EditorJp8000::readParamCell(int encoder, ParamCell& cell) {
     const EditorSlot slot = slotForEncoder(encoder);
-
     if (slot.kind == EditorSlotKind::Param && slot.context == (uint8_t)CONTEXT_COMMON) {
-        // The shared parameter (reverb send) is drawn by the common page code,
-        // exactly like on the shared Arp/Fx page. Drawing a second, small-font
-        // copy here put two values under the same name.
-        EditorParamPage::displayParamValueImpl(encoder, changed);
+        // The shared parameter (reverb send) belongs to the common page code.
+        EditorParamPage::readParamCell(encoder, cell);
         return;
     }
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(themeValueColor(changed));
-
     if (slot.kind != EditorSlotKind::Param || slot.id >= JP8000_PARAM_COUNT) {
-        printValue(tft_, nullptr, 0.0f);
         return;
     }
 
+    cell.setName(kJp8000ParamLabels[slot.id]);
     const Jp8000Params* params = (const Jp8000Params*)timbre()->getPatchMemory();
     const char* text = modOverrideText(params, slot.id);
     if (text != nullptr) {
-        printText(tft_, text);
+        cell.setText(text);
         return;
     }
-    printValue(tft_, descOf(slot.id), fminf(normOf(params, slot.id), maxNormOf(slot.id)));
+    const JT::Params::ParamDesc* d = descOf(slot.id);
+    if (d == nullptr) {
+        return;
+    }
+    const float maxNorm = maxNormOf(slot.id);
+    const float norm = fminf(normOf(params, slot.id), maxNorm);
+    char value[kValueChars + 1];
+    formatValue(value, d, norm);
+    cell.setText(value);
+    if (d->type == JT::Params::Type::Select) {
+        cell.setChoice(JT::Curves::toOptionIndex(*d, norm), d->optionCount);
+    } else if (d->type == JT::Params::Type::Toggle) {
+        cell.setChoice(norm >= 0.5f ? 1 : 0, 2);
+    } else if (d->bipolarUi) {
+        cell.setRange(norm - 0.5f, -0.5f, 0.5f);
+    } else {
+        cell.setRange(norm, 0.0f, maxNorm);
+    }
 }
 
 void EditorJp8000::encoderTurned(int encoder, int ticks) {

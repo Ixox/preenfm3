@@ -108,10 +108,8 @@ ScreenSequencer::ScreenSequencer() {
     actionAmount_ = 0;
     actionBoxes_ = false;
     actionEdit_ = false;
-    heldButton_ = -1;
     heldLabels_ = 0;
     beatBlocks_ = 0;
-    heldSince_ = 0;
     popupY_ = SEQ_POPUP_Y;
     helpSecondPage_ = false;
     actionSeed_ = 0;
@@ -155,6 +153,7 @@ void ScreenSequencer::refresh(int startRefreshStatus, int endRefreshStatus) {
 }
 
 void ScreenSequencer::mainLoopTask() {
+    refreshHeldLabels();
     if (unlikely(popupText_[0] != 0) && visible() && *refreshStatusP_ == 0) {
         drawPendingPopup();
     }
@@ -270,10 +269,10 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
             popupTicks_ = 0;
             tft_->pauseRefresh();
             tft_->clear();
-            tft_->fillArea(SEQ_SCREEN_X, SEQ_SCREEN_Y, SEQ_SCREEN_W, SEQ_HEADER_H, SEQ_COLOR_ACCENT_DARK);
+            tft_->drawHeader(SEQ_COLOR_ACCENT);
             tft_->setCursorInPixel(SEQ_HEADER_TITLE_X, SEQ_HEADER_TITLE_Y);
-            tft_->print("SEQ ", SEQ_COLOR_ACCENT, SEQ_COLOR_ACCENT_DARK);
-            tft_->print(sequencer_->getSequenceName(), SEQ_COLOR_TEXT, SEQ_COLOR_ACCENT_DARK);
+            tft_->print("SEQ ", SEQ_COLOR_ACCENT, COLOR_BUTTON);
+            tft_->print(sequencer_->getSequenceName(), SEQ_COLOR_TEXT, COLOR_BUTTON);
             break;
         case 19:
             drawHeaderClock();
@@ -308,6 +307,12 @@ void ScreenSequencer::refreshSequencerByStep(int instrument, int& refreshStatus,
     }
 }
 
+// A box the encoders change, or its lower part, with the thin line at the bottom.
+static void fillBlueBox(TftDisplay* tft, int x, int y, int width, int height) {
+    tft->fillArea(x, y, width, height - 1, COLOR_BLUE_VERY_DARK);
+    tft->fillArea(x, y + height - 1, width, 1, COLOR_BLUE_EDGE);
+}
+
 void ScreenSequencer::refreshTrackByStep(int instrument, int& refreshStatus, int& endRefreshStatus) {
     switch (refreshStatus) {
     case 16:
@@ -319,8 +324,7 @@ void ScreenSequencer::refreshTrackByStep(int instrument, int& refreshStatus, int
         // on the rows instead: no cells, only the name of the state.
         if (trackState_ == 0) {
             for (int i = 0; i < 3; i++) {
-                tft_->fillArea(SEQ_STEP_BOX_X + i * SEQ_STEP_BOX_DX, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H,
-                               COLOR_BLUE_VERY_DARK);
+                fillBlueBox(tft_, SEQ_STEP_BOX_X + i * SEQ_STEP_BOX_DX, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H);
             }
         } else {
             const int length = 4;
@@ -377,7 +381,7 @@ void ScreenSequencer::drawTrackRow(int instrument, int inst) {
     bool seqEditable = (trackState_ == 0 && current);
     int textY = rowY + SEQ_TRACK_SEQNUM_DY;
     if (trackState_ != 0) {
-        tft_->fillArea(SEQ_TRACK_SEQNUM_X - 2, textY - 3, 4 * Font_Small.stepX + 1, Font_Small.height + 6, COLOR_BLUE_VERY_DARK);
+        fillBlueBox(tft_, SEQ_TRACK_SEQNUM_X - 2, textY - 3, 4 * Font_Small.stepX + 1, Font_Small.height + 6);
         tft_->setCharBackgroundColor(COLOR_BLUE_VERY_DARK);
     }
     tft_->setCharColor(current ? SEQ_COLOR_ACCENT
@@ -400,7 +404,7 @@ void ScreenSequencer::drawTrackRow(int instrument, int inst) {
 
     Rect meterRect;
     if (getMeterGeometry(inst, meterRect)) {
-        drawTimbreMeter(tft_, synthState_, inst, meterRect, MeterColors{}, true);
+        drawTimbreMeter(tft_, synthState_, inst, meterRect, MeterColors{}, true, true);
     }
 
     if (current) {
@@ -520,7 +524,9 @@ static void drawHeaderCell(TftDisplay* tft, int x, int w, const char* label, con
     tft->fillArea(x, firstEnd, w, secondY - firstEnd, background);
     tft->fillArea(x, valueY, valueX - x, Font_Large.height, background);
     tft->fillArea(valueX + valueW, valueY, x + w - valueX - valueW, Font_Large.height, background);
-    tft->fillArea(x, secondEnd, w, SEQ_HEAD_Y + SEQ_HEAD_H - secondEnd, background);
+    // One line is left below the texts.
+    tft->fillArea(x, secondEnd, w, SEQ_HEAD_Y + SEQ_HEAD_H - secondEnd,
+                  background == COLOR_BLUE_VERY_DARK ? COLOR_BLUE_EDGE : background);
 
     tft->setCharBackgroundColor(background);
     tft->setCharColor(labelColor);
@@ -629,8 +635,8 @@ void ScreenSequencer::drawStepFrame(int instrument) {
     // The boxes: drawStepPosition() and drawStepReadout() fill them.
     for (int i = 0; i < 3; i++) {
         const int x = SEQ_STEP_BOX_X + i * SEQ_STEP_BOX_DX;
-        tft_->fillArea(x, SEQ_STEP_TOP_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
-        tft_->fillArea(x, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H, COLOR_BLUE_VERY_DARK);
+        fillBlueBox(tft_, x, SEQ_STEP_TOP_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H);
+        fillBlueBox(tft_, x, SEQ_STEP_BOTTOM_Y, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H);
     }
 }
 
@@ -814,7 +820,11 @@ static void drawBlock(TftDisplay* tft, int headerY, const char* title, bool acti
     tft->print(title, titleColor, titleBg);
     for (int i = 0; i < 6; i++) {
         int y = headerY + SEQ_EDIT_ROW_HEADER_ROW1_DY + (i / 3) * SEQ_EDIT_ROW_ROW1_ROW2_DY;
-        tft->fillArea(cellX(i % 3) + SEQ_EDIT_BOX_DX, y + SEQ_EDIT_BOX_DY, SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H, cellBackground(active));
+        if (active) {
+            fillBlueBox(tft, cellX(i % 3) + SEQ_EDIT_BOX_DX, y + SEQ_EDIT_BOX_DY, SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H);
+        } else {
+            tft->fillArea(cellX(i % 3) + SEQ_EDIT_BOX_DX, y + SEQ_EDIT_BOX_DY, SEQ_EDIT_BOX_W, SEQ_EDIT_BOX_H, cellBackground(false));
+        }
     }
 }
 
@@ -1516,62 +1526,66 @@ void ScreenSequencer::drawPlayButton() {
     bool running = sequencer_->isRunning();
     bool rec = sequencer_->isRecording((uint8_t)synthState_->getCurrentTimbre());
 
-    // Frame first (empty label), then the icons on top so each one can have its
-    // own colour.
-    tft_->drawSimpleBorderButton(nullptr, SEQ_TABS_Y, SEQ_TABS_DY, 3, SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+    // Button without name first, then the icons on top so each one can have its own colour.
+    tft_->drawButton(3, BUTTON_TYPE_ACTION, "", SEQ_COLOR_ACCENT);
+    tft_->setCharBackgroundColor(COLOR_BLACK);
 
-    int y = SEQ_TABS_Y + SEQ_TABS_DY + 3;
+    const int middle = TFT_BUTTON_X(3) + TFT_BUTTON_WIDTH / 2;
+    const int y = TFT_BUTTON_Y(3) + 4;
     char playIcon[2] = {(char)129, 0};
     char recIcon[2] = {(char)130, 0};
 
     if (rec) {
         // Two icons + 4 px gap: 10 + 4 + 10 = 24 px, centred.
-        int x = 40 - (Font_Large.stepX + 2);
-        tft_->setCharColor(running ? SEQ_COLOR_ON : SEQ_COLOR_OFF);
+        int x = middle - (Font_Large.stepX + 2);
+        tft_->setCharColor(running ? SEQ_COLOR_ON : SEQ_COLOR_TEXT_FAINT);
         tft_->setCursorInPixel(x, y);
         tft_->print(playIcon);
 
         tft_->setCharColor(SEQ_COLOR_ALERT);
         tft_->setCursorInPixel(x + Font_Large.stepX + 4, y);
         tft_->print(recIcon);
+        tft_->setCharBackgroundColor(SEQ_COLOR_BG);
         return;
     }
 
-    tft_->setCharColor(running ? SEQ_COLOR_ON : SEQ_COLOR_OFF);
-    tft_->setCursorInPixel(40 - Font_Large.stepX / 2, y);
+    tft_->setCharColor(running ? SEQ_COLOR_ON : SEQ_COLOR_TEXT_FAINT);
+    tft_->setCursorInPixel(middle - Font_Large.stepX / 2, y);
     tft_->print(playIcon);
+    tft_->setCharBackgroundColor(SEQ_COLOR_BG);
 }
 
 // Steps or Edit held: what each button does then, empty when it does nothing.
 void ScreenSequencer::drawHeldButton(int index, uint8_t labels) {
     static const char recIcon[2] = {(char)130, 0};
-    const char* label = nullptr;
+    const char* label = "";
     TFT_COLOR text = SEQ_COLOR_TEXT;
-    TFT_COLOR border = SEQ_COLOR_BORDER;
+    ButtonType type = BUTTON_TYPE_ACTION;
 
     if (labels & HELD_LABEL_EDIT) {
         if (index == 2) {
             label = "Edit";
-            border = SEQ_COLOR_ACCENT;
+            type = BUTTON_TYPE_TAB_SELECTED;
         }
     } else if (index == 0) {
         label = "Bar -";
     } else if (index == 1) {
         label = "Steps";
-        border = SEQ_COLOR_ACCENT;
+        type = BUTTON_TYPE_TAB_SELECTED;
     } else if (index == 2) {
         label = "Bar +";
     } else if (index == 3) {
         // Red starts recording, gray stops it.
         label = recIcon;
-        text = (labels & HELD_LABEL_ARMED) ? SEQ_COLOR_OFF : SEQ_COLOR_ALERT;
+        text = (labels & HELD_LABEL_ARMED) ? SEQ_COLOR_TEXT_FAINT : SEQ_COLOR_ALERT;
     } else if (index == 4) {
         label = (labels & HELD_LABEL_REDO) ? "Redo" : "Undo";
-        text = (labels & HELD_LABEL_SAVED) ? SEQ_COLOR_TEXT : SEQ_COLOR_TEXT_FAINT;
+        type = (labels & HELD_LABEL_SAVED) ? BUTTON_TYPE_ACTION : BUTTON_TYPE_DISABLED;
     }
-    // "Pattern" is wider than its button.
-    tft_->fillArea((index % 3) * 80, SEQ_TABS_Y + (index > 2 ? SEQ_TABS_DY : 0), 80, 21, SEQ_COLOR_BG);
-    tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, (uint8_t)index, text, border);
+    if (label[0] == 0) {
+        type = BUTTON_TYPE_EMPTY;
+    }
+    tft_->drawButton((uint8_t)index, type, label, SEQ_COLOR_ACCENT, 0, 0, text);
 }
 
 void ScreenSequencer::drawBottomButton(int index) {
@@ -1589,36 +1603,18 @@ void ScreenSequencer::drawBottomButton(int index) {
         return;
     }
 
-    // Multi-state tabs: yellow when active, dark yellow when not. The state
-    // indicator segments are yellow (active) / dark yellow (inactive).
-    TFT_COLOR bg = SEQ_COLOR_ACCENT_DARK;
-    TFT_COLOR text = SEQ_COLOR_TEXT;
-
     switch (index) {
-    case 0: { // Track (3 states: INST / SOLO / MUTE)
-        bool active = (seqPage_ == SEQ_PAGE_TRACK);
-        bg = active ? SEQ_COLOR_ACCENT : SEQ_COLOR_ACCENT_DARK;
-        text = active ? SEQ_COLOR_ACCENT_DARK : SEQ_COLOR_TEXT;
-        tft_->drawButton("Pattern", SEQ_TABS_Y, SEQ_TABS_DY, 0, 3, active ? (uint8_t)(trackState_ + 1) : 0, bg, text, text, SEQ_COLOR_ACCENT,
-                         SEQ_COLOR_ACCENT_DARK);
+    case 0: // Track (3 states: INST / SOLO / MUTE)
+        tft_->drawButton(0, seqPage_ == SEQ_PAGE_TRACK ? BUTTON_TYPE_TAB_SELECTED : BUTTON_TYPE_TAB, "Pattern", SEQ_COLOR_ACCENT, 3,
+                         trackState_);
         break;
-    }
-    case 1: { // SEQ (sequence editor, 2 states N/V/G <-> P/M/R)
-        bool active = (seqPage_ == SEQ_PAGE_STEPS);
-        bg = active ? SEQ_COLOR_ACCENT : SEQ_COLOR_ACCENT_DARK;
-        text = active ? SEQ_COLOR_ACCENT_DARK : SEQ_COLOR_TEXT;
-        tft_->drawButton("Steps", SEQ_TABS_Y, SEQ_TABS_DY, 1, 2, active ? (uint8_t)(stepState_ + 1) : 0, bg, text, text, SEQ_COLOR_ACCENT,
-                         SEQ_COLOR_ACCENT_DARK);
+    case 1: // SEQ (sequence editor, 2 states N/V/G <-> P/M/R)
+        tft_->drawButton(1, seqPage_ == SEQ_PAGE_STEPS ? BUTTON_TYPE_TAB_SELECTED : BUTTON_TYPE_TAB, "Steps", SEQ_COLOR_ACCENT, 2,
+                         stepState_);
         break;
-    }
-    case 2: { // Edit (Groove / Seq / Patt)
-        bool active = isEditPage();
-        bg = active ? SEQ_COLOR_ACCENT : SEQ_COLOR_ACCENT_DARK;
-        text = active ? SEQ_COLOR_ACCENT_DARK : SEQ_COLOR_TEXT;
-        tft_->drawButton("Edit", SEQ_TABS_Y, SEQ_TABS_DY, 2, 3, active ? (uint8_t)(editState_ + 1) : 0, bg, text, text, SEQ_COLOR_ACCENT,
-                         SEQ_COLOR_ACCENT_DARK);
+    case 2: // Edit (Groove / Seq / Patt)
+        tft_->drawButton(2, isEditPage() ? BUTTON_TYPE_TAB_SELECTED : BUTTON_TYPE_TAB, "Edit", SEQ_COLOR_ACCENT, 3, editState_);
         break;
-    }
     case 3: // Play
         drawPlayButton();
         break;
@@ -1626,27 +1622,27 @@ void ScreenSequencer::drawBottomButton(int index) {
         if (seqPage_ == SEQ_PAGE_TRACK) {
             bool rec = sequencer_->isRecording((uint8_t)synthState_->getCurrentTimbre());
             char label[2] = {(char)130, 0};
-            tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, 4, rec ? SEQ_COLOR_ALERT : SEQ_COLOR_OFF, SEQ_COLOR_BORDER);
+            tft_->drawButton(4, BUTTON_TYPE_ACTION, label, SEQ_COLOR_ACCENT, 0, 0, rec ? SEQ_COLOR_ALERT : SEQ_COLOR_TEXT_FAINT);
         } else if (seqPage_ == SEQ_PAGE_STEPS) {
             char label[2] = {(char)131, 0};
-            tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, 4, SEQ_COLOR_ALERT, SEQ_COLOR_BORDER);
+            tft_->drawButton(4, BUTTON_TYPE_ACTION, label, SEQ_COLOR_ACCENT, 0, 0, SEQ_COLOR_ALERT);
         } else if (seqPage_ == SEQ_PAGE_PATTERN) {
             char label[2] = {(char)132, 0};
-            tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, 4, editAltMode_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+            tft_->drawButton(4, BUTTON_TYPE_ACTION, label, SEQ_COLOR_ACCENT, 0, 0, editAltMode_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT);
         } else if (seqPage_ == SEQ_PAGE_GROOVE) {
             char label[2] = {(char)132, 0};
-            tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, 4, grooveBottom_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+            tft_->drawButton(4, BUTTON_TYPE_ACTION, label, SEQ_COLOR_ACCENT, 0, 0, grooveBottom_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT);
         } else if (seqPage_ == SEQ_PAGE_SEQ) {
             char label[2] = {(char)132, 0};
-            tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, 4, editAltMode_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+            tft_->drawButton(4, BUTTON_TYPE_ACTION, label, SEQ_COLOR_ACCENT, 0, 0, editAltMode_ ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT);
         } else {
-            tft_->drawSimpleBorderButton(nullptr, SEQ_TABS_Y, SEQ_TABS_DY, 4, SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+            tft_->drawButton(4, BUTTON_TYPE_EMPTY, "", SEQ_COLOR_ACCENT);
         }
         break;
     }
     case 5: { // Help
         bool active = (seqPage_ == SEQ_PAGE_HELP);
-        tft_->drawSimpleBorderButton("?", SEQ_TABS_Y, SEQ_TABS_DY, 5, active ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT, SEQ_COLOR_BORDER);
+        tft_->drawButton(5, BUTTON_TYPE_ACTION, "?", SEQ_COLOR_ACCENT, 0, 0, active ? SEQ_COLOR_ACCENT : SEQ_COLOR_TEXT);
         break;
     }
     }
@@ -2057,8 +2053,7 @@ static void drawStepCell(TftDisplay* tft, int cell, int y, const char* label, co
     // Around the text and between its two parts, so it can change without
     // erasing first.
     tft->fillArea(left, y, SEQ_STEP_BOX_W, SEQ_STEP_TEXT_DY, COLOR_BLUE_VERY_DARK);
-    tft->fillArea(left, textY + Font_Small.height, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H - SEQ_STEP_TEXT_DY - Font_Small.height,
-                  COLOR_BLUE_VERY_DARK);
+    fillBlueBox(tft, left, textY + Font_Small.height, SEQ_STEP_BOX_W, SEQ_STEP_BOX_H - SEQ_STEP_TEXT_DY - Font_Small.height);
     tft->fillArea(left, textY, x - left, Font_Small.height, COLOR_BLUE_VERY_DARK);
     tft->fillArea(valueX - Font_Small.stepX, textY, Font_Small.stepX, Font_Small.height, COLOR_BLUE_VERY_DARK);
     tft->fillArea(x + width, textY, left + SEQ_STEP_BOX_W - x - width, Font_Small.height, COLOR_BLUE_VERY_DARK);
@@ -2943,10 +2938,6 @@ void ScreenSequencer::buttonPressed(int instrument, int button) {
             return;
         }
         closeStepMenu();
-    }
-    // Released after its encoder actions were shown: not a click.
-    if (actionBoxes_ && button == (actionEdit_ ? BUTTON_SWITCH_3 : BUTTON_SWITCH_2)) {
-        return;
     }
     // The SEQ key no longer toggles play/stop; use the Play button (4).
     if (button == BUTTON_SWITCH_SEQUENCER) {

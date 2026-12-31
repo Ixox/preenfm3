@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <math.h>
+
 #include "Matrix.h"
 #include "Pfm3DspTables.h"
 #include "SynthStateAware.h"
@@ -32,9 +34,11 @@ struct OscState {
     float mainFrequency;
     float fromFrequency;
     float nextFrequency;
+    // Level of the shape played by the current block.
+    const struct WaveTable* waveTable;
 };
 
-extern float exp2_harm[];
+extern const float exp2_harm[];
 
 class Osc : public SynthStateAware {
 public:
@@ -55,37 +59,64 @@ public:
             (oscState->mainFrequency * (matrix->getDestination(destFreq_) + matrix->getDestination(ALL_OSC_FREQ)) * .1f);
     }
 
-    inline const struct WaveTable* getWaveTable() {
-        return &waveTables[(int)oscillator_->shape];
+    // Once per block, before any sample: picks the level that suits the
+    // frequency of the note and keeps the phase when the table changes.
+    inline const struct WaveTable* selectWaveTable(struct OscState* oscState, float expHarm) {
+        const int shape = (int)oscillator_->shape;
+        const struct WaveTable* waveTable = &waveTables[shape];
+        const struct WaveLevels& levels = waveLevels[shape];
+        const float frequency = fabsf(oscState->mainFrequency * expHarm);
+        float maxFrequency = levels.maxFrequency;
+        for (int l = 0; l < levels.count && frequency > maxFrequency; l++) {
+            waveTable = &levels.tables[l];
+            maxFrequency *= 2.0f;
+        }
+
+        if (unlikely(waveTable != oscState->waveTable)) {
+            if (oscState->waveTable != nullptr) {
+                oscState->index *= oscState->waveTable->phaseMul * (waveTable->max + 1);
+            }
+            oscState->waveTable = waveTable;
+        }
+        if (unlikely(waveTable->useFreq == 0.0f)) {
+            // Noise steps from sample to sample: no fraction, so no interpolation.
+            oscState->index = floorf(oscState->index);
+        }
+        return waveTable;
+    }
+
+    // Reads the table at any position, also negative.
+    static inline __attribute__((always_inline)) float readTable(const float* wave, int max, float position) {
+        const float whole = floorf(position);
+        const int index = (int)whole;
+        const float sample = wave[index & max];
+        return sample + (wave[(index + 1) & max] - sample) * (position - whole);
+    }
+
+    // Same, and brings the position back inside the table.
+    static inline __attribute__((always_inline)) float readTableAndWrap(const float* wave, int max, float& position) {
+        const float whole = floorf(position);
+        const float fraction = position - whole;
+        const int index = (int)whole & max;
+        position = fraction + index;
+        const float sample = wave[index];
+        return sample + (wave[(index + 1) & max] - sample) * fraction;
     }
 
     inline float getNextSample(struct OscState* oscState, const struct WaveTable* waveTable) {
-        oscState->index += oscState->frequency * waveTable->precomputedValue + waveTable->floatToAdd;
-
-        // convert to int;
-        int indexInteger = oscState->index;
-        // keep decimal part;
-        oscState->index -= indexInteger;
-        // Put it back inside the table
-        indexInteger &= waveTable->max;
-        // Readjust the floating pont inside the table
-        oscState->index += indexInteger;
-
-        return waveTable->table[indexInteger];
+        float index = oscState->index + oscState->frequency * waveTable->precomputedValue + waveTable->floatToAdd;
+        const float sample = readTableAndWrap(waveTable->table, waveTable->max, index);
+        oscState->index = index;
+        return sample;
     }
 
     inline float getPhase(struct OscState* oscState) {
-        struct WaveTable* waveTable = &waveTables[(int)oscillator_->shape];
+        const struct WaveTable* waveTable = oscState->waveTable;
         return oscState->index * waveTable->phaseMul;
     }
 
-    inline float geIndexFromtPhase(float phase) {
-        struct WaveTable* waveTable = &waveTables[(int)oscillator_->shape];
-        return phase * waveTable->max;
-    }
-
     inline __attribute__((always_inline)) float getPhaseIncrement(struct OscState* oscState) {
-        struct WaveTable* waveTable = &waveTables[(int)oscillator_->shape];
+        const struct WaveTable* waveTable = oscState->waveTable;
         return oscState->frequency * waveTable->precomputedValue + waveTable->floatToAdd;
     }
 
@@ -94,8 +125,8 @@ public:
     // slave frequency is set, before this slave getNextSample().
     inline __attribute__((always_inline)) void hardSyncToMaster(struct OscState* oscState, Osc* masterOsc, struct OscState* masterState,
                                                                 float masterPhase) {
-        struct WaveTable* waveTable = &waveTables[(int)oscillator_->shape];
-        float masterIncrement = masterOsc->getPhaseIncrement(masterState) * waveTables[(int)masterOsc->oscillator_->shape].phaseMul;
+        const struct WaveTable* waveTable = oscState->waveTable;
+        float masterIncrement = masterOsc->getPhaseIncrement(masterState) * masterState->waveTable->phaseMul;
 
         if (unlikely(!(masterIncrement > 0.0f))) {
             // Reversed phase: keep the legacy sample-rounded reset.
@@ -116,44 +147,27 @@ public:
     }
 
     inline float* getNextBlock(struct OscState* oscState) {
-        int shape = (int)oscillator_->shape;
-        int max = waveTables[shape].max;
-        const float* wave = waveTables[shape].table;
-        float freq = oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd;
+        const struct WaveTable* waveTable = oscState->waveTable;
+        int max = waveTable->max;
+        const float* wave = waveTable->table;
+        float freq = oscState->frequency * waveTable->precomputedValue + waveTable->floatToAdd;
         float fIndex = oscState->index;
-        int iIndex;
         float* oscValuesToFill = oscValues[oscValuesCpt];
         oscValuesCpt++;
         oscValuesCpt &= 0x3;
 
         for (int k = 0; k < 32;) {
             fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex];
+            oscValuesToFill[k++] = readTableAndWrap(wave, max, fIndex);
 
             fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex];
+            oscValuesToFill[k++] = readTableAndWrap(wave, max, fIndex);
 
             fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex];
+            oscValuesToFill[k++] = readTableAndWrap(wave, max, fIndex);
 
             fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex];
+            oscValuesToFill[k++] = readTableAndWrap(wave, max, fIndex);
         }
         oscState->index = fIndex;
         return oscValuesToFill;
@@ -161,10 +175,10 @@ public:
 
     inline float* getNextBlockWithFeedbackAndEnveloppe(struct OscState* oscState, float feedback, float& env, float envInc,
                                                        float freqMultiplier, float* lastValue) {
-        int shape = (int)oscillator_->shape;
-        int max = waveTables[shape].max;
-        const float* wave = waveTables[shape].table;
-        float freq = oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd;
+        const struct WaveTable* waveTable = oscState->waveTable;
+        int max = waveTable->max;
+        const float* wave = waveTable->table;
+        float freq = oscState->frequency * waveTable->precomputedValue + waveTable->floatToAdd;
         float fIndex = oscState->index;
         int iIndex;
         float* oscValuesToFill = oscValues[4];
@@ -180,16 +194,13 @@ public:
         float envIncM = envInc * freqMultiplier;
         for (int k = 0; k < 32; k++) {
             fIndex += freq;
-            iIndex = fIndex;
+            iIndex = floorf(fIndex);
             fIndex -= iIndex;
             iIndex &= max;
             fIndex += iIndex;
 
-            int index = iIndex + (localLastValue0 * phaseModulationAmplitude);
-            index &= max;
-
+            float newValue = readTable(wave, max, fIndex + localLastValue0 * phaseModulationAmplitude);
             // Get rid of DC offset
-            float newValue = wave[index];
             localLastValue0 = newValue - localLastValue1 + .99525f * localLastValue0;
             localLastValue1 = newValue;
 
@@ -205,54 +216,6 @@ public:
         oscState->index = fIndex;
         return oscValuesToFill;
     }
-
-    float* getNextBlockHQ(struct OscState* oscState) {
-        int shape = (int)oscillator_->shape;
-        int max = waveTables[shape].max;
-        const float* wave = waveTables[shape].table;
-        float freq = oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd;
-        float fIndex = oscState->index;
-        int iIndex;
-        float fp;
-        float* oscValuesToFill = oscValues[oscValuesCpt];
-        oscValuesCpt++;
-        oscValuesCpt &= 0x3;
-        for (int k = 0; k < 32;) {
-            fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            fp = fIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex] * (1 - fp) + wave[iIndex] * fp;
-
-            fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            fp = fIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex] * (1 - fp) + wave[iIndex] * fp;
-
-            fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            fp = fIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex] * (1 - fp) + wave[iIndex] * fp;
-
-            fIndex += freq;
-            iIndex = fIndex;
-            fIndex -= iIndex;
-            fp = fIndex;
-            iIndex &= max;
-            fIndex += iIndex;
-            oscValuesToFill[k++] = wave[iIndex] * (1 - fp) + wave[iIndex] * fp;
-        }
-        oscState->index = fIndex;
-        return oscValuesToFill;
-    };
 
 private:
     DestinationEnum destFreq_;

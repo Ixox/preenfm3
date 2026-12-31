@@ -14,6 +14,7 @@
 #include "Dx7Params.h"
 #include "Dx7SynthEngine.h"
 #include "MidiControlChange.h"
+#include "RandomTools.h"
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
@@ -302,6 +303,7 @@ void Dx7SynthEngine::startVoice(Voice* voice, const uint8_t* program, uint8_t no
     voice->midiVelocity_ = velocity;
     voice->fxNoteTrigger_ = 1;
     voice->index_ = index;
+    voice->startFxGain();
     voice->playing_ = true;
     voice->released_ = false;
     voice->isFullOfZero_ = false;
@@ -434,6 +436,96 @@ void Dx7SynthEngine::renderVoice(Voice* voice) {
 
 void Dx7SynthEngine::initNewPreset() {
     memcpy(program_[timbreNumber_], dx7InitVoice, DX7_PROGRAM_SIZE);
+    afterNewParamsLoad();
+}
+
+const char* const* Dx7SynthEngine::getRandomizerNames() const {
+    static const char* const names[] = {"Operator", "Envelope", "Indices", "Modul"};
+    return names;
+}
+
+// The operators heard directly, for each algorithm. Bit 0 is the operator 6.
+static const uint8_t dx7Carriers[32] = {
+    0x28, 0x28, 0x24, 0x24, 0x2a, 0x2a, 0x28, 0x28, 0x28, 0x24, 0x24, 0x28, 0x28, 0x28, 0x28, 0x20,
+    0x20, 0x20, 0x26, 0x34, 0x36, 0x2e, 0x36, 0x3e, 0x3e, 0x34, 0x34, 0x29, 0x3a, 0x39, 0x3e, 0x3f,
+};
+
+void Dx7SynthEngine::randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) {
+    // Low and high value of R1 to R4 and L1 to L3. L4 is 0: the notes end.
+    static const uint8_t envelopes[3][7][2] = {
+        {{80, 99}, {35, 70}, {25, 50}, {40, 70}, {99, 99}, {60, 95}, {0, 30}},
+        {{38, 60}, {20, 50}, {15, 40}, {25, 45}, {92, 99}, {80, 99}, {65, 95}},
+        {{52, 99}, {20, 90}, {15, 80}, {30, 80}, {90, 99}, {40, 99}, {0, 99}},
+    };
+    uint8_t* program = program_[timbreNumber_];
+
+    if (operatorRandom > 0) {
+        program[134] = getRandomInt(32);
+        program[155] = 0x3F;
+    }
+    const uint8_t carriers = dx7Carriers[program[134] & 0x1F];
+
+    // op 0 is the operator 6.
+    for (int op = 0; op < 6; op++) {
+        uint8_t* params = program + op * 21;
+        const bool carrier = (carriers & (1 << op)) != 0;
+
+        if (operatorRandom > 0) {
+            static const uint8_t lastRatio[2][3] = {{4, 7, 15}, {2, 2, 4}};
+            static const uint8_t detunes[] = {1, 3, 7};
+            params[17] = 0; // ratio, not fixed
+            params[18] = getRandomInt(lastRatio[carrier ? 1 : 0][operatorRandom - 1] + 1);
+            params[19] = operatorRandom == 3 && !carrier && getRandomInt(3) == 0 ? getRandomInt(100) : 0;
+            const int detune = detunes[operatorRandom - 1];
+            params[20] = 7 + getRandomBetween(-detune, detune);
+        }
+
+        if (envelopeTypeRandom > 0) {
+            for (int i = 0; i < 7; i++) {
+                const uint8_t* range = envelopes[envelopeTypeRandom - 1][i];
+                params[i] = getRandomBetween(range[0], range[1]);
+            }
+            params[7] = 0;
+        }
+
+        // Another algorithm can make a carrier of a soft modulator.
+        if (carrier && (operatorRandom > 0 || imRandom > 0)) {
+            params[16] = 99 - 2 * (__builtin_popcount(carriers) - 1);
+            params[9] = 0;
+            params[10] = 0;
+        } else if (imRandom > 0) {
+            static const uint8_t levels[3][2] = {{40, 68}, {55, 80}, {68, 94}};
+            params[16] = getRandomBetween(levels[imRandom - 1][0], levels[imRandom - 1][1]);
+            params[15] = getRandomBetween(1, 1 + 2 * imRandom);
+            // Less modulation on the high notes, against aliasing.
+            params[8] = 39;
+            params[9] = 0;
+            params[10] = getRandomInt(30);
+            params[12] = 0;
+        }
+
+        if (modulationRandom > 0) {
+            params[14] = getRandomInt(4) < modulationRandom ? getRandomBetween(1, modulationRandom) : 0;
+        }
+    }
+
+    if (imRandom > 0) {
+        program[135] = getRandomBetween(imRandom - 1, 1 + 2 * imRandom);
+    }
+
+    if (modulationRandom > 0) {
+        static const uint8_t pitchDepths[] = {10, 20, 50};
+        static const uint8_t ampDepths[] = {20, 45, 80};
+        program[137] = getRandomBetween(10, 35 + 10 * modulationRandom);
+        program[138] = getRandomInt(60);
+        program[139] = getRandomInt(pitchDepths[modulationRandom - 1] + 1);
+        program[140] = getRandomInt(ampDepths[modulationRandom - 1] + 1);
+        program[141] = getRandomInt(2);
+        // Sample and hold is the last waveform, only at the highest value.
+        program[142] = getRandomInt(modulationRandom == 1 ? 1 : (modulationRandom == 2 ? 5 : 6));
+        program[143] = getRandomBetween(1, 1 + modulationRandom);
+    }
+
     afterNewParamsLoad();
 }
 

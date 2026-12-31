@@ -131,10 +131,4 @@
 #define SEQ_HELP_LINE_STEP      15  // line spacing, 14 lines max
 #define SEQ_HELP_LINES_PER_STEP 2   // lines drawn per refresh step
 
-// --- Bottom bar ---
-#define SEQ_TABS_Y     270 // first button row y
-#define SEQ_TABS_DY    29  // second row offset
-#define SEQ_TABS_COL_W 80  // button column pitch
-#define SEQ_TABS_COL_X 40  // first column centre x
-
 #endif

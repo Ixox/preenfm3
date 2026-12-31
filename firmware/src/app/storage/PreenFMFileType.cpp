@@ -19,7 +19,8 @@
 #include "SelectionSort.h"
 #include "engine/pfm3/Pfm3Preset.h"
 
-__attribute__((section(".ram_d2c"))) char storageBuffer[PROPERTY_FILE_SIZE];
+// Aligned: PreenWave also uses it for float values.
+__attribute__((section(".ram_d2c"), aligned(4))) char storageBuffer[PROPERTY_FILE_SIZE];
 __attribute__((section(".ram_d2c"))) static FIL file;
 
 PreenFMFileType::PreenFMFileType() {

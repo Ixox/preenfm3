@@ -65,6 +65,8 @@ public:
 
     void loadDx7Patch(const uint8_t* packedPatch) override;
     void initNewPreset() override;
+    const char* const* getRandomizerNames() const override;
+    void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) override;
     uint8_t* getPatchMemory() override {
         return program_[timbreNumber_];
     }

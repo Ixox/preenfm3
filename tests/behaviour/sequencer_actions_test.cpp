@@ -464,60 +464,45 @@ TEST_CASE("help: two pages for the steps, one for the others") {
 TEST_CASE("Steps or Edit held: the boxes show the actions") {
     SynthHarness h;
     prepare(h, SYNTH_ENGINE_DRUM909);
-    // Main loop, every 10 ms.
-    auto hold = [&](int button, int ms) {
-        for (int t = 0; t < ms; t += 10) {
-            displaySequencer.setHeldButton(button);
-            h.render(10);
-        }
-        displaySequencer.setHeldButton(button);
-    };
-    // Two short presses do not add up.
-    hold(BUTTON_SWITCH_2, 150);
-    hold(-1, 50);
-    hold(BUTTON_SWITCH_2, 150);
-    CHECK_FALSE(displaySequencer.showsActionBoxes());
-    hold(BUTTON_SWITCH_2, 200);
+    CHECK(synthState.buttonHeld(BUTTON_SWITCH_2));
     CHECK(displaySequencer.showsActionBoxes());
-    hold(-1, 0);
+    synthState.buttonReleased(BUTTON_SWITCH_2);
     CHECK_FALSE(displaySequencer.showsActionBoxes());
 
     // At once when an encoder turns.
-    hold(BUTTON_SWITCH_2, 20);
     turn(E_FILL, 1);
     CHECK(displaySequencer.showsActionBoxes());
-    hold(-1, 0);
+    synthState.buttonReleased(BUTTON_SWITCH_2);
     CHECK_FALSE(displaySequencer.showsActionBoxes());
 
-    // Released after the boxes: no click. The main loop gives the click first.
-    for (int button : {BUTTON_SWITCH_2, BUTTON_SWITCH_3}) {
-        CAPTURE(button);
-        hold(button, 400);
-        CHECK(displaySequencer.showsActionBoxes());
-        synthState.buttonPressed(button);
-        CHECK(displaySequencer.showsActionBoxes());
-        CHECK(displaySequencer.getSeqPage() == SEQ_PAGE_STEPS);
-        hold(-1, 0);
-    }
+    // Released on another screen.
+    CHECK(synthState.buttonHeld(BUTTON_SWITCH_3));
+    synthState.buttonPressed(BUTTON_SWITCH_MIXER);
+    synthState.buttonReleased(BUTTON_SWITCH_3);
+    CHECK_FALSE(displaySequencer.showsActionBoxes());
+    CHECK_FALSE(synthState.buttonHeld(BUTTON_SWITCH_2));
+    synthState.buttonPressed(BUTTON_SWITCH_SEQUENCER);
+    synthState.buttonPressed(BUTTON_SWITCH_2);
+
     // A long press does nothing more.
     synthState.buttonLongPressed(BUTTON_SWITCH_3);
     CHECK(displaySequencer.getSeqPage() == SEQ_PAGE_STEPS);
-    // A short one still opens the page.
-    hold(BUTTON_SWITCH_3, 100);
+    // A short one opens the page, which has no actions.
     synthState.buttonPressed(BUTTON_SWITCH_3);
+    synthState.buttonReleased(BUTTON_SWITCH_3);
     CHECK(displaySequencer.getSeqPage() == SEQ_PAGE_GROOVE);
-    hold(-1, 0);
+    CHECK_FALSE(synthState.buttonHeld(BUTTON_SWITCH_2));
     synthState.buttonPressed(BUTTON_SWITCH_2);
 
-    // Not with another button, on another page or under the copy popup.
-    hold(BUTTON_SWITCH_1, 400);
-    CHECK_FALSE(displaySequencer.showsActionBoxes());
+    // Not with another button, under the copy popup or on another page.
+    CHECK_FALSE(synthState.buttonHeld(BUTTON_SWITCH_1));
+    CHECK(synthState.buttonHeld(BUTTON_SWITCH_2));
     synthState.buttonLongPressed(BUTTON_PREVIOUS_INSTRUMENT);
-    hold(BUTTON_SWITCH_2, 400);
     CHECK_FALSE(displaySequencer.showsActionBoxes());
+    CHECK_FALSE(synthState.buttonHeld(BUTTON_SWITCH_2));
     synthState.buttonPressed(BUTTON_SWITCH_6);
     synthState.buttonPressed(BUTTON_SWITCH_1);
-    hold(BUTTON_SWITCH_2, 400);
+    CHECK_FALSE(synthState.buttonHeld(BUTTON_SWITCH_2));
     CHECK_FALSE(displaySequencer.showsActionBoxes());
 }
 
@@ -527,8 +512,13 @@ TEST_CASE("Steps or Edit held: the buttons show what they do") {
     sequencer.clearUndo();
     // Main loop, every 10 ms: the labels once the display is ready.
     auto labels = [&](int button) {
+        if (button == -1) {
+            synthState.buttonReleased(BUTTON_SWITCH_2);
+        } else {
+            synthState.buttonHeld(button);
+        }
         for (int t = 0; t < 400; t += 10) {
-            displaySequencer.setHeldButton(button);
+            displaySequencer.mainLoopTask();
             h.render(10);
         }
         return (int)displaySequencer.getHeldLabels();

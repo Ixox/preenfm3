@@ -22,6 +22,10 @@
 #include "leds.h"
 #include <Sequencer.h>
 
+// Values at any address of the file buffer, even misaligned.
+typedef float __attribute__((aligned(1), may_alias)) FileFloat;
+typedef uint16_t __attribute__((aligned(1), may_alias)) FileUint16;
+
 __attribute__((section(".ram_d3"))) StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][MAX_STEPS];
 
 Sequencer::Sequencer() {
@@ -1462,12 +1466,12 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t* size, uint8_t seq
     // isExternalClockEnabled
     buffer[index++] = (uint8_t)0;
     // tempo
-    *((float*)&buffer[index]) = 120.0f;
+    *(FileFloat*)&buffer[index] = 120.0f;
     index += sizeof(float);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         // instrumentTimerMask
-        *((uint16_t*)&buffer[index]) = 4095;
+        *(FileUint16*)&buffer[index] = 4095;
         index += sizeof(uint16_t);
         // recording
         buffer[index++] = 0;
@@ -1526,10 +1530,10 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t* size) {
         buffer[index++] = sequenceName_[s];
     }
     buffer[index++] = (uint8_t)(isExternalClockEnabled() ? 1 : 0);
-    *((float*)&buffer[index]) = tempo_;
+    *(FileFloat*)&buffer[index] = tempo_;
     index += sizeof(float);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        *((uint16_t*)&buffer[index]) = instrumentTimerMask_[t];
+        *(FileUint16*)&buffer[index] = instrumentTimerMask_[t];
         index += sizeof(uint16_t);
         buffer[index++] = (recording_[t] ? 1 : 0);
         buffer[index++] = (muted_[t] ? 1 : 0);
@@ -1678,7 +1682,7 @@ void Sequencer::loadStateVersion1(uint8_t* buffer) {
     index += sizeof(uint16_t); // last free action (live take, dropped)
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         index += sizeof(uint16_t); // reserved (former per-instrument unique id)
-        instrumentTimerMask_[t] = *((uint16_t*)(&buffer[index]));
+        instrumentTimerMask_[t] = *(FileUint16*)&buffer[index];
         index += sizeof(uint16_t);
         index++; // liveActivated (dropped)
         stepSeqActivated_[t] = (buffer[index++] == 1);
@@ -1712,7 +1716,7 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
     uint16_t oldMask[NUMBER_OF_TIMBRES];
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         index += sizeof(uint16_t); // reserved (former per-instrument unique id)
-        oldMask[t] = *((uint16_t*)(&buffer[index]));
+        oldMask[t] = *(FileUint16*)&buffer[index];
         instrumentTimerMask_[t] = oldMask[t];
         index += sizeof(uint16_t);
         index++; // liveActivated (dropped)
@@ -1761,7 +1765,7 @@ void Sequencer::loadStateVersion5(uint8_t* buffer) {
     setTempo(newTempo);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        instrumentTimerMask_[t] = *((uint16_t*)(&buffer[index]));
+        instrumentTimerMask_[t] = *(FileUint16*)&buffer[index];
         index += sizeof(uint16_t);
         recording_[t] = (buffer[index++] == 1);
         muted_[t] = (buffer[index++] == 1);

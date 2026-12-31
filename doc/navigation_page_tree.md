@@ -2,7 +2,8 @@
 
 Scope: **firmware UI** (editor mode). This is a navigation reference, not a
 parameter reference: it lists pages, buttons, states and what each button does.
-It covers **DX7** (first detailed pass), **PreenFM3** (PFM3) and **909**.
+It covers **DX7** (first detailed pass), **PreenFM3** (PFM3), **909**, **PreenSamp**
+and **PreenWave**.
 
 Source of truth: `EditorDx7.cpp`, `EditorPfm3.cpp`, `EditorDrum909.cpp`,
 `EditorCommon.cpp`, `ScreenEditor.cpp`, `EditorEngine.cpp`,
@@ -87,7 +88,8 @@ you want, or return to the main page and check the current label.
 
 Reached from **DX7** main page button 3, **PreenFM3** main page button 5 and
 **909** main page button 4. In **PreenSamp** it is button 5 of the `Sound` page,
-and leaving it returns there.
+and leaving it returns there. **PreenWave** has its own pages for the same
+settings, without `Fx1`: see [PreenWave](#7-preenwave).
 
 | # | Button | Kind | States | Result |
 |--:|--------|------|-------:|--------|
@@ -120,7 +122,7 @@ the top level, `Mixer`, `Preset`, `Seq`, `Files` or one of their sub-lists. It
 opens at the top after power-on and after `Config`. Back (`Menu`) goes up one
 level.
 
-Every list page shows its path under the `M E N U` header and one line per
+Every list page shows its path under the `MENU` header and one line per
 button, numbered 1..5. Button 6 repeats the last choice.
 
 | Page | 1 | 2 | 3 | 4 | 5 |
@@ -128,6 +130,7 @@ button, numbered 1..5. Button 6 repeats the last choice.
 | Top | Mixer | Preset | Seq | Files | Config |
 | Mixer | Load | Save | Boot | | |
 | Preset | Load | Save | DX7 | Random | New |
+| Preset > Random | Preset | Name | | | |
 | Seq | Load | Save | Boot | New | |
 | Mixer > Boot, Seq > Boot | Reload | Save | Clear | | |
 | Files | Create | Rename | | | |
@@ -137,9 +140,17 @@ Load and save pages: encoder 1 picks the file, encoder 4 the slot, button 1
 confirms. On save pages the slot name is orange: it will be replaced.
 
 Instrument -/+ only work in the menu on `Preset` and its sub-pages, which show
-the instrument and preset name. On `Load`, `DX7` and `Random`, the instrument
-left gets its previous sound back; `Random` returns to `Preset` if the new
-instrument is not PFM3.
+the instrument and preset name. On `Load`, `DX7` and `Random > Preset`, the
+instrument left gets its previous sound back; `Random > Preset` returns to `Random`
+if the engine of the new instrument has no random sounds.
+
+`Random > Preset` changes the sound, for PFM3, PreenWave, DX7, 909 and 303. Encoders 1,
+2, 4 and 5 set the four fields of the engine, encoder 6 the effects; `--` keeps this part
+of the sound. Button 2 (`Shuffle`) makes a new sound, button 1 (`Apply`) keeps it.
+
+`Random > Name` suggests a name, for every engine: button 2 (`Shuffle`) gives another
+one, encoder 1 goes back and forward, button 1 (`Apply`) gives it to the preset and
+returns to `Preset`. `Save` then proposes this name, also over a used slot.
 
 ### 2.3 Config
 
@@ -208,6 +219,14 @@ the button again cycles:
 | `Midi` | Channel, First note, Last note, Note shift |
 | `Scala` | Enable, Mapping, Scale |
 | `Global` | Options, User CC, Reverb pages |
+
+Each value is in a blue box, the colour of what an encoder changes. A small picture
+under it shows where it is in its range, in the colour of the instrument (green on
+`Global`): a bar, a bar from the centre, one block per choice, the six jacks, the
+note range with a white mark on the edited limit, a switch or the colour itself.
+Engine, Mapping and Scale have none, nor has `Strip`. A value that is off or not used
+is grey. See `drawEditRowValue()` in
+[ScreenMixer.cpp](../firmware/src/app/ui/ScreenMixer.cpp).
 
 Changing the engine of an instrument (`Inst` > Engine) shows the logo of the new
 engine for about one second, on the three rows just below the instrument (1 to 3)
@@ -641,7 +660,72 @@ keeps it.
 
 ---
 
-## 7. Quick navigation recipes
+## 7. PreenWave
+
+Source: [EditorPreenWave.cpp](../firmware/src/app/engine/preenwave/EditorPreenWave.cpp).
+The first five buttons are tabs, on two rows. Button 6 changes
+the row and stays on the same page: it shows two squares, the full one is the row shown. The dots under a tab are its views:
+press the button again for the next view.
+
+| # | Button | Kind | Views | `mainPage` |
+|--:|--------|------|-------|-----------|
+| 1 | Switch 1 | `page` | `OSC A`: waveform, tuning and unison | 0 |
+| 2 | Switch 2 | `page` | `OSC B`: the same ones | 1 |
+| 3 | Switch 3 | `page` | `FILTER` | 2 |
+| 4 | Switch 4 | `page` | `ENV`: envelopes 1 to 3 | 3 |
+| 5 | Switch 5 | `page` | `LFO`: LFOs 1 to 3 | 4 |
+| 6 | Switch 6 | `action` | `■ □`: second row | — |
+| 6, 1 | Switch 1 | `page` | `MIX`: levels | 9 |
+| 6, 2 | Switch 2 | `page` | `VOICE`: mono and glide | 8 |
+| 6, 3 | Switch 3 | `page` | `MATRIX` | 5 |
+| 6, 4 | Switch 4 | `page` | `FX`: effect and reverb send | 7 |
+| 6, 5 | Switch 5 | `page` | `ARP`: play, pattern, feel | 6 |
+| 6, 6 | Switch 6 | `action` | `□ ■`: first row | — |
+| 7 | Menu | `mode` | system MENU | — |
+| 11, 19 | Edit, Back | `back` | home page, first row | -1 |
+
+Encoder slots:
+
+| Page | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Home | Macro 1 | Macro 2 | Macro 3 | Macro 4 | Macro 5 | Macro 6 |
+| `OSC`, view 1 | Table | Pos | Level | Warp | Amount | Pan |
+| `OSC`, view 2 | Unison | Detune | Width | Octave | Semi | Fine |
+| `FILTER` | Type | Cutoff | Reso | Drive | Key trk | Mix |
+| `ENV` | Attack | Decay | Sustain | Release | Curve | Velocity |
+| `LFO` | Shape | Rate | Mode | Point | Level | Curve |
+| `MATRIX` | Slot | Source | Target | Amount | Smooth | Clear |
+| `ARP`, view 1 | Clock | BPM | Direction | Octave | Division | Duration |
+| `ARP`, view 2 | Pattern | Latch | Cursor | Step | Mode | Length, or Euclid |
+| `ARP`, view 3 | Swing | Groove | Humanize | — | — | — |
+| `FX` | Type | Parameter 1 | Parameter 2 | Mix | Reverb | — |
+| `VOICE` | Mode | Glide | Glide on | — | — | — |
+| `MIX` | Level A | Level B | Sub | Noise | Sub wave | Volume |
+
+On `ARP`, view 2, `Step` and `Mode` only change the user patterns. A long press on
+Previous instrument copies the pattern, on Next instrument pastes it.
+
+**Held button.** On the first row, hold `ENV` or `LFO` and turn an encoder of the current page: the
+envelope or the LFO last shown is connected to this parameter, and the encoder
+changes the amount. A connection left at 0 is removed when the button is released.
+Hold `ENV` or `LFO` alone to see its connections.
+
+While it is held, button 6 shows a wave and two squares, and changes what the other
+buttons do. Each hold starts with the first state.
+
+| State | Switch 1 | Switch 2 | Switch 3 | Switch 4 or 5, the one not held |
+|---|---|---|---|---|
+| `■ □` | `ENV` or `LFO` 1 | 2 | 3 | — |
+| `□ ■` | `OSC A` | `OSC B` | `FILTER` | `MIX` |
+
+The number and the page are kept after the release. As without a held button, pressing
+the current page again shows its next view.
+
+See [preenwave_engine.md](preenwave_engine.md) for what the parameters do.
+
+---
+
+## 8. Quick navigation recipes
 
 Assumes a fresh boot (`mainPage = -1`, all page states `0`, operator = Op 1).
 If you have already visited a page, add presses on that page button until the
@@ -752,7 +836,7 @@ scripts/ui_simulation.sh encoder 1 -3  # encoder 1, 3 ticks back
 
 ---
 
-## 8. Caveats
+## 9. Caveats
 
 - **Long press** actions (copy/paste operator, envelope, matrix row, LFO,
   Steps page copy) and buttons held with an encoder are
@@ -769,7 +853,7 @@ scripts/ui_simulation.sh encoder 1 -3  # encoder 1, 3 ticks back
 - PFM3 operator/matrix selectors are limited by the current algorithm (operator
   count) and by the 12 matrix rows.
 
-## 9. Source references
+## 10. Source references
 
 | What | Where |
 |------|-------|

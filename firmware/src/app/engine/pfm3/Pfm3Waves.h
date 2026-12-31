@@ -14,6 +14,11 @@
 extern "C" {
 #endif
 
+// Samples of the first level of every shape except the sine.
+#define WAVE_SAMPLES 512
+// 512 + 256 + 128 + 64: the levels follow each other in the same array.
+#define WAVE_LEVELS_SAMPLES 960
+
 // PFM3 oscillator shapes other than sine (the sine is shared, in synth/waves.c).
 extern float squareTable[];
 extern float sawTable[];

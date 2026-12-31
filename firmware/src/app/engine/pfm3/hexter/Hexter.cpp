@@ -23,24 +23,6 @@
 #include "SynthState.h"
 #include <math.h>
 
-int outputLevelValues[] = {0, 5, 9, 13, 17, 20, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 42, 43, 45, 46};
-
-const float dx7_voice_eg_rate_decay_percent[128] = {
-    /* generated from P/H/Op f07 */
-
-    0.000010, 0.025009, 0.050008, 0.075007, 0.100006, 0.125005, 0.150004, 0.175003, 0.200002, 0.225001, 0.250000, 0.260000, 0.270000,
-    0.280000, 0.290000, 0.300000, 0.310000, 0.320000, 0.330000, 0.340000, 0.350000, 0.358000, 0.366000, 0.374000, 0.382000, 0.390000,
-    0.398000, 0.406000, 0.414000, 0.422000, 0.430000, 0.439000, 0.448000, 0.457000, 0.466000, 0.475000, 0.484000, 0.493000, 0.502000,
-    0.511000, 0.520000, 0.527000, 0.534000, 0.541000, 0.548000, 0.555000, 0.562000, 0.569000, 0.576000, 0.583000, 0.590000, 0.601000,
-    0.612000, 0.623000, 0.634000, 0.645000, 0.656000, 0.667000, 0.678000, 0.689000, 0.700000, 0.707000, 0.714000, 0.721000, 0.728000,
-    0.735000, 0.742000, 0.749000, 0.756000, 0.763000, 0.770000, 0.777000, 0.784000, 0.791000, 0.798000, 0.805000, 0.812000, 0.819000,
-    0.826000, 0.833000, 0.840000, 0.848000, 0.856000, 0.864000, 0.872000, 0.880000, 0.888000, 0.896000, 0.904000, 0.912000, 0.920000,
-    0.928889, 0.937778, 0.946667, 0.955556, 0.964444, 0.973333, 0.982222, 0.991111, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000,
-    1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000,
-    1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000
-
-};
-
 /* This table converts LFO speed to frequency in Hz. It is based on
  * interpolation of Jamie Bullock's measurements. */
 const float dx7_voice_lfo_frequency[128] = {
@@ -56,50 +38,125 @@ const float dx7_voice_lfo_frequency[128] = {
     47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400,
     47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400, 47.174400};
 
-const float dx7_voice_eg_rate_rise_percent[128] = {
-    /* checked, matches P/H/Op f05 */
+// DX7 levels: 1/256 octave, as in the envelope of the DX7 engine.
+#define DX7_LEVEL_MAX 3840
+#define DX7_LEVEL_MIN 16
+// A rise starts there at once.
+#define DX7_LEVEL_JUMP 1716
+// Modulation index of a DX7 modulator at DX7_LEVEL_MAX, 4 PI.
+#define DX7_MAX_INDEX 12.566f
+#define MAX_INDEX 16.0f
+#define MAX_ENV_TIME 16.0f
+#define MIN_RELEASE_TIME .04f
+// PFM3 feedback for the feedback 7 of a DX7 operator at DX7_LEVEL_MAX.
+#define MAX_FEEDBACK 2.0f
+// The operator becomes a saw above this when PFM3 has its feedback elsewhere.
+#define SAW_FEEDBACK .3f
 
-    0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010,
-    0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010,
-    0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.000010, 0.005007, 0.010005, 0.015003, 0.020000, 0.028000, 0.036000, 0.044000,
-    0.052000, 0.060000, 0.068000, 0.076000, 0.084000, 0.092000, 0.100000, 0.108000, 0.116000, 0.124000, 0.132000, 0.140000, 0.150000,
-    0.160000, 0.170000, 0.180000, 0.190000, 0.200000, 0.210000, 0.220000, 0.230000, 0.240000, 0.251000, 0.262000, 0.273000, 0.284000,
-    0.295000, 0.306000, 0.317000, 0.328000, 0.339000, 0.350000, 0.365000, 0.380000, 0.395000, 0.410000, 0.425000, 0.440000, 0.455000,
-    0.470000, 0.485000, 0.500000, 0.520000, 0.540000, 0.560000, 0.580000, 0.600000, 0.620000, 0.640000, 0.660000, 0.680000, 0.700000,
-    0.732000, 0.764000, 0.796000, 0.828000, 0.860000, 0.895000, 0.930000, 0.965000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000,
-    1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000,
-    1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000
-
+/*
+ * How the algorithms map. im: DX7 operator behind each modulation index, 0 when
+ * the preenFM3 connection is not in the DX7 algorithm. mix: operators behind the
+ * mixer. feedback and preenFeedback: operator with the feedback on each side.
+ */
+struct Dx7AlgoMap {
+    uint8_t preenAlgo;
+    uint8_t im[5];
+    uint8_t mix[6];
+    uint8_t feedback;
+    uint8_t preenFeedback;
 };
 
-/* This table converts pitch modulation sensitivity to semitones at full
- * modulation (assuming a perfectly linear pitch mod depth to pitch
- * relationship).  It is from a simple averaging of Jamie Bullock's
- * TX-data-1/PMD and TX-data-2/ENV data, and ignores the apparent ~0.1
- * semitone positive bias that Jamie observed. [-FIX- smbolton: my
- * inclination would be to call this bias, if it's reproducible, a
- * non-desirable 'bug', and _not_ implement it in hexter. And, at
- * least for my own personal build, I'd change that PMS=7 value to a
- * full octave, since that's one thing that's always bugged me about
- * my TX7.  Thoughts? ] */
-const float dx7_voice_pms_to_semitones[8] = {0.0, 0.450584, 0.900392, 1.474744, 2.587385, 4.232292, 6.982097, /* 11.722111 */ 12.0};
+static const struct Dx7AlgoMap algoMaps[32] = {
+    {ALG10, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 6, 2}, // 1
+    {ALG10, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 2, 2}, // 2
+    {ALG11, {2, 3, 5, 6, 0}, {1, 4, 0, 0, 0, 0}, 6, 6}, // 3
+    {ALG11, {2, 3, 5, 6, 0}, {1, 4, 0, 0, 0, 0}, 6, 6}, // 4
+    {ALG12, {2, 4, 6, 0, 0}, {1, 3, 5, 0, 0, 0}, 6, 6}, // 5
+    {ALG12, {2, 4, 6, 0, 0}, {1, 3, 5, 0, 0, 0}, 6, 6}, // 6
+    {ALG13, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 6, 4}, // 7
+    {ALG13, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 4, 4}, // 8
+    {ALG13, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 2, 4}, // 9
+    {ALG14, {2, 3, 5, 6, 0}, {1, 4, 0, 0, 0, 0}, 3, 6}, // 10
+    {ALG14, {2, 3, 5, 6, 0}, {1, 4, 0, 0, 0, 0}, 6, 6}, // 11
+    {ALG15, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 2, 6}, // 12
+    {ALG15, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 6, 6}, // 13
+    {ALG16, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 6, 2}, // 14
+    {ALG16, {2, 4, 5, 6, 0}, {1, 3, 0, 0, 0, 0}, 2, 2}, // 15
+    {ALG17, {2, 3, 4, 5, 6}, {1, 0, 0, 0, 0, 0}, 6, 2}, // 16
+    {ALG17, {2, 3, 4, 5, 6}, {1, 0, 0, 0, 0, 0}, 2, 2}, // 17
+    {ALG18, {2, 3, 4, 5, 6}, {1, 0, 0, 0, 0, 0}, 3, 3}, // 18
+    {ALG19, {2, 3, 6, 6, 0}, {1, 4, 5, 0, 0, 0}, 6, 6}, // 19
+    {ALG20, {3, 3, 5, 6, 0}, {1, 2, 4, 0, 0, 0}, 3, 3}, // 20
+    {ALG21, {3, 3, 6, 6, 0}, {1, 2, 4, 5, 0, 0}, 3, 3}, // 21
+    {ALG22, {2, 6, 6, 6, 0}, {1, 3, 4, 5, 0, 0}, 6, 6}, // 22
+    {ALG21, {6, 6, 3, 0, 0}, {4, 5, 2, 1, 0, 0}, 6, 6}, // 23, see algo23Order
+    {ALG23, {6, 6, 6, 0, 0}, {1, 2, 3, 4, 5, 0}, 6, 6}, // 24
+    {ALG23, {0, 6, 6, 0, 0}, {1, 2, 3, 4, 5, 0}, 6, 6}, // 25
+    {ALG20, {0, 3, 5, 6, 0}, {1, 2, 4, 0, 0, 0}, 6, 3}, // 26
+    {ALG20, {0, 3, 5, 6, 0}, {1, 2, 4, 0, 0, 0}, 3, 3}, // 27
+    {ALG24, {2, 4, 5, 0, 0}, {1, 3, 6, 0, 0, 0}, 5, 5}, // 28
+    {ALG25, {4, 6, 0, 0, 0}, {1, 2, 3, 5, 0, 0}, 6, 6}, // 29
+    {ALG26, {4, 5, 0, 0, 0}, {1, 2, 3, 6, 0, 0}, 5, 5}, // 30
+    {ALG28, {6, 0, 0, 0, 0}, {1, 2, 3, 4, 5, 0}, 6, 6}, // 31
+    {ALG27, {0, 0, 0, 0, 0}, {1, 2, 3, 4, 5, 6}, 6, 6}, // 32
+};
 
-/* This table converts amplitude modulation depth to output level
- * reduction at full modulation with an amplitude modulation sensitivity
- * of 3.  It was constructed from regression of a very few data points,
- * using this code:
- *   perl -e 'for ($i = 0; $i <= 99; $i++) { printf " %f,\n", exp($i * 0.0428993 - 0.285189); }' >x.c
- * and is probably rather rough in its accuracy. -FIX- */
-const float dx7_voice_amd_to_ol_adjustment[100] = {
-    0.0,       0.784829,  0.819230,  0.855139,  0.892622,  0.931748,  0.972589,  1.015221,  1.059721,  1.106171,  1.154658,  1.205270,
-    1.258100,  1.313246,  1.370809,  1.430896,  1.493616,  1.559085,  1.627424,  1.698759,  1.773220,  1.850945,  1.932077,  2.016765,
-    2.105166,  2.197441,  2.293761,  2.394303,  2.499252,  2.608801,  2.723152,  2.842515,  2.967111,  3.097167,  3.232925,  3.374633,
-    3.522552,  3.676956,  3.838127,  4.006362,  4.181972,  4.365280,  4.556622,  4.756352,  4.964836,  5.182458,  5.409620,  5.646738,
-    5.894251,  6.152612,  6.422298,  6.703805,  6.997652,  7.304378,  7.624549,  7.958754,  8.307609,  8.671754,  9.051861,  9.448629,
-    9.862789,  10.295103, 10.746365, 11.217408, 11.709099, 12.222341, 12.758080, 13.317302, 13.901036, 14.510357, 15.146387, 15.810295,
-    16.503304, 17.226690, 17.981783, 18.769975, 19.592715, 20.451518, 21.347965, 22.283705, 23.260462, 24.280032, 25.344294, 26.455204,
-    27.614809, 28.825243, 30.088734, 31.407606, 32.784289, 34.221315, 35.721330, 37.287095, 38.921492, 40.627529, 42.408347, 44.267222,
-    46.207578, 48.232984, 50.347169, 52.75};
+// The DX7 operators of algorithm 23 in the order of ALG21, which has the
+// feedback on its operator 3.
+static const uint8_t algo23Order[6] = {4, 5, 6, 2, 1, 3};
+static const uint8_t normalOrder[6] = {1, 2, 3, 4, 5, 6};
+
+static const uint8_t pitchSensitivity[8] = {0, 10, 20, 33, 55, 92, 153, 255};
+
+static const uint8_t velocityLevels[3] = {178, 240, 218}; // velocity 40, 100 and 75
+
+static const uint8_t scalingCurve[33] = {0,  1,  2,  3,  4,  5,  6,   7,   8,   9,   11,  14,  16,  19,  23,  27, 33,
+                                         39, 47, 56, 66, 80, 94, 110, 126, 142, 158, 174, 190, 206, 222, 238, 250};
+
+static const uint8_t lowLevels[20] = {0, 5, 9, 13, 17, 20, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 42, 43, 45, 46};
+
+static int scaleOutLevel(int level) {
+    return level >= 20 ? 28 + level : lowLevels[level];
+}
+
+static int getVelocityLevel(int velocityLevel, int sensitivity) {
+    return ((sensitivity * (velocityLevel - 239) + 7) >> 3) << 4;
+}
+
+static int getKeyboardLevel(int note, const uint8_t* op) {
+    int offset = note - op[8] - 17;
+    bool right = offset >= 0;
+    int group = right ? (offset + 1) / 3 : -(offset - 1) / 3;
+    int depth = op[right ? 10 : 9];
+    int curve = op[right ? 12 : 11] & 3;
+    int scale;
+    if (curve == 0 || curve == 3) {
+        scale = (group * depth * 329) >> 12;
+    } else {
+        scale = (scalingCurve[group > 32 ? 32 : group] * depth * 329) >> 15;
+    }
+    return curve < 2 ? -scale : scale;
+}
+
+// Gain of a level compared to another one.
+static float getGain(int level, int reference) {
+    return powf(2.0f, (level - reference) / 256.0f);
+}
+
+// Time to go up from a level to another one: slower and slower.
+static float getRiseTime(float from, float to, float rate) {
+    float time = 0.0f;
+    while (from < to) {
+        int octave = (int)from >> 8;
+        float next = (octave + 1) * 256;
+        if (next > to) {
+            next = to;
+        }
+        time += (next - from) / ((16 - octave) * rate);
+        from = next;
+    }
+    return time;
+}
 
 Hexter::Hexter() {
 }
@@ -154,77 +211,178 @@ int Hexter::limit(int x, int min, int max) {
     return x;
 }
 
-void Hexter::setIM(Pfm3Preset* params, int im, uint8_t* patch, int op) {
-    float ratios[] = {1.0, .7, .5, .3, .2, .15, .1, .1};
-    im--;
-    op--;
-    uint8_t* eb_op = patch + ((5 - op) * 21);
-    float ratio = ratios[eb_op[15] & 0x07];
-    float modulation = getPreenFMIM(limit(eb_op[16], 0, 99));
-    ((float*)&params->engineIm1.modulationIndex1)[im * 2] = modulation * ratio;
-    ((float*)&params->engineIm1.modulationIndexVelo1)[im * 2] = modulation * (1 - ratio);
-}
+void Hexter::readEnvelope(const uint8_t* op, int note, Dx7Envelope* env) {
+    int outLevel = scaleOutLevel(limit(op[16], 0, 99)) + getKeyboardLevel(note, op);
+    outLevel = (limit(outLevel, 0, 127) << 5) + getVelocityLevel(velocityLevels[1], op[15] & 7);
+    int rateScaling = ((op[13] & 7) * limit(note / 3 - 7, 0, 31)) >> 3;
 
-void Hexter::setIMWithMax(Pfm3Preset* params, int im, uint8_t* patch, int op, float max) {
-    setIM(params, im, patch, op);
+    env->peak = DX7_LEVEL_MIN;
+    for (int k = 0; k < 4; k++) {
+        int target = ((scaleOutLevel(limit(op[4 + k], 0, 99)) >> 1) << 6) + outLevel - 4256;
+        env->targets[k] = limit(target, DX7_LEVEL_MIN, DX7_LEVEL_MAX);
+        if (k < 3 && env->targets[k] > env->peak) {
+            env->peak = env->targets[k];
+        }
 
-    if (((float*)&params->engineIm1.modulationIndex1)[im * 2] > max) {
-        ((float*)&params->engineIm1.modulationIndex1)[im * 2] = max;
-    }
-    if (((float*)&params->engineIm1.modulationIndexVelo1)[im * 2] > max * .5f) {
-        ((float*)&params->engineIm1.modulationIndexVelo1)[im * 2] = max * .5f;
+        int rate = limit(op[k], 0, 99);
+        int qrate = limit(((rate * 41) >> 6) + rateScaling, 0, 63);
+        env->rates[k] = (float)((4 + (qrate & 3)) << (qrate >> 2)) * (256.0f * 44100.0f / 64.0f / 65536.0f);
+        env->holds[k] = .5f * powf(10.0f, (40 - limit(rate + rateScaling, 0, 99)) / 20.0f);
     }
 }
 
-void Hexter::setMix(Pfm3Preset* params, int im, uint8_t* patch, int op) {
-    im--;
-    op--;
-    uint8_t* eb_op = patch + ((5 - op) * 21);
-    ((float*)&params->engineMix1.mixOsc1)[im * 2] = (float)(limit(eb_op[16], 0, 99) + 1.0) / 100.0f;
-}
-
-float Hexter::getPreenFMIM(int lvl) {
-    if (lvl > 100) {
-        lvl = 100;
+/*
+ * The preenFM3 envelope moves in amplitude, the DX7 one in dB. Takes the curve
+ * closest to the DX7 one, with the time that makes both cross at mid height.
+ */
+Hexter::Segment Hexter::getSegment(int from, int to, float rate, float hold) {
+    Segment segment = {hold, 1.0f, to};
+    if (from == to) {
+        return segment;
     }
-
-    float im = 0;
-    if (lvl < 50) {
-        im = .0f + lvl * .006;
-    } else if (lvl < 60) {
-        im = .3f + (lvl - 50) * .02;
-    } else if (lvl < 70) {
-        im = .5f + (lvl - 60) * .07;
-    } else if (lvl < 80) {
-        im = 1.2f + (lvl - 70) * .1;
-    } else if (lvl < 85) {
-        im = 2.2f + (lvl - 80) * .2;
-    } else if (lvl < 90) {
-        im = 3.2f + (lvl - 85) * .25;
+    float half = 256.0f * log2f((getGain(from, DX7_LEVEL_MAX) + getGain(to, DX7_LEVEL_MAX)) / 2.0f) + DX7_LEVEL_MAX;
+    float halfTime;
+    if (to > from) {
+        float start = from < DX7_LEVEL_JUMP ? DX7_LEVEL_JUMP : from;
+        halfTime = half > start ? getRiseTime(start, half, rate) : 0.0f;
+        segment.time = getRiseTime(start, to, rate);
     } else {
-        im = 3.95f + (lvl - 90) * .35;
+        // What the DX7 does not finish in the longest time.
+        if (from - to > rate * MAX_ENV_TIME) {
+            to = from - (int)(rate * MAX_ENV_TIME);
+            segment.to = to;
+            half = 256.0f * log2f((getGain(from, DX7_LEVEL_MAX) + getGain(to, DX7_LEVEL_MAX)) / 2.0f) + DX7_LEVEL_MAX;
+        }
+        halfTime = (from - half) / rate;
+        segment.time = (from - to) / rate;
     }
-    return im;
+    // Mid height is at 0.17 of the exponential curve, 0.5 of the linear one and
+    // 0.77 of the logarithmic one.
+    float position = segment.time > 0.0f ? halfTime / segment.time : .5f;
+    if (position < .33f) {
+        segment.curve = 0.0f;
+        // Longer than 0.17 gives: closer to the end of the DX7 decays.
+        segment.time = halfTime / .13f;
+    } else if (position > .64f) {
+        segment.curve = 2.0f;
+        segment.time = halfTime / .773f;
+    }
+    return segment;
 }
 
-int Hexter::abs(int value) {
-    return value < 0 ? -value : value;
-}
-
-float Hexter::abs(float value) {
-    return value < 0 ? -value : value;
-}
-
-float Hexter::getRounded(float r) {
-    float t = r * 2;
-
-    int ti = t + .5;
-    // Round 1.46, 2.02 to close half decimal number
-    if (abs(t - ti) < 0.25f || r > 3) {
-        return ((float)ti) / 2.0f;
+void Hexter::setEnvelope(const Dx7Envelope* env, bool carrier, struct EnvelopeTimeMemory* time, struct EnvelopeLevelMemory* level,
+                         struct EnvelopeCurveParams* curve) {
+    float* times = &time->attackTime;
+    float* levels = &level->attackLevel;
+    float* curves = &curve->attackCurve;
+    int from = DX7_LEVEL_MIN;
+    int loudest = DX7_LEVEL_MIN;
+    for (int k = 0; k < 3; k++) {
+        Segment segment = getSegment(from, env->targets[k], env->rates[k], env->holds[k]);
+        times[k] = segment.time > MAX_ENV_TIME ? MAX_ENV_TIME : segment.time;
+        curves[k] = segment.curve;
+        levels[k] = segment.to <= DX7_LEVEL_MIN ? 0.0f : getGain(segment.to, env->peak);
+        from = segment.to;
+        if (from > loudest) {
+            loudest = from;
+        }
     }
 
-    return r;
+    // A sound that ends by itself is released before its end.
+    if (env->peak - from > 1024) {
+        from = loudest;
+    }
+    // The voice stops at the end of the release of the carriers.
+    int to = carrier || env->targets[3] <= DX7_LEVEL_MIN ? DX7_LEVEL_MIN : env->targets[3];
+    if (carrier && from == to) {
+        from = env->peak;
+    }
+    Segment segment = getSegment(from, to, env->rates[3], 0.0f);
+    levels[3] = to == DX7_LEVEL_MIN ? 0.0f : getGain(to, env->peak);
+    curves[3] = segment.curve;
+    // Pfm3Env::noteOff() makes the release shorter when the level is low.
+    float height = getGain(from, env->peak) - levels[3];
+    times[3] = segment.time * 2.0f / (1.0f + (height < 0.0f ? -height : height));
+    if (times[3] > MAX_ENV_TIME) {
+        times[3] = MAX_ENV_TIME;
+    } else if (times[3] < MIN_RELEASE_TIME) {
+        times[3] = MIN_RELEASE_TIME;
+    }
+}
+
+void Hexter::setIM(Pfm3Preset* params, int im, const uint8_t* op, const Dx7Envelope* env) {
+    float index = DX7_MAX_INDEX * getGain(env->peak, DX7_LEVEL_MAX);
+    // Right at velocity 40 and 100.
+    int sensitivity = op[15] & 7;
+    float soft = getGain(getVelocityLevel(velocityLevels[0], sensitivity), getVelocityLevel(velocityLevels[1], sensitivity));
+    float velocity = (1.0f - soft) * 128.0f / 60.0f;
+    if (velocity > 1.28f) {
+        velocity = 1.28f;
+    }
+    // The line of PFM3 is far above the DX7 curve below velocity 100 when the
+    // sensitivity is high: right at velocity 75 instead.
+    if (sensitivity > 3) {
+        index *= getGain(getVelocityLevel(velocityLevels[2], sensitivity), getVelocityLevel(velocityLevels[1], sensitivity)) * 100.0f / 75.0f;
+    }
+    float* indices = &params->engineIm1.modulationIndex1 + im * 2;
+    indices[0] = index * (1.0f - velocity * 100.0f / 128.0f);
+    indices[1] = index * velocity;
+    if (indices[1] > MAX_INDEX) {
+        indices[1] = MAX_INDEX;
+    }
+}
+
+void Hexter::setFrequency(struct OscillatorParams* osc, const uint8_t* op, int transpose) {
+    int coarse = op[18] & 0x1f;
+    float fine = limit(op[19], 0, 99) / 100.0f;
+    if (op[17] & 0x01) {
+        osc->frequencyType = OSC_FT_FIXE;
+        // In kHz
+        osc->frequencyMul = powf(10.0f, (coarse & 3) + fine) / 1000.0f;
+        osc->detune = 0.0f;
+        return;
+    }
+    osc->frequencyType = OSC_FT_KEYBOARD;
+    osc->frequencyMul = (coarse == 0 ? .5f : coarse) * (1.0f + fine) * powf(2.0f, transpose / 12.0f);
+    while (osc->frequencyMul > 16.0f) {
+        osc->frequencyMul /= 2.0f;
+    }
+    // 1.2 cents per step
+    osc->detune = (limit(op[20], 0, 14) - 7) * .0138f;
+}
+
+void Hexter::setVibrato(Pfm3Preset* params, const uint8_t* patch) {
+    static const uint8_t shapes[6] = {LFO_TRIANGLE, LFO_SAW, LFO_SAW, LFO_SQUARE, LFO_SIN, LFO_RANDOM};
+    int wave = limit(patch[142], 0, 5);
+    float freq = dx7_voice_lfo_frequency[limit(patch[137], 0, 99)];
+
+    // Silence then fade in
+    float ramp = 0.0f;
+    int delay = 99 - limit(patch[138], 0, 99);
+    if (delay != 99) {
+        int step = (16 + (delay & 15)) << (1 + (delay >> 4));
+        int fadeStep = step & 0xff80;
+        if (fadeStep < 128) {
+            fadeStep = 128;
+        }
+        const float seconds = 2147483648.0f / 36557.0f * 64.0f / 44100.0f;
+        ramp = seconds / step + seconds / fadeStep;
+        if (ramp > 16.0f) {
+            ramp = 16.0f;
+        }
+    }
+
+    params->lfoOsc1.shape = shapes[wave];
+    params->lfoOsc1.freq = freq;
+    params->lfoOsc1.keybRamp = ramp;
+    params->lfoOsc1.bias = 0;
+
+    // In octaves
+    float depth = ((limit(patch[139], 0, 99) * 165) >> 6) * pitchSensitivity[patch[143] & 7] / 65536.0f;
+    float mul = 5.0f * (powf(2.0f, depth) - powf(2.0f, -depth));
+    params->matrixRowState1.source = MATRIX_SOURCE_LFO1;
+    params->matrixRowState1.mul = wave == 1 ? -mul : mul; // 1: saw down
+    params->matrixRowState1.dest1 = ALL_OSC_FREQ;
 }
 
 /*
@@ -245,632 +403,61 @@ void Hexter::voiceSetData(Pfm3Preset* params, uint8_t* patch) {
                                                &params->env4Level, &params->env5Level, &params->env6Level};
     struct OscillatorParams* oscParams[] = {&params->osc1, &params->osc2, &params->osc3, &params->osc4, &params->osc5, &params->osc6};
 
+    struct EnvelopeCurveParams* envCurves[] = {&params->env1Curve, &params->env2Curve, &params->env3Curve,
+                                               &params->env4Curve, &params->env5Curve, &params->env6Curve};
+
+    int algo = patch[134] & 0x1f;
+    const struct Dx7AlgoMap& map = algoMaps[algo];
+    const uint8_t* order = algo == 22 ? algo23Order : normalOrder;
     int transpose = limit(patch[144], 0, 48) - 24;
-    float transposeMultiply = 1.0f;
-    if (transpose < -6) {
-        transposeMultiply = .5f;
-    } else if (transpose < -18) {
-        transposeMultiply = .25f;
+
+    // By DX7 operator
+    Dx7Envelope envelopes[6];
+    int loudest = DX7_LEVEL_MIN;
+    for (int op = 0; op < 6; op++) {
+        readEnvelope(patch + (5 - op) * 21, 60 + transpose, &envelopes[op]);
     }
-
-    for (int i = 0; i < 6; i++) {
-        uint8_t* eb_op = patch + ((5 - i) * 21);
-        struct OscillatorParams* oscParam = oscParams[i];
-        struct EnvelopeTimeMemory* envTime = envTimes[i];
-        struct EnvelopeLevelMemory* envLevel = envLevels[i];
-
-        oscParam->shape = OSC_SHAPE_SIN;
-
-        // voice->op[i].osc_mode      = eb_op[17] & 0x01;
-        oscParam->frequencyType = eb_op[17] & 0x01;
-
-        // voice->op[i].detune        = limit(eb_op[20], 0, 14);
-        oscParam->detune = ((float)limit(eb_op[20], 0, 14) - 7.0f) / 100.0f / 4.0f;
-
-        // Keyboard
-        if ((eb_op[17] & 0x01) == 0) {
-            // voice->op[i].coarse        = eb_op[18] & 0x1f;
-            if ((eb_op[18] & 0x1f) == 0) {
-                oscParam->frequencyMul = .5;
-            } else {
-                oscParam->frequencyMul = eb_op[18] & 0x1f;
-            }
-            // voice->op[i].fine          = limit(eb_op[19], 0, 99);
-            oscParam->frequencyMul *= 1.0f + (float)limit(eb_op[19], 0, 99) / 100.0f;
-        } else {
-            float freq = exp(M_LN10 * ((double)(eb_op[18] & 3) + (double)eb_op[19] / 100.0f));
-            oscParam->frequencyMul = freq / 1000.0f;
-
-            // Low frequency does not work at all with PreenFM
-            if (oscParam->frequencyMul < 40) {
-                oscParam->frequencyType = 0;
-                oscParam->frequencyMul = 1.0f;
-                oscParam->detune = 0.0;
-            }
-        }
-
-        // transpose ?
-        oscParam->frequencyMul *= transposeMultiply;
-
-        //		voice->op[i].level_scaling_bkpoint = limit(eb_op[ 8], 0, 99);
-        //		voice->op[i].level_scaling_l_depth = limit(eb_op[ 9], 0, 99);
-        //		voice->op[i].level_scaling_r_depth = limit(eb_op[10], 0, 99);
-        //		voice->op[i].level_scaling_l_curve = eb_op[11] & 0x03;
-        //		voice->op[i].level_scaling_r_curve = eb_op[12] & 0x03;
-        //		voice->op[i].rate_scaling          = eb_op[13] & 0x07;
-        //		voice->op[i].amp_mod_sens          = (compat059 ? 0 : eb_op[14] & 0x03);
-        //		voice->op[i].velocity_sens         = eb_op[15] & 0x07;
-
-        //		for (int j = 0; j < 4; j++) {
-        //			voice->op[i].eg.base_rate[j]  = limit(eb_op[j], 0, 99);
-        //			voice->op[i].eg.base_level[j] = limit(eb_op[4 + j], 0, 99);
-        // Use base_rate[0]
-
-        envTime->attackTime = getChangeTime(limit(eb_op[16], 0, 99), limit(eb_op[0], 0, 99), 0, limit(eb_op[4], 0, 99));
-        envTime->decayTime = getChangeTime(limit(eb_op[16], 0, 99), limit(eb_op[1], 0, 99), limit(eb_op[4], 0, 99), limit(eb_op[5], 0, 99));
-        envTime->sustainTime =
-            getChangeTime(limit(eb_op[16], 0, 99), limit(eb_op[2], 0, 99), limit(eb_op[5], 0, 99), limit(eb_op[6], 0, 99));
-        // Take previous value if the release one is 0
-        int releaseFromValue = limit(eb_op[6] != 0 ? eb_op[6] : (eb_op[5] != 0 ? eb_op[5] : eb_op[4]), 0, 99);
-        envTime->releaseTime = getChangeTime(limit(eb_op[16], 0, 99), limit(eb_op[3], 0, 99), releaseFromValue, 0);
-
-        //		envA->attackTime = dx7_voice_eg_rate_rise_duration[limit(eb_op[0], 0, 99)] * eb_op[0] / ;
-        //		if (eb_op[5] >= eb_op[4]) {
-        //			envA->decayTime = dx7_voice_eg_rate_decay_duration[limit(eb_op[1], 0, 99)]  / 4.0f * abs(eb_op[4] - eb_op[5]) / 99.0f;
-        //		} else {
-        //			envA->decayTime = dx7_voice_eg_rate_rise_duration[limit(eb_op[1], 0, 99)]  / 4.0f * abs(eb_op[4] - eb_op[5]) / 99.0f;
-        //		}
-        //		envB->sustainTime = dx7_voice_eg_rate_decay_duration[limit(eb_op[2], 0, 99)] / 4.0f * abs(eb_op[6] - eb_op[5]) / 99.0f;
-        //		envB->releaseTime = dx7_voice_eg_rate_decay_duration[limit(eb_op[3], 0, 99)] / 4.0f;
-
-        if (envTime->attackTime > 16.0) {
-            envTime->attackTime = 16.0;
-        }
-        if (envTime->decayTime > 16.0) {
-            envTime->decayTime = 16.0;
-        }
-        if (envTime->sustainTime > 16.0) {
-            envTime->sustainTime = 16.0;
-        }
-        if (envTime->releaseTime > 16.0) {
-            envTime->releaseTime = 16.0;
-        }
-        if (envTime->releaseTime < 0.04) {
-            envTime->releaseTime = 0.04;
-        }
-
-        envLevel->attackLevel = dx7_voice_eg_rate_rise_percent[limit(eb_op[4], 0, 99)];
-        envLevel->decayLevel = dx7_voice_eg_rate_decay_percent[limit(eb_op[5], 0, 99)];
-        envLevel->sustainLevel = dx7_voice_eg_rate_decay_percent[limit(eb_op[6], 0, 99)];
-        envLevel->releaseLevel = dx7_voice_eg_rate_decay_percent[limit(eb_op[7], 0, 99)];
-
-        //		}
-    }
-
-    //	for (int i = 0; i < 4; i++) {
-    //		voice->pitch_eg.rate[i]  = limit(edit_buffer[126 + i], 0, 99);
-    //		voice->pitch_eg.level[i] = limit(edit_buffer[130 + i], 0, 99);
-    //	}
-
-    // voice->op[i].output_level  = limit(eb_op[16], 0, 99);
-
-    int fb = patch[135] & 0x07;
-
-    int preenAlgo = -1;
-    int algo = (patch[134] & 0x1f) + 1;
-    switch (algo) {
-    case 1:
-    case 2:
-        preenAlgo = ALG10;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 4);
-        setIMWithMax(params, 3, patch, 5, 4);
-        setIMWithMax(params, 4, patch, 6, 2);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        if (fb > 4) {
-            if (algo == 1) {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            } else {
-                params->osc2.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-        break;
-    case 3:
-    case 4:
-        preenAlgo = ALG11;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 3);
-        setIMWithMax(params, 3, patch, 5, 4);
-        setIMWithMax(params, 4, patch, 6, 4);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 4);
-        if (fb > 4) {
-            if (algo == 3) {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-
-        break;
-    case 5:
-    case 6:
-        preenAlgo = ALG12;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 4);
-        setIM(params, 3, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        setMix(params, 3, patch, 5);
-        if (fb > 4) {
-            if (algo == 5) {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            } else {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-        break;
-    case 7:
-    case 8:
-    case 9:
-        preenAlgo = ALG13;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 4);
-        setIM(params, 3, patch, 5);
-        setIMWithMax(params, 4, patch, 6, 4);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        if (fb > 4) {
-            if (algo == 7) {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            } else if (algo == 8) {
-                params->osc4.shape = OSC_SHAPE_SAW;
-                ;
-            } else {
-                params->osc2.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-
-        break;
-    case 10:
-    case 11:
-        preenAlgo = ALG14;
-        setIM(params, 1, patch, 2);
-        setIMWithMax(params, 2, patch, 3, 4);
-        setIM(params, 3, patch, 5);
-        setIM(params, 4, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 4);
-        if (fb > 4) {
-            if (algo == 10) {
-                params->osc3.shape = OSC_SHAPE_SAW;
-                ;
-            } else {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-        break;
-
-    case 12:
-    case 13:
-        preenAlgo = ALG15;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 4);
-        setIM(params, 3, patch, 5);
-        setIM(params, 4, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        if (fb > 4) {
-            if (algo == 12) {
-                params->osc2.shape = OSC_SHAPE_SAW;
-                ;
-            } else {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-        break;
-    case 14:
-    case 15:
-        preenAlgo = ALG16;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 4);
-        setIMWithMax(params, 3, patch, 5, 4);
-        setIMWithMax(params, 4, patch, 6, 4);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        if (fb > 4) {
-            if (algo == 14) {
-                params->osc6.shape = OSC_SHAPE_SAW;
-                ;
-            } else {
-                params->osc2.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-
-        break;
-    case 16:
-    case 17:
-        preenAlgo = ALG17;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 3);
-        setIMWithMax(params, 3, patch, 4, 4);
-        setIM(params, 4, patch, 5);
-        setIMWithMax(params, 5, patch, 6, 4);
-
-        setMix(params, 1, patch, 1);
-        if (fb > 4) {
-            if (algo == 16) {
-                // TOO VIOLENT WITH PREENFM !
-                // params->osc6.shape = OSC_SHAPE_SAW;;
-            } else {
-                params->osc2.shape = OSC_SHAPE_SAW;
-                ;
-            }
-        }
-
-        break;
-    case 18:
-        preenAlgo = ALG18;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 3);
-        setIM(params, 3, patch, 4);
-        setIMWithMax(params, 4, patch, 5, 4);
-        setIMWithMax(params, 5, patch, 6, 2);
-
-        setMix(params, 1, patch, 1);
-        if (fb > 4) {
-            params->osc3.shape = OSC_SHAPE_SAW;
-            ;
-        }
-
-        break;
-    case 19:
-        preenAlgo = ALG19;
-        setIM(params, 1, patch, 2);
-        setIMWithMax(params, 2, patch, 3, 4);
-        setIM(params, 3, patch, 6);
-        setIM(params, 4, patch, 6);
-
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 4);
-        setMix(params, 3, patch, 5);
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-            ;
-        }
-
-        break;
-    case 20:
-        preenAlgo = ALG20;
-        setIM(params, 1, patch, 3);
-        setIM(params, 2, patch, 3);
-        setIM(params, 3, patch, 5);
-        setIM(params, 4, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 4);
-        if (fb > 4) {
-            params->osc3.shape = OSC_SHAPE_SAW;
-            ;
-        }
-        break;
-    case 21:
-        preenAlgo = ALG21;
-        setIM(params, 1, patch, 3);
-        setIM(params, 2, patch, 3);
-        setIM(params, 3, patch, 6);
-        setIM(params, 4, patch, 6);
-
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 4);
-        setMix(params, 4, patch, 5);
-        if (fb > 4) {
-            params->osc3.shape = OSC_SHAPE_SAW;
-            ;
-        }
-        break;
-    case 22:
-        preenAlgo = ALG22;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 6);
-        setIM(params, 3, patch, 6);
-        setIM(params, 4, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        setMix(params, 3, patch, 4);
-        setMix(params, 4, patch, 5);
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-            ;
-        }
-        break;
-    case 23:
-        preenAlgo = ALG21;
-        params->engineIm1.modulationIndex1 = 0;
-        setIM(params, 2, patch, 3);
-        setIM(params, 3, patch, 6);
-        setIM(params, 4, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 4);
-        setMix(params, 4, patch, 5);
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-            ;
-        }
-        break;
-    case 24:
-    case 25:
-        preenAlgo = ALG23;
-        setIM(params, 1, patch, 6);
-        setIM(params, 2, patch, 6);
-        setIM(params, 3, patch, 6);
-
-        if (algo == 25) {
-            params->engineIm1.modulationIndex1 = 0;
-        }
-
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 3);
-        setMix(params, 4, patch, 4);
-        setMix(params, 5, patch, 5);
-
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-            ;
-        }
-        break;
-
-    case 26:
-    case 27:
-        preenAlgo = ALG20;
-        params->engineIm1.modulationIndex1 = 0;
-        setIM(params, 2, patch, 3);
-        setIM(params, 3, patch, 5);
-        setIM(params, 4, patch, 6);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 4);
-        if (fb > 4) {
-            if (algo == 26) {
-                params->osc6.shape = OSC_SHAPE_SAW;
-            } else {
-                params->osc3.shape = OSC_SHAPE_SAW;
-            }
-        }
-        break;
-    case 28:
-        preenAlgo = ALG24;
-        setIM(params, 1, patch, 2);
-        setIM(params, 2, patch, 4);
-        setIMWithMax(params, 3, patch, 5, 4);
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 3);
-        setMix(params, 3, patch, 6);
-        if (fb > 4) {
-            params->osc5.shape = OSC_SHAPE_SAW;
-        }
-        break;
-    case 29:
-        preenAlgo = ALG25;
-        setIM(params, 1, patch, 4);
-        setIM(params, 2, patch, 6);
-
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 3);
-        setMix(params, 4, patch, 5);
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-        }
-        break;
-    case 30:
-        preenAlgo = ALG26;
-        setIM(params, 1, patch, 4);
-        setIMWithMax(params, 2, patch, 5, 2.0);
-
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 3);
-        setMix(params, 4, patch, 6);
-        if (fb > 4) {
-            params->osc5.shape = OSC_SHAPE_SAW;
-        }
-        break;
-
-    case 31:
-        preenAlgo = ALG28;
-
-        params->engineIm1.modulationIndex1 = 0;
-        params->engineIm1.modulationIndex2 = 0;
-        setIM(params, 1, patch, 5);
-
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 3);
-        setMix(params, 4, patch, 4);
-        setMix(params, 5, patch, 6);
-
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-        }
-        break;
-
-    case 32:
-        preenAlgo = ALG27;
-        setMix(params, 1, patch, 1);
-        setMix(params, 2, patch, 2);
-        setMix(params, 3, patch, 3);
-        setMix(params, 4, patch, 4);
-        setMix(params, 5, patch, 5);
-        setMix(params, 6, patch, 6);
-        if (fb > 4) {
-            params->osc6.shape = OSC_SHAPE_SAW;
-            ;
-        }
-        break;
-    }
-
-    if (preenAlgo == -1) {
-        params->presetName[0] = '#';
-        params->presetName[1] = '!';
-        voiceCopyName(params->presetName + 2, patch);
-        params->engine1.algo = ALGO7;
-    } else {
-        params->engine1.algo = preenAlgo;
-        voiceCopyName(params->presetName, patch);
-    }
-
-    int algoWithSensibleOp6[] = {ALG10, ALG11, ALG13, ALG16, ALG17, ALG18, ALGO_END};
-    int algoWithSensibleOp5[] = {ALG10, ALG16, ALG18, ALG24, ALG26, ALGO_END};
-    int algoWithSensibleOp4[] = {ALG17, ALGO_END};
-    int algoWithSensibleOp3[] = {ALG11, ALG14, ALG19, ALGO_END};
-
-    while (params->osc1.frequencyMul > 8) {
-        params->osc1.frequencyMul /= 2;
-    }
-    while (params->osc2.frequencyMul > 8) {
-        params->osc2.frequencyMul /= 2;
-    }
-    while (params->osc3.frequencyMul > 8) {
-        params->osc3.frequencyMul /= 2;
-    }
-    while (params->osc4.frequencyMul > 8) {
-        params->osc4.frequencyMul /= 2;
-    }
-    while (params->osc5.frequencyMul > 8) {
-        params->osc5.frequencyMul /= 2;
-    }
-    while (params->osc6.frequencyMul > 8) {
-        params->osc6.frequencyMul /= 2;
-    }
-
-    for (int k = 0; algoWithSensibleOp6[k] != ALGO_END; k++) {
-        if (preenAlgo == algoWithSensibleOp6[k]) {
-            while (params->osc6.frequencyMul > 2) {
-                params->osc6.frequencyMul /= 2;
-            }
-            // Let's round it 0.5
-            params->osc6.frequencyMul = ((int)(params->osc6.frequencyMul * 2 + 1)) / 2.0f;
-            params->osc6.detune = 0;
-            params->osc6.shape = OSC_SHAPE_SIN;
+    bool carriers[6] = {false, false, false, false, false, false};
+    for (int k = 0; k < 6 && map.mix[k] != 0; k++) {
+        int op = map.mix[k] - 1;
+        carriers[op] = true;
+        if (envelopes[op].peak > loudest) {
+            loudest = envelopes[op].peak;
         }
     }
 
-    for (int k = 0; algoWithSensibleOp5[k] != ALGO_END; k++) {
-        if (preenAlgo == algoWithSensibleOp5[k]) {
-            while (params->osc5.frequencyMul > 2) {
-                params->osc5.frequencyMul /= 2;
-            }
-            // Let's round it 0.5
-            params->osc5.frequencyMul = ((int)(params->osc5.frequencyMul * 2 + 1)) / 2.0f;
-            params->osc5.detune = 0;
-            params->osc5.shape = OSC_SHAPE_SIN;
+    for (int k = 0; k < 6; k++) {
+        int op = order[k] - 1;
+        oscParams[k]->shape = OSC_SHAPE_SIN;
+        setFrequency(oscParams[k], patch + (5 - op) * 21, transpose);
+        setEnvelope(&envelopes[op], carriers[op], envTimes[k], envLevels[k], envCurves[k]);
+    }
+
+    params->engine1.algo = map.preenAlgo;
+    for (int k = 0; k < 5; k++) {
+        if (map.im[k] != 0) {
+            int op = map.im[k] - 1;
+            setIM(params, k, patch + (5 - op) * 21, &envelopes[op]);
+        }
+    }
+    // The loudest carrier is at 1
+    for (int k = 0; k < 6 && map.mix[k] != 0; k++) {
+        (&params->engineMix1.mixOsc1)[k * 2] = getGain(envelopes[map.mix[k] - 1].peak, loudest);
+    }
+
+    int feedback = patch[135] & 0x07;
+    if (feedback > 0) {
+        float amount = MAX_FEEDBACK * powf(2.0f, feedback - 7) * getGain(envelopes[map.feedback - 1].peak, DX7_LEVEL_MAX);
+        if (map.feedback == map.preenFeedback) {
+            params->engineIm3.modulationIndex6 = amount > 1.0f ? 1.0f : amount;
+        } else if (amount > SAW_FEEDBACK) {
+            oscParams[map.feedback - 1]->shape = OSC_SHAPE_SAW;
         }
     }
 
-    for (int k = 0; algoWithSensibleOp4[k] != ALGO_END; k++) {
-        if (preenAlgo == algoWithSensibleOp4[k]) {
-            while (params->osc4.frequencyMul > 2) {
-                params->osc4.frequencyMul /= 2;
-            }
-            // Let's round it 0.5
-            params->osc4.frequencyMul = ((int)(params->osc4.frequencyMul * 2 + 1)) / 2.0f;
-            params->osc4.detune = 0;
-            params->osc4.shape = OSC_SHAPE_SIN;
-        }
-    }
+    voiceCopyName(params->presetName, patch);
 
-    for (int k = 0; algoWithSensibleOp3[k] != ALGO_END; k++) {
-        if (preenAlgo == algoWithSensibleOp3[k]) {
-            while (params->osc3.frequencyMul > 2) {
-                params->osc3.frequencyMul /= 2;
-            }
-            // Let's round it 0.5
-            params->osc3.frequencyMul = ((int)(params->osc3.frequencyMul * 2 + 1)) / 2.0f;
-            params->osc3.detune = 0;
-            params->osc3.shape = OSC_SHAPE_SIN;
-        }
-    }
-
-    params->osc1.frequencyMul = getRounded(params->osc1.frequencyMul);
-    params->osc2.frequencyMul = getRounded(params->osc2.frequencyMul);
-    params->osc3.frequencyMul = getRounded(params->osc3.frequencyMul);
-    params->osc4.frequencyMul = getRounded(params->osc4.frequencyMul);
-    params->osc5.frequencyMul = getRounded(params->osc5.frequencyMul);
-    params->osc6.frequencyMul = getRounded(params->osc6.frequencyMul);
-    //
-
-    /* the "99.0" here is because we're also using this multiplier to scale the
-     * eg level from 0-99 to 0-1 */
-    //	voice->feedback_multiplier = DOUBLE_TO_FP(aux_feedbk / 99.0);
-    //
-    //	voice->osc_key_sync = edit_buffer[136] & 0x01;
-
-    //	voice->lfo_speed    = limit(edit_buffer[137], 0, 99);
-    //	voice->lfo_delay    = limit(edit_buffer[138], 0, 99);
-    //	voice->lfo_wave     = limit(edit_buffer[142], 0, 5);
-    float delay = (float)limit(patch[138], 0, 99) / 15.0f;
-    params->lfoOsc1.freq = dx7_voice_lfo_frequency[limit(patch[137], 0, 99)];
-    if (params->lfoOsc1.freq > 24.0) {
-        params->lfoOsc1.freq = 24.0;
-    }
-    params->lfoOsc1.keybRamp = delay;
-    params->lfoOsc1.shape = LFO_SIN;
-    params->lfoOsc1.bias = 0;
-
-    // lfo2 for mix
-    params->lfoOsc2.freq = dx7_voice_lfo_frequency[limit(patch[137], 0, 99)];
-    if (params->lfoOsc2.freq > 24.0) {
-        params->lfoOsc2.freq = 24.0;
-    }
-    params->lfoOsc2.keybRamp = delay;
-    params->lfoOsc2.shape = LFO_SIN;
-    // To avoid mix to overload...
-    params->lfoOsc2.bias = -1.0f;
-
-    //	voice->lfo_pmd      = limit(edit_buffer[139], 0, 99);
-    //	voice->lfo_amd      = limit(edit_buffer[140], 0, 99);
-    //	voice->lfo_key_sync = edit_buffer[141] & 0x01;
-    //	voice->lfo_pms      = (compat059 ? 0 : edit_buffer[143] & 0x07);
-    //	voice->lfo_pmd      = limit(edit_buffer[139], 0, 99);
-    //	voice->lfo_amd      = limit(edit_buffer[140], 0, 99);
-
-    /*
-        float *toDelete = &params->matrixRowState1.source;
-        for (int k=0; 12 * 4; k++) {
-            toDelete[k] = 0.0f;
-        }
-    */
-
-    // Matrix use LFO 1 (o all frequency
-    params->matrixRowState1.source = MATRIX_SOURCE_LFO1;
-    params->matrixRowState1.mul = (float)patch[139] / 120.0f;
-    params->matrixRowState1.dest1 = ALL_OSC_FREQ;
-
-    params->matrixRowState2.source = MATRIX_SOURCE_LFO2;
-    params->matrixRowState2.mul = dx7_voice_amd_to_ol_adjustment[(patch[140])] / 100.0f;
-    params->matrixRowState2.dest1 = ALL_MIX;
-
-    params->matrixRowState2.mul = 0.0f;
-    params->matrixRowState3.mul = 0.0f;
-    params->matrixRowState4.mul = 0.0f;
-    params->matrixRowState5.mul = 0.0f;
-    params->matrixRowState6.mul = 0.0f;
-    params->matrixRowState7.mul = 0.0f;
-    params->matrixRowState8.mul = 0.0f;
-    params->matrixRowState9.mul = 0.0f;
+    setVibrato(params, patch);
 
     params->matrixRowState10.source = MATRIX_SOURCE_AFTERTOUCH;
     params->matrixRowState10.mul = 0.0f;
@@ -924,93 +511,4 @@ void Hexter::voiceCopyName(char* name, uint8_t* patch) {
         name[i] = c;
     }
     name[10] = 0;
-}
-
-float Hexter::getAttackRatio(int outputLevel, int value1, int value2) {
-    if (value1 < 32 && value2 > 32) {
-        return 12.0f;
-    }
-    return 8;
-    //	int multipliers = 0;
-    //	int ol = getActualOutputLevel(outputLevel) * 32;
-    //	for (int k=value1; k< value2 ; k++) {
-    //		multipliers += 2 + (8096 - (ol + getActualLevel(k) * 64)) / 256;
-    //	}
-    //	return multipliers / (value2 - value1);
-}
-
-#define FP_DIVIDE_CEIL(n, d) (((n) + (d) - 1) / (d))
-
-float Hexter::getChangeTime(int outputLevel, int time, int value1, int value2) {
-    //	float duration;
-    //	int need_compensation = 0;
-    //    if (value1 <= 31) {
-    //        if (value2 > 31) {
-    //            /* rise quickly to 31, then continue normally */
-    //            need_compensation = 1;
-    //            duration = dx7_voice_eg_rate_rise_duration[time] *
-    //                       (dx7_voice_eg_rate_rise_percent[value2] -
-    //                        dx7_voice_eg_rate_rise_percent[value1]);
-    //        } else if (value2 - value1 > 9) {
-    //            /* these seem to take zero time */
-    //            need_compensation = 0;
-    //            duration = 0.0f;
-    //        } else {
-    //            /* these are the exploited delays */
-    //            need_compensation = 0;
-    //            /* -FIX- this doesn't make WATER GDN work? */
-    //            duration = dx7_voice_eg_rate_rise_duration[time] *
-    //                       (float)(value2 - value1) / 100.0f;
-    //        }
-    //    } else {
-    //        need_compensation = 0;
-    //        duration = dx7_voice_eg_rate_rise_duration[time] *
-    //                   (dx7_voice_eg_rate_rise_percent[value2] -
-    //                    dx7_voice_eg_rate_rise_percent[value1]);
-    //    }
-    //
-    //    duration *= PREENFM_FREQUENCY;
-    //
-    //    float duration = dx7_voice_eg_rate_rise_duration[99] *
-    //      (dx7_voice_eg_rate_rise_percent[99] - dx7_voice_eg_rate_rise_percent[0]);
-    //    float dx7_eg_max_slew = 99.0f / duration * PREENFM_FREQUENCY;
-    //
-    //    int32_t precomp_duration = FP_DIVIDE_CEIL(31 - value1, dx7_eg_max_slew);
-
-    float value1InDb = .0235f * getActualLevel(value1) * 64;
-    float value2InDb = .0235f * getActualLevel(value2) * 64;
-    float diffBetweenBaluesInDb = abs(value1InDb - value2InDb);
-
-    int qtime = time * 41 / 64;
-    float dbPerS = .5 * pow(2, (float)qtime * .25f);
-
-    if (value2 > value1) {
-        dbPerS *= getAttackRatio(outputLevel, value1, value2);
-    }
-
-    return diffBetweenBaluesInDb / dbPerS;
-}
-int Hexter::getActualLevel(int value) {
-    // FROM : https://code.google.com/p/music-synthesizer-for-android/wiki/Dx7Envelope
-    //	Level 0..5 -> actual level = 2 * l
-    //	Level 5..16 -> actual level = 5 + l
-    //	Level 17..20 -> actual level = 4 + l
-    //	Level 20..99 -> actual level = 14 + (l >> 1)
-    if (value < 5) {
-        return 2 * value;
-    } else if (value < 16) {
-        return 5 + value;
-    } else if (value < 20) {
-        return 4 + value;
-    } else {
-        return 14 + (value >> 1);
-    }
-}
-
-int Hexter::getActualOutputLevel(int value) {
-    if (value < 20) {
-        return outputLevelValues[value];
-    } else {
-        return 28 + value;
-    }
 }

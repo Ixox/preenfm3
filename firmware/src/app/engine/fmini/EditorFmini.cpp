@@ -91,26 +91,14 @@ static const struct EditorMenu fminiMenu = {
 EditorFmini::EditorFmini() {
     theme_.backgroundColor = COLOR_BLACK;
 
-    theme_.headerBackground = COLOR_BROWN_DARK;
-    theme_.headerInstrumentColor = COLOR_WHITE;
-    theme_.headerPresetName = COLOR_WHITE;
-
     theme_.titleBackgroundColor = COLOR_BROWN_DARK;
     theme_.titleTextColor = COLOR_WHITE;
 
     theme_.pageLabelBackground = COLOR_BROWN;
     theme_.pageLabelColor = COLOR_BLACK;
 
-    theme_.buttonBackground = COLOR_BROWN;
-    theme_.buttonBackgroundInactive = COLOR_BROWN_DARK;
-    theme_.buttonText = COLOR_BLACK;
-    theme_.buttonTextInactive = COLOR_BROWN_LIGHT;
-    theme_.buttonIndicatorActive = COLOR_WHITE;
-    theme_.buttonIndicatorInactive = COLOR_BROWN;
+    theme_.buttonColor = COLOR_BROWN_LIGHT;
 
-    theme_.paramNameColor = COLOR_BROWN_LIGHT;
-    theme_.paramValueColor = COLOR_ORANGE_LIGHT;
-    theme_.paramValueChangedColor = COLOR_ORANGE;
 
     theme_.infoPopupTitle = COLOR_BROWN_LIGHT;
 
@@ -166,46 +154,30 @@ void EditorFmini::drawEditorButton(int button, const struct EditorMenu* editMenu
     drawEditorButtonDefault(button, editMenu, page);
 }
 
-void EditorFmini::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                     const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-    if (slot.kind == EditorSlotKind::Param) {
-        tft_->print(fminiParamDesc[slot.id].name);
-    } else {
-        tft_->print("     ");
-    }
-}
-
-void EditorFmini::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
+void EditorFmini::readParamCell(int encoder, ParamCell& cell) {
     const EditorSlot slot = slotForEncoder(encoder);
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-
     if (slot.kind != EditorSlotKind::Param) {
-        tft_->print("     ");
         return;
     }
 
     const FminiParams* params = (const FminiParams*)timbre()->getPatchMemory();
+    const FminiParamDesc& desc = fminiParamDesc[slot.id];
     const int value = ((const int16_t*)params)[slot.id];
+    const int choice = value < 0 ? 0 : (value > desc.max ? desc.max : value);
 
+    cell.setName(desc.name);
     switch (slot.id) {
     case FMINI_P_WAVE:
-        tft_->printStringWithSpace(fminiWaveNames[value < 0 ? 0 : (value > 6 ? 6 : value)]);
+        cell.setText(fminiWaveNames[choice]);
+        cell.setChoice(choice, desc.max + 1);
         break;
     case FMINI_P_FTYPE:
-        tft_->printStringWithSpace(fminiFilterNames[value < 0 ? 0 : (value > 2 ? 2 : value)]);
+        cell.setText(fminiFilterNames[choice]);
+        cell.setChoice(choice, desc.max + 1);
         break;
     default:
-        tft_->printValueWithSpace(value);
+        cell.setInt(value);
+        cell.setRange(value, desc.min, desc.max);
         break;
     }
 }
@@ -229,26 +201,6 @@ void EditorFmini::encoderTurned(int encoder, int ticks) {
 
     if (newValue != oldValue) {
         synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, 0, (float)oldValue, (float)newValue);
-    }
-}
-
-void EditorFmini::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
-    (void)refreshStatus;
-    (void)timbre;
-    (void)context;
-    (void)oldValue;
-    (void)newValue;
-
-    const struct EditorPageButton* page = currentPage();
-    if (page == nullptr) {
-        return;
-    }
-
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        const EditorSlot slot = page->states[getButtonState(page)]->slots[e];
-        if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId) {
-            displayParamValue(e);
-        }
     }
 }
 

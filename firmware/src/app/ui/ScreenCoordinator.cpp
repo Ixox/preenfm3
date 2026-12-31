@@ -113,6 +113,7 @@ void ScreenCoordinator::refreshAllScreenByStep() {
 }
 
 void ScreenCoordinator::forceAllMetterRedraw() {
+    tft_->forgetMeters();
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         forceCompRedraw(timbre);
     }
@@ -123,13 +124,13 @@ void ScreenCoordinator::refreshMeter() {
         return;
     }
 
-    // Draw the next meter that changed and is on screen. One per call keeps the
-    // TFT transfers small.
+    // Draw the next meter that changed and is on screen, only its LEDs that
+    // changed. One per call keeps the TFT transfers small.
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         int timbre = nextMeterTimbre_;
         nextMeterTimbre_ = (nextMeterTimbre_ + 1) % NUMBER_OF_TIMBRES;
 
-        if (!compNeedsUiRedraw(timbre)) {
+        if (!compNeedsUiRedraw(timbre) && !tft_->isMeterPeakHeld(timbre)) {
             continue;
         }
 
@@ -157,8 +158,7 @@ void ScreenCoordinator::refreshMeter() {
         }
 
         clearCompUiRedraw(timbre);
-        if (visible) {
-            drawTimbreMeter(tft_, synthState_, timbre, rect, colors, vertical);
+        if (visible && drawTimbreMeter(tft_, synthState_, timbre, rect, colors, vertical, false)) {
             return;
         }
     }
@@ -327,25 +327,16 @@ void ScreenCoordinator::drawNoteMarker(int timbre, bool lit) {
 // the timbre that clips. Re-armed on every clipped block, but only drawn when it
 // is not already showing that timbre, so a sustained clip costs nothing.
 void ScreenCoordinator::showClipping(int timbre) {
+    // The CPU warning stays until its end.
+    if (clippingTimbre_ == NUMBER_OF_TIMBRES) {
+        return;
+    }
     clippingTicks_ = 3; // 3 slow ticks (750 ms) after the last clipped block
     if (clippingTimbre_ == timbre) {
         return;
     }
     clippingTimbre_ = timbre;
 
-    // Just under the header bar (0..20): border 22..57, inner 24..55.
-    tft_->fillArea(60, 22, 120, 36, COLOR_RED);   // border
-    tft_->fillArea(62, 24, 116, 32, COLOR_BLACK); // inner
-    tft_->setCharBackgroundColor(COLOR_BLACK);
-
-    // "TOO LOUD": 8 large chars, centred in the 116 px inner width. The bus
-    // limiter keeps the output in range, so this warns about a hot instrument
-    // instead of a clipped DAC.
-    tft_->setCharColor(COLOR_RED);
-    tft_->setCursorInPixel(80, 26);
-    tft_->print("TOO LOUD");
-
-    // "Instrument n" in the small font, centred below.
     char buf[16];
     int n = 0;
     const char* prefix = "Instrument ";
@@ -359,9 +350,35 @@ void ScreenCoordinator::showClipping(int timbre) {
     buf[n++] = (char)('0' + number % 10);
     buf[n] = 0;
 
+    // The bus limiter keeps the output in range, so this warns about a hot
+    // instrument instead of a clipped DAC.
+    drawWarning("TOO LOUD", buf);
+}
+
+void ScreenCoordinator::showCpuMax() {
+    clippingTicks_ = 8; // 2 seconds after the last stopped note
+    if (clippingTimbre_ == NUMBER_OF_TIMBRES) {
+        return;
+    }
+    clippingTimbre_ = NUMBER_OF_TIMBRES;
+    drawWarning("CPU MAX", "Notes stopped");
+}
+
+void ScreenCoordinator::drawWarning(const char* title, const char* text) {
+    // Just under the header bar (0..20): border 22..57, inner 24..55.
+    tft_->setCanvasTop(58);
+    tft_->fillArea(60, 22, 120, 36, COLOR_RED);   // border
+    tft_->fillArea(62, 24, 116, 32, COLOR_BLACK); // inner
+    tft_->setCharBackgroundColor(COLOR_BLACK);
+
+    // Large chars are 10 px wide.
+    tft_->setCharColor(COLOR_RED);
+    tft_->setCursorInPixel((uint8_t)(120 - (int)strlen(title) * 5), 26);
+    tft_->print(title);
+
     tft_->setCharColor(COLOR_WHITE);
-    tft_->setCursorInPixel((uint8_t)(60 + (120 - n * Font_Small.stepX) / 2), 42);
-    tft_->printSmallChars(buf);
+    tft_->setCursorInPixel((uint8_t)(60 + (120 - (int)strlen(text) * Font_Small.stepX) / 2), 42);
+    tft_->printSmallChars(text);
 }
 
 void ScreenCoordinator::slowTick() {
@@ -384,6 +401,7 @@ void ScreenCoordinator::slowTick() {
     // screen), so no hardcoded background colour is needed.
     if (clippingTicks_ > 0 && --clippingTicks_ == 0) {
         clippingTimbre_ = -1;
+        tft_->setCanvasTop(0);
         setRefreshStatus(20);
     }
 
@@ -477,9 +495,9 @@ void ScreenCoordinator::checkPresetModified(int timbre) {
 // Main loop only: the header '*' that marks a modified preset.
 void ScreenCoordinator::drawModifiedMark() {
     int length = getLength(synthState_->getTimbre(currentTimbre_)->getPresetName());
-    tft_->setCursor(2 + length, 0);
-    const EditorTheme& theme = editor_->editorForEngine()->getTheme();
-    tft_->setCharBackgroundColor(theme.headerBackground);
-    tft_->setCharColor(theme.headerInstrumentColor);
+    // Same place as in ScreenEditor::displayPreset()
+    tft_->setCursorInPixel(22 + length * Font_Large.stepX, 2);
+    tft_->setCharBackgroundColor(COLOR_BUTTON);
+    tft_->setCharColor(COLOR_YELLOW);
     tft_->print('*');
 }

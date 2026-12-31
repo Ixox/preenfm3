@@ -34,22 +34,14 @@
 #define TFT_BIG_HEIGHT             (16)
 #define TFT_FOREGROUND_BIG_CHARS   (101 * TFT_BIG_HEIGHT * TFT_FG_BIG_BYTES)
 #define TFT_FOREGROUND_SMALL_CHARS (96 * 12 * TFT_FG_SMALL_BYTES)
-#define TFT_FOREGROUND_OSCILLO     ((OSCILLO_MAX_WIDTH / 2) * (OSCILLO_MAX_HEIGHT + 2))
-#define TFT_FOREGROUND_ALGO        ((80 / 2) * 100)
-#define TFT_FOREGROUND_ENTRIES     (TFT_FOREGROUND_BIG_CHARS + TFT_FOREGROUND_SMALL_CHARS + TFT_FOREGROUND_OSCILLO + TFT_FOREGROUND_ALGO)
+// init() leaves 4 bytes after each font.
+#define TFT_FOREGROUND_ENTRIES (TFT_FOREGROUND_BIG_CHARS + 4 + TFT_FOREGROUND_SMALL_CHARS + 4)
 // Round up to 32 bytes so the next buffer is 32-byte aligned.
 #define TFT_FOREGROUND_SIZE (((TFT_FOREGROUND_ENTRIES + 31) / 32) * 32)
 
-// Background is L8 (palette indices); the CLUT expands it to RGB565 on blit.
-#define TFT_BACKGROUND_ENTRIES (OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT + 80 * 100)
-// Round up to 32 bytes so the next buffer starts on a 32-byte boundary.
-#define TFT_BACKGROUND_SIZE (((TFT_BACKGROUND_ENTRIES + 31) / 32) * 32)
-
 RAM_D1_SECTION uint8_t tftForeground[TFT_FOREGROUND_SIZE];
-RAM_D1_SECTION uint8_t tftBackground[TFT_BACKGROUND_SIZE];
 RAM_D1_SECTION uint8_t tftBgCharAlpha[20 * 11];
 RAM_D1_SECTION uint16_t tftMemory[240 * 320];
-RAM_D1_SECTION uint32_t tftBgClut[256];
 
 extern DMA2D_HandleTypeDef hdma2d;
 extern RNG_HandleTypeDef hrng;
@@ -103,15 +95,16 @@ TftDisplay::TftDisplay() {
     markAllDirty();
 
     currentAction_.actionType = 0;
-    lastOscilloSaturateTic_ = 0;
     currentActionStep_ = 0;
 
     oscilloSamplePeriod_ = PREENFM_FREQUENCY / 440;
     oscilloSampleInc_ = oscilloSamplePeriod_ / oscilloW_;
-    oscilloPhaseIndex_ = 0.0f;
     oscilloLowerFrequency_ = 440.0f;
     oscilloSmoothedValid_ = false;
-    oscilloHistoryIndex_ = 0;
+    for (int x = 0; x < OSCILLO_MAX_WIDTH; x++) {
+        oscilloLow_[x] = 0.0f;
+        oscilloHigh_[x] = 0.0f;
+    }
 
     for (int o = 0; o < OSCILLO_BUFFER_SIZE; o++) {
         oscilloFullPeriodSampl_[o] = 0.0f;
@@ -152,7 +145,8 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_CYAN] = reducedColor(0x00c0c0);
     tftPalette[COLOR_CYAN_LIGHT] = reducedColor(0x76dfef);
 
-    tftPalette[COLOR_BLUE_VERY_DARK] = reducedColor(0x051f28);
+    tftPalette[COLOR_BLUE_VERY_DARK] = reducedColor(0x102030);
+    tftPalette[COLOR_BLUE_EDGE] = reducedColor(0x304860);
     tftPalette[COLOR_BLUE_DARK] = reducedColor(0x0a3d4e);
     tftPalette[COLOR_BLUE] = reducedColor(0x147392);
     tftPalette[COLOR_BLUE_LIGHT] = reducedColor(0x259bc2);
@@ -160,6 +154,11 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_STEEL_BLUE] = reducedColor(0x383c55);
     tftPalette[COLOR_STEEL_BLUE_DARK] = reducedColor(0x1b1d29);
     tftPalette[COLOR_STEEL_BLUE_LIGHT] = reducedColor(0x6f75a4);
+
+    tftPalette[COLOR_LOGO_BLUE] = reducedColor(0x399ef7);
+    tftPalette[COLOR_LOGO_BLUE_LIGHT] = reducedColor(0xbddbf7);
+    tftPalette[COLOR_LOGO_BLUE_DARK] = reducedColor(0x103052);
+    tftPalette[COLOR_LOGO_BLUE_VERY_DARK] = reducedColor(0x082042);
 
     tftPalette[COLOR_PURPLE_DARK] = reducedColor(0x400080);
     tftPalette[COLOR_PURPLE] = reducedColor(0x9040ff);
@@ -186,8 +185,8 @@ TftDisplay::TftDisplay() {
 
     charColor_ = COLOR_GREEN;
     charBackgroundColor_ = COLOR_BLACK;
+    buttonColor_ = COLOR_NONE;
     tftRefreshing_ = true;
-    fgAlgoDirty_ = true;
     flatOscilloAlreadyDisplayed_ = true;
     olscilloYScale_ = 1.0f;
 }
@@ -199,30 +198,6 @@ TftDisplay::~TftDisplay() {
 void TftDisplay::init(TftAlgo* tftAlgo) {
 
     this->tftAlgo_ = tftAlgo;
-
-    // Build the background CLUT: TFT_COLOR palette first, then the algorithm
-    // colours.  Everything else stays black.
-    for (int c = 0; c < NUMBER_OF_TFT_COLORS; c++) {
-        tftBgClut[c] = rgb565ToClut(tftPalette565[c]);
-    }
-    for (int c = NUMBER_OF_TFT_COLORS; c < ALGO_PALETTE_BASE; c++) {
-        tftBgClut[c] = rgb565ToClut(tftPalette565[COLOR_BLACK]);
-    }
-    for (int c = ALGO_PALETTE_BASE; c < ALGO_PALETTE_END; c++) {
-        tftBgClut[c] = rgb565ToClut(TftAlgo::color565((uint8_t)c));
-    }
-    for (int c = ALGO_PALETTE_END; c < 256; c++) {
-        tftBgClut[c] = rgb565ToClut(tftPalette565[COLOR_BLACK]);
-    }
-    // Load the background CLUT (256 ARGB8888 entries) once.
-    if (PFM_IS_DMA2D_READY()) {
-        WRITE_REG(hdma2d.Instance->BGCMAR, (uint32_t)tftBgClut);
-        MODIFY_REG(hdma2d.Instance->BGPFCCR, (DMA2D_BGPFCCR_CS | DMA2D_BGPFCCR_CCM),
-                   (255 << DMA2D_BGPFCCR_CS_Pos) | (DMA2D_CCM_ARGB8888 << DMA2D_BGPFCCR_CCM_Pos));
-        SET_BIT(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_START);
-        while ((hdma2d.Instance->BGPFCCR & DMA2D_BGPFCCR_START) != 0) {
-        }
-    }
 
     // Characters (A4, two pixels per byte)
     int tftTmpIndex = 0;
@@ -268,36 +243,13 @@ void TftDisplay::init(TftAlgo* tftAlgo) {
     tftTmpIndex++;
     tftTmpIndex *= 4;
 
-    fgOscillo_ = &tftForeground[tftTmpIndex];
-
-    memset(fgOscillo_, 0, TFT_FOREGROUND_OSCILLO);
-    tftTmpIndex += TFT_FOREGROUND_OSCILLO;
-
-    fgAlgo_ = &tftForeground[tftTmpIndex];
-    memset(fgAlgo_, 0, TFT_FOREGROUND_ALGO);
-    tftTmpIndex += TFT_FOREGROUND_ALGO;
-
     // Check tftTmpIndex here for tftForeground size
 
     // ==============================
     // init Background
-    int bgIndex = 0;
-
     // Shared A8 background tile for characters; the color comes from BGCOLR.
     memset(tftBgCharAlpha, 0xFF, sizeof(tftBgCharAlpha));
     bgCharAlpha_ = tftBgCharAlpha;
-
-    // BG OScillo
-    bgOscillo_ = &tftBackground[bgIndex];
-
-    drawOscilloBorder();
-    bgIndex += OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT;
-
-    bgAlgo_ = &tftBackground[bgIndex];
-
-    memset(bgAlgo_, 0, 80 * 100);
-    bgIndex += 80 * 100;
-    // Check bgIndex here for tftBackground size
 
     currentAction_.actionType = 0;
 }
@@ -527,177 +479,6 @@ void TftDisplay::processActionStep() {
             markAllDirty();
             currentAction_.actionType = 0;
         }
-        break;
-    case TFT_DRAW_OSCILLO:
-        // Drop a stale oscillo action (e.g. after leaving the editor) so it
-        // cannot overwrite the screen that is currently being drawn.
-        if (!oscilloEnabled_) {
-            currentAction_.actionType = 0;
-            break;
-        }
-        // 3 steps
-        // 0 : DMA2D clear foreground trace buffer
-        // 1 : CPU draw trace into foreground
-        // 2 : DMA2D blend foreground+background => tftMemory
-        switch (currentAction_.param3) {
-        case 0:
-            // Clear the foreground trace buffer (A4, CPU memset).
-            memset(fgOscillo_, 0, TFT_FOREGROUND_OSCILLO);
-            currentAction_.param3 = 1;
-            break;
-        case 1:
-            // Draw the current trace into the freshly cleared foreground.
-            oscilloDrawTrace();
-            currentAction_.param3 = 2;
-            break;
-        case 2:
-            // Display Oscilloscope
-            if (PFM_IS_DMA2D_READY()) {
-                uint32_t currentTic = HAL_GetTick();
-
-                // Keep red color for 5 refreshes after saturation detected
-                // param param1 == 1 means last oscillo refresh saturated
-                if (unlikely(currentAction_.param1 == 1)) {
-                    lastOscilloSaturateTic_ = currentTic;
-                }
-                if (unlikely(currentAction_.param1 == 1 || (currentTic < (lastOscilloSaturateTic_ + 10)))) {
-                    WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[COLOR_RED]);
-                } else {
-                    WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[oscilloTraceColor_]);
-                }
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
-
-                offset = oscilloY_ * 240 + oscilloX_;
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - oscilloW_);
-                MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, OSCILLO_MAX_WIDTH - oscilloW_);
-                MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, OSCILLO_MAX_WIDTH - oscilloW_);
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (oscilloH_ | (oscilloW_ << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)(fgOscillo_));
-                MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_A4);
-                MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_L8);
-                WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)(bgOscillo_));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + offset));
-                PFM_START_DMA2D();
-                currentAction_.actionType = 0;
-                setDirtyArea(oscilloY_, oscilloH_);
-            }
-            break;
-        }
-        break;
-    case TFT_DRAW_ALGO:
-        switch (currentAction_.param3) {
-        case 0:
-            // Clear ALGO ON BackGround (L8, CPU memset).
-            memset(bgAlgo_, 0, 80 * 100);
-            currentAction_.param3 = 1;
-            break;
-        case 1:
-            this->tftAlgo_->setBufferAdress(bgAlgo_);
-            this->tftAlgo_->drawAlgoFromTable(currentAction_.algoTable);
-
-            if (fgAlgoDirty_) {
-                currentAction_.param3 = 2;
-            } else {
-                currentAction_.param3 = 3;
-            }
-            break;
-        case 2:
-            // And clean FG
-            // Clear ALGO ON Foreground (A4, CPU memset).
-            memset(fgAlgo_, 0, TFT_FOREGROUND_ALGO);
-            fgAlgoDirty_ = false;
-            currentAction_.param3 = 3;
-            break;
-        case 3:
-            // Copy ALGO from BG to TFT
-            if (PFM_IS_DMA2D_READY()) {
-                WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[COLOR_YELLOW]);
-                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
-
-                MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
-                MODIFY_REG(hdma2d.Instance->FGOR, DMA2D_FGOR_LO, 0);
-                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 80);
-                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL), (100 | (80 << DMA2D_POSITION_NLR_PL)));
-                WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)fgAlgo_);
-                MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_A4);
-                MODIFY_REG(hdma2d.Instance->BGPFCCR, DMA2D_BGPFCCR_CM, DMA2D_INPUT_L8);
-                WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t)(bgAlgo_));
-                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + algoY_ * 240 + algoX_));
-                PFM_START_DMA2D();
-
-                setDirtyArea(algoY_, 100);
-                currentAction_.actionType = 0;
-            }
-            break;
-        }
-
-        break;
-    case TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR:
-        this->tftAlgo_->setFGBufferAdress(fgAlgo_);
-        this->tftAlgo_->highlightOperator(false, currentAction_.param1);
-
-        // Switch to draw_algo step 2
-        // To copy ALGO to TFT
-        fgAlgoDirty_ = true;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
-        break;
-    case TFT_HIGHLIGHT_ALGO_OPERATOR:
-        this->tftAlgo_->setFGBufferAdress(fgAlgo_);
-        this->tftAlgo_->highlightOperator(true, currentAction_.param1);
-
-        // Switch to draw_algo step 2
-        // To copy ALGO to TFT
-        fgAlgoDirty_ = true;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
-        break;
-    case TFT_CLEAR_ALGO_FG:
-        // Clear ALGO ON Foreground (A4, CPU memset).
-        memset(fgAlgo_, 0, TFT_FOREGROUND_ALGO);
-        fgAlgoDirty_ = false;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
-        break;
-    case TFT_HIGHTLIGHT_ALGO_IM:
-        this->tftAlgo_->setFGBufferAdress(fgAlgo_);
-        this->tftAlgo_->highlightIM(true, currentAction_.param1, currentAction_.param4, currentAction_.param5);
-
-        // Switch to draw_algo step 2
-        // To copy ALGO to TFT
-        fgAlgoDirty_ = true;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
-        break;
-    case TFT_ERASE_HIGHTLIGHT_ALGO_IM:
-        this->tftAlgo_->setFGBufferAdress(fgAlgo_);
-        this->tftAlgo_->highlightIM(false, currentAction_.param1, currentAction_.param4, currentAction_.param5);
-
-        // Switch to draw_algo step 2
-        // To copy ALGO to TFT
-        fgAlgoDirty_ = true;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
-        break;
-    case TFT_HIGHLIGHT_ALGO_FEEDBACK:
-        this->tftAlgo_->setFGBufferAdress(fgAlgo_);
-        this->tftAlgo_->highlightFeedback(true, currentAction_.param4, currentAction_.param5);
-
-        // Switch to draw_algo step 2
-        // To copy ALGO to TFT
-        fgAlgoDirty_ = true;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
-        break;
-    case TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK:
-        this->tftAlgo_->setFGBufferAdress(fgAlgo_);
-        this->tftAlgo_->highlightFeedback(false, currentAction_.param4, currentAction_.param5);
-
-        // Switch to draw_algo step 2
-        // To copy ALGO to TFT
-        fgAlgoDirty_ = true;
-        currentAction_.actionType = TFT_DRAW_ALGO;
-        currentAction_.param3 = 3;
         break;
     case TFT_DRAW_FILL_AREA:
         // Fill area of tftMemory defined by params
@@ -1122,20 +903,87 @@ void TftDisplay::printSmallChar(char c) {
     cursorX_ += Font_Small.stepX;
 }
 
+static inline float sampleAt(const float* samples, float position) {
+    const int i = (int)position;
+    return samples[i] + (samples[i + 1] - samples[i]) * (position - i);
+}
+
+// One cycle for `phase` from 0 to 1, close to a sine.
+static inline float roundWave(float phase) {
+    const float p = phase < 0.5f ? phase : phase - 0.5f;
+    const float v = 16.0f * p * (0.5f - p);
+    return phase < 0.5f ? v : -v;
+}
+
+// How much the period recorded at `start` looks like the trace on the screen. The
+// sine is alone for the first trace of a note. Then it is weak, and stops a trace
+// that slides slowly.
+float TftDisplay::oscilloMatch(float start) const {
+    float match = 0.0f;
+    float position = start + 0.5f * oscilloSampleInc_;
+    const float turn = 1.0f / oscilloW_;
+    const float sine = 0.1f * oscilloH_;
+    for (int x = 0; x < oscilloW_; x++) {
+        float wanted = sine * roundWave((x + 0.5f) * turn);
+        if (oscilloSmoothedValid_) {
+            wanted += oscilloLow_[x] + oscilloHigh_[x];
+        }
+        match += wanted * sampleAt(oscilloFullPeriodSampl_, position);
+        position += oscilloSampleInc_;
+    }
+    return match;
+}
+
+// Where the trace starts in the two recorded periods, so that it stands still.
+float TftDisplay::oscilloFindStart() const {
+    // One try per column, then one per sample around the best one.
+    const int last = (int)oscilloSamplePeriod_ + 1;
+    const int step = oscilloSampleInc_ > 1.0f ? (int)oscilloSampleInc_ : 1;
+    int best = 0;
+    float bestMatch = -1e30f;
+    for (int start = 0; start <= last; start += step) {
+        const float match = oscilloMatch(start);
+        if (match > bestMatch) {
+            bestMatch = match;
+            best = start;
+        }
+    }
+    const int coarse = best;
+    for (int start = coarse - step + 1; start < coarse + step; start++) {
+        if (start < 0 || start > last || start == coarse) {
+            continue;
+        }
+        const float match = oscilloMatch(start);
+        if (match > bestMatch) {
+            bestMatch = match;
+            best = start;
+        }
+    }
+    if (best == 0 || best == last) {
+        return best;
+    }
+    // The top of the parabola through the three best places.
+    const float before = oscilloMatch(best - 1);
+    const float after = oscilloMatch(best + 1);
+    const float bend = before - 2.0f * bestMatch + after;
+    const float shift = bend < 0.0f ? 0.5f * (before - after) / bend : 0.0f;
+    return best + (shift < -0.5f ? -0.5f : (shift > 0.5f ? 0.5f : shift));
+}
+
 void TftDisplay::oscilloRrefresh() {
     const int half = oscilloH_ / 2;
     const int width = oscilloW_;
+    const float start = oscilloFindStart();
 
     // Measure the raw peak before scaling, so autoscale still works when the
     // sample is below one pixel.
-    float probePtr = oscilloSamplePeriod_ - oscilloPhaseIndexToUse_;
     float peak = 0.0f;
-    for (int x = 0; x < width; x++) {
-        float v = fabsf(oscilloFullPeriodSampl_[(int)probePtr]);
+    const int end = (int)(start + oscilloSamplePeriod_);
+    for (int i = (int)start; i <= end; i++) {
+        const float v = fabsf(oscilloFullPeriodSampl_[i]);
         if (unlikely(v > peak)) {
             peak = v;
         }
-        probePtr += oscilloSampleInc_;
     }
 
     static constexpr float PEAK_FLOOR = 1e-4f;
@@ -1156,46 +1004,43 @@ void TftDisplay::oscilloRrefresh() {
         olscilloYScale_ += (desired - olscilloYScale_) * k;
     }
 
-    float oscilloSampleReadPtr = oscilloSamplePeriod_ - oscilloPhaseIndexToUse_;
-    float multiplier = olscilloYScale_ * (float)half;
+    const float multiplier = olscilloYScale_ * (float)half;
     uint32_t total = 0;
+    float left = sampleAt(oscilloFullPeriodSampl_, start);
     for (int x = 0; x < width; x++) {
-        int oValue = (int)lrintf(oscilloFullPeriodSampl_[(int)oscilloSampleReadPtr] * multiplier);
-        if (unlikely(oValue > half)) {
-            oValue = half;
-        } else if (unlikely(oValue < -half)) {
-            oValue = -half;
+        // The two edges of the column, and all the samples between them.
+        const float from = start + x * oscilloSampleInc_;
+        const float to = from + oscilloSampleInc_;
+        const float right = sampleAt(oscilloFullPeriodSampl_, to);
+        float low = left < right ? left : right;
+        float high = left < right ? right : left;
+        for (int i = (int)from + 1; i <= (int)to; i++) {
+            const float v = oscilloFullPeriodSampl_[i];
+            if (v < low) {
+                low = v;
+            } else if (v > high) {
+                high = v;
+            }
         }
-        oscilloYValue_[x] = (int8_t)oValue;
-        total += abs(oValue);
+        left = right;
 
-        oscilloSampleReadPtr += oscilloSampleInc_;
+        low *= multiplier;
+        high *= multiplier;
+        low = low < -half ? -half : (low > half ? half : low);
+        high = high < -half ? -half : (high > half ? half : high);
+        total += abs((int)lrintf(low)) + abs((int)lrintf(high));
+
+        // Low-pass the displayed trace per column (alpha = 0.5). Restart on the
+        // first frame, so it never fades from zeros.
+        oscilloLow_[x] = oscilloSmoothedValid_ ? (oscilloLow_[x] + low) * 0.5f : low;
+        oscilloHigh_[x] = oscilloSmoothedValid_ ? (oscilloHigh_[x] + high) * 0.5f : high;
     }
-
-    bool resetTrace = (!oscilloSmoothedValid_ || total == 0);
-
-    // Low-pass the displayed trace per column (alpha = 0.5). Reset on the
-    // first frame or when the trace goes flat, so it never fades from zeros.
-    if (resetTrace) {
+    oscilloSmoothedValid_ = (total > 0);
+    if (total == 0) {
         for (int x = 0; x < width; x++) {
-            oscilloSmoothedY_[x] = oscilloYValue_[x];
+            oscilloLow_[x] = 0.0f;
+            oscilloHigh_[x] = 0.0f;
         }
-        oscilloSmoothedValid_ = (total > 0);
-    } else {
-        for (int x = 0; x < width; x++) {
-            oscilloSmoothedY_[x] = (int8_t)(oscilloSmoothedY_[x] + (oscilloYValue_[x] - oscilloSmoothedY_[x]) / 2);
-        }
-    }
-
-    // Keep the last frames for the phosphor trail.
-    if (resetTrace) {
-        for (int h = 0; h < OSCILLO_TRAIL_FRAMES; h++) {
-            memcpy(oscilloHistory_[h], oscilloSmoothedY_, width);
-        }
-        oscilloHistoryIndex_ = 0;
-    } else {
-        memcpy(oscilloHistory_[oscilloHistoryIndex_], oscilloSmoothedY_, width);
-        oscilloHistoryIndex_ = (oscilloHistoryIndex_ + 1) % OSCILLO_TRAIL_FRAMES;
     }
 
     // flatOscillo must be displayed only once
@@ -1209,8 +1054,7 @@ void TftDisplay::oscilloRrefresh() {
     }
 
     // Queue the refresh only when there is a trace to show (or the one-shot
-    // first flat frame). The actual clear/draw/blend runs as a multi-step
-    // TFT_DRAW_OSCILLO action so the DMA2D ordering is controlled.
+    // first flat frame). FirmwareTftDisplay draws it.
     if (total > 0) {
         TFTAction newAction;
         newAction.actionType = TFT_DRAW_OSCILLO;
@@ -1220,41 +1064,6 @@ void TftDisplay::oscilloRrefresh() {
     }
     // We can start filling again the oscillo buffer
     oscilloDataWritePtr_ = 0;
-}
-
-// Draws the current smoothed trace into the foreground (alpha) buffer. Called
-// from the TFT_DRAW_OSCILLO action, after the DMA2D has cleared fgOscillo_.
-void TftDisplay::oscilloDrawTrace() {
-    const int half = oscilloH_ / 2;
-    const int width = oscilloW_;
-    int indexMiddle = half * OSCILLO_MAX_WIDTH;
-
-    // Draw the older frames first (oldest to newest) as dim points.
-#ifdef OSCILLO_TRAIL_FRAMES_NO
-    static const uint8_t trailAlpha[5] = {0xff, 0x50, 0x40, 0x30, 0x20};
-    static_assert(OSCILLO_TRAIL_FRAMES <= 5, "trailAlpha table too small");
-    for (int age = OSCILLO_TRAIL_FRAMES - 1; age >= 1; age--) {
-        uint8_t slot = (latestSlot + OSCILLO_TRAIL_FRAMES - age) % OSCILLO_TRAIL_FRAMES;
-        uint8_t alpha = (uint8_t)(trailAlpha[age] >> 4);
-        for (int x = 0; x < width; x++) {
-            setA4Pixel(fgOscillo_, indexMiddle + x + oscilloHistory_[slot][x] * OSCILLO_MAX_WIDTH, alpha);
-        }
-    }
-#endif
-
-    for (int x = 0; x < width - 1; x++) {
-        if (oscilloSmoothedY_[x] < (oscilloSmoothedY_[x + 1] - 1)) {
-            for (int oy = oscilloSmoothedY_[x]; oy < oscilloSmoothedY_[x + 1]; oy++) {
-                setA4Pixel(fgOscillo_, indexMiddle + x + oy * OSCILLO_MAX_WIDTH, 0x0f);
-            }
-        } else if (oscilloSmoothedY_[x] > (oscilloSmoothedY_[x + 1] + 1)) {
-            for (int oy = oscilloSmoothedY_[x]; oy > oscilloSmoothedY_[x + 1]; oy--) {
-                setA4Pixel(fgOscillo_, indexMiddle + x + oy * OSCILLO_MAX_WIDTH, 0x0f);
-            }
-        } else {
-            setA4Pixel(fgOscillo_, indexMiddle + x + oscilloSmoothedY_[x] * OSCILLO_MAX_WIDTH, 0x0f);
-        }
-    }
 }
 
 void TftDisplay::fillArea(uint8_t x, uint16_t y, uint8_t width, uint16_t height, uint8_t color) {
@@ -1271,29 +1080,25 @@ void TftDisplay::fillArea(uint8_t x, uint16_t y, uint8_t width, uint16_t height,
 void TftDisplay::oscilloNewLowerFrequency(float lf) {
     oscilloSamplePeriod_ = PREENFM_FREQUENCY / lf;
     // The buffer holds two periods; the trace uses one of them.
-    if (oscilloSamplePeriod_ > OSCILLO_BUFFER_SIZE / 2) {
-        oscilloSamplePeriod_ = OSCILLO_BUFFER_SIZE / 2;
+    if (oscilloSamplePeriod_ > OSCILLO_MAX_PERIOD) {
+        oscilloSamplePeriod_ = OSCILLO_MAX_PERIOD;
+    } else if (oscilloSamplePeriod_ < 8.0f) {
+        oscilloSamplePeriod_ = 8.0f;
     }
     oscilloSampleInc_ = (float)oscilloSamplePeriod_ / oscilloW_;
 
-    // Re-anchor the display low-pass on a note change (> 5%).
-    if (oscilloLowerFrequency_ > 0.0f && (lf > oscilloLowerFrequency_ * 1.05f || lf < oscilloLowerFrequency_ * 0.95f)) {
+    // Forget the old trace on a note change (> 5%).
+    if (lf > oscilloLowerFrequency_ * 1.05f || lf < oscilloLowerFrequency_ * 0.95f) {
         oscilloSmoothedValid_ = false;
     }
     oscilloLowerFrequency_ = lf;
-
-    // oscilloPhaseIndexToUse = oscilloSamplePeriod - (oscilloPhaseIndex % ((int)oscilloSamplePeriod + 1));
-    int divInt = oscilloPhaseIndex_ / oscilloSamplePeriod_;
-
-    oscilloPhaseIndexToUse_ = oscilloPhaseIndex_ - divInt * oscilloSamplePeriod_;
 }
 
 void TftDisplay::oscilloRecord32Samples(float* samples) {
-    oscilloPhaseIndex_ += 32.0f;
     // Record two periods so the displayed window is always contiguous.
-    if (oscilloDataWritePtr_ < oscilloSamplePeriod_ * 2.0f) {
+    if (oscilloDataWritePtr_ < oscilloSamplePeriod_ * 2.0f + 4.0f) {
         for (int r = 0; r < 32; r++) {
-            oscilloFullPeriodSampl_[oscilloDataWritePtr_++] = samples[r * 2];
+            oscilloFullPeriodSampl_[oscilloDataWritePtr_++] = (samples[r * 2] + samples[r * 2 + 1]) * 0.5f;
         }
     }
 }
@@ -1337,21 +1142,6 @@ void TftDisplay::setOscilloSize(uint8_t w, uint8_t h) {
     oscilloH_ = h;
     oscilloSampleInc_ = oscilloSamplePeriod_ / oscilloW_;
     oscilloSmoothedValid_ = false;
-    oscilloHistoryIndex_ = 0;
-    drawOscilloBorder();
-}
-
-void TftDisplay::drawOscilloBorder() {
-    memset(bgOscillo_, COLOR_BLACK, OSCILLO_MAX_WIDTH * OSCILLO_MAX_HEIGHT);
-    const uint8_t oscilloColor = COLOR_GRAY_DARK;
-    for (int x = 0; x < oscilloW_; x++) {
-        bgOscillo_[x] = oscilloColor;
-        bgOscillo_[x + (oscilloH_ - 1) * OSCILLO_MAX_WIDTH] = oscilloColor;
-    }
-    for (int y = 0; y < oscilloH_; y++) {
-        bgOscillo_[y * OSCILLO_MAX_WIDTH] = oscilloColor;
-        bgOscillo_[y * OSCILLO_MAX_WIDTH + oscilloW_ - 1] = oscilloColor;
-    }
 }
 
 void TftDisplay::setAlgoPosition(uint8_t x, uint8_t y) {
@@ -1479,168 +1269,108 @@ void TftDisplay::waitCycle(uint16_t waitCycle) {
     tftActions_.insert(newAction);
 }
 
-#define BUTTON_WIDTH 72
+// `percent` of the color `from`, the rest is black. The bytes are swapped for the panel.
+static void setDarkerColor(TFT_COLOR to, TFT_COLOR from, uint32_t percent) {
+    const uint32_t color = __builtin_bswap16(tftPalette565[from]);
+    const uint32_t r = (color >> 11) * percent / 100;
+    const uint32_t g = ((color >> 5) & 0x3f) * percent / 100;
+    const uint32_t b = (color & 0x1f) * percent / 100;
+    tftPalette565[to] = __builtin_bswap16((uint16_t)((r << 11) | (g << 5) | b));
+    tftPalette[to] = rgb565ToClut(tftPalette565[to]) & 0xffffff;
+}
 
-void TftDisplay::drawButton(const char* label, uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, uint8_t numberOfStates,
-                            uint8_t activeState, TFT_COLOR background, TFT_COLOR textColor, TFT_COLOR textColorInactive,
-                            TFT_COLOR indicatorActive, TFT_COLOR indicatorInactive) {
+void TftDisplay::setButtonColor(TFT_COLOR color) {
+    if (color == buttonColor_) {
+        return;
+    }
+    buttonColor_ = color;
+    setDarkerColor(COLOR_BUTTON, color, 10);
+    setDarkerColor(COLOR_BUTTON_SELECTED, color, 30);
+    setDarkerColor(COLOR_BUTTON_LINE, color, 45);
+    setDarkerColor(COLOR_BUTTON_DOT, color, 45);
+    setDarkerColor(COLOR_BUTTON_DOT_CURRENT, color, 80);
+}
 
-    uint8_t x = (buttonNumber % 3) * 80 + 40; // 40 / 120 / 200
-    y += buttonNumber > 2 ? dyLine2 : 0;
-    int left = x - BUTTON_WIDTH / 2;
-    fillArea(left, y, BUTTON_WIDTH, 21, background);
+void TftDisplay::drawHeader(TFT_COLOR color) {
+    setButtonColor(color);
+    fillArea(0, 0, 240, TFT_HEADER_BAR_HEIGHT, COLOR_BUTTON);
+    fillArea(0, TFT_HEADER_BAR_HEIGHT, 240, TFT_HEADER_HEIGHT - TFT_HEADER_BAR_HEIGHT, color);
+    setCharBackgroundColor(COLOR_BUTTON);
+}
 
-    if (activeState > 0) {
+void TftDisplay::drawButton(uint8_t button, ButtonType type, const char* label, TFT_COLOR color, uint8_t numberOfStates, uint8_t state,
+                            TFT_COLOR textColor) {
+    setButtonColor(color);
+    const uint8_t x = TFT_BUTTON_X(button);
+    const uint16_t y = TFT_BUTTON_Y(button);
+    const uint8_t middle = x + TFT_BUTTON_WIDTH / 2;
+    const bool selected = type == BUTTON_TYPE_TAB_SELECTED;
+    const bool tab = selected || type == BUTTON_TYPE_TAB;
+    const TFT_COLOR background = selected ? COLOR_BUTTON_SELECTED : type == BUTTON_TYPE_ACTION ? COLOR_BLACK : COLOR_BUTTON;
 
-        switch (numberOfStates) {
-        case 1:
-            fillArea(left, y + 20, BUTTON_WIDTH, 1, indicatorActive);
-            break;
-        case 2:
-            fillArea(left, y + 19, BUTTON_WIDTH / 2, 2, activeState == 1 ? indicatorActive : indicatorInactive);
-            fillArea(x, y + 19, BUTTON_WIDTH / 2, 2, activeState == 2 ? indicatorActive : indicatorInactive);
-            break;
-        case 3:
-            fillArea(left, y + 19, BUTTON_WIDTH / 3, 2, activeState == 1 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 3, y + 19, BUTTON_WIDTH / 3, 2, activeState == 2 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 3 * 2, y + 19, BUTTON_WIDTH / 3, 2, activeState == 3 ? indicatorActive : indicatorInactive);
-            break;
-        case 4:
-            fillArea(left, y + 19, BUTTON_WIDTH / 4, 2, activeState == 1 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 4, y + 19, 18, 2, activeState == 2 ? indicatorActive : indicatorInactive);
-            fillArea(x, y + 19, BUTTON_WIDTH / 4, 2, activeState == 3 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 4 * 3, y + 19, BUTTON_WIDTH / 4, 2, activeState == 4 ? indicatorActive : indicatorInactive);
-            break;
-        case 5:
-            fillArea(left, y + 19, BUTTON_WIDTH / 5, 2, activeState == 1 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 5, y + 19, 18, 2, activeState == 2 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 5 * 2, y + 19, BUTTON_WIDTH / 5, 2, activeState == 3 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 5 * 3, y + 19, BUTTON_WIDTH / 5, 2, activeState == 4 ? indicatorActive : indicatorInactive);
-            fillArea(left + BUTTON_WIDTH / 5 * 4, y + 19, BUTTON_WIDTH / 5, 2, activeState == 5 ? indicatorActive : indicatorInactive);
-            break;
-        default: {
-            // Generic indicator for pages with more than 5 states (9W9 TOM/HAT).
-            const uint8_t segment = BUTTON_WIDTH / numberOfStates;
-            for (uint8_t k = 0; k < numberOfStates; k++) {
-                const uint8_t w = (k == numberOfStates - 1) ? (BUTTON_WIDTH - segment * (numberOfStates - 1)) : segment;
-                fillArea(left + k * segment, y + 19, w, 2, activeState == k + 1 ? indicatorActive : indicatorInactive);
-            }
-            break;
+    fillArea(x, y, TFT_BUTTON_WIDTH, TFT_BUTTON_HEIGHT, background);
+    if (tab) {
+        fillArea(x, y, TFT_BUTTON_WIDTH, 2, selected ? color : COLOR_BUTTON_LINE);
+        textColor = selected ? COLOR_WHITE : COLOR_GRAY_LIGHT;
+        const TFT_COLOR dot = selected ? COLOR_BUTTON_DOT : COLOR_BUTTON_SELECTED;
+        const TFT_COLOR currentDot = selected ? color : COLOR_BUTTON_DOT_CURRENT;
+        for (int i = 0; numberOfStates > 1 && i < numberOfStates; i++) {
+            fillArea(middle - (numberOfStates * 7 - 3) / 2 + i * 7, y + 20, 4, 3, i == state ? currentDot : dot);
         }
-        }
-    } else {
-        if (numberOfStates > 0) {
-            fillArea(left, y + 20, BUTTON_WIDTH, 1, indicatorInactive);
-        }
+    } else if (type == BUTTON_TYPE_ACTION) {
+        fillArea(x, y, TFT_BUTTON_WIDTH, 1, COLOR_BUTTON_LINE);
+        fillArea(x, y + TFT_BUTTON_HEIGHT - 1, TFT_BUTTON_WIDTH, 1, COLOR_BUTTON_LINE);
+        fillArea(x, y, 1, TFT_BUTTON_HEIGHT, COLOR_BUTTON_LINE);
+        fillArea(x + TFT_BUTTON_WIDTH - 1, y, 1, TFT_BUTTON_HEIGHT, COLOR_BUTTON_LINE);
+    } else if (type == BUTTON_TYPE_DISABLED) {
+        textColor = COLOR_GRAY;
+    }
+    if (type == BUTTON_TYPE_EMPTY || label[0] == 0) {
+        return;
     }
 
-    int len = -1;
-    while (label[++len] != 0)
-        ;
-
-    x = x - len * Font_Large.stepX / 2;
-    y = y + 2;
-
-    if (numberOfStates > 0) {
-        setCharColor(activeState > 0 ? textColor : textColorInactive);
-    } else {
-        // No state.. simple button
-        setCharColor(textColor);
-    }
+    const int length = strlen(label);
+    setCharColor(textColor);
     setCharBackgroundColor(background);
-    setCursorInPixel(x, y);
-    print(label);
+    if ((uint8_t)label[0] > 127) {
+        // Symbols are only in the large font.
+        setCursorInPixel(middle - length * Font_Large.stepX / 2, y + 4);
+        print(label);
+    } else {
+        setCursorInPixel(middle - length * Font_Small.stepX / 2, y + (tab ? 6 : 7));
+        // In upper case, but not the 'a' of the name editor.
+        const bool quoted = label[0] == '\'';
+        for (int i = 0; i < length; i++) {
+            const char c = label[i];
+            printSmallChar(!quoted && c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c);
+        }
+    }
     setCharBackgroundColor(COLOR_BLACK);
 }
 
-void TftDisplay::drawSimpleButton(const char* label, uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, TFT_COLOR color,
-                                  TFT_COLOR background) {
+void TftDisplay::drawButtonPair(uint8_t button, uint8_t first, uint8_t last, uint8_t selected, uint8_t state, TFT_COLOR color) {
+    setButtonColor(color);
+    const uint8_t width = TFT_BUTTON_WIDTH / 2;
+    const uint16_t y = TFT_BUTTON_Y(button);
+    for (int k = 0; k < 2; k++) {
+        const uint8_t x = TFT_BUTTON_X(button) + k * width;
+        const int number = first + k;
+        const bool isSelected = number == selected && number <= last;
+        const TFT_COLOR background = isSelected ? COLOR_BUTTON_SELECTED : COLOR_BUTTON;
 
-    uint8_t x = (buttonNumber % 3) * 80 + 40; // 40 / 120 / 200
-    y += buttonNumber > 2 ? dyLine2 : 0;
-    fillArea(x - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, 21, background);
-
-    int len = -1;
-    while (label[++len] != 0)
-        ;
-
-    x = x - len * Font_Large.stepX / 2;
-    y = y + 1;
-
-    setCharColor(color);
-    setCharBackgroundColor(background);
-    setCursorInPixel(x, y);
-    print(label);
-    setCharBackgroundColor(COLOR_BLACK);
-}
-
-void TftDisplay::drawButtonBiState(uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, uint8_t currentSelection, uint8_t nulmberOfSelection,
-                                   uint8_t buttonState, int8_t baseNumber, TFT_COLOR background, TFT_COLOR textColor,
-                                   TFT_COLOR textColorInactive, TFT_COLOR indicatorActive, TFT_COLOR indicatorInactive, bool filled) {
-    y += buttonNumber > 2 ? dyLine2 : 0;
-
-    uint8_t x1 = (buttonNumber % 3) * 80 + 4;
-
-    fillArea(x1, y, BUTTON_WIDTH, 21, background);
-    TFT_COLOR inner = background;
-    if (!filled) {
-        fillArea(x1 + 1, y + 1, BUTTON_WIDTH - 2, 21 - 2, COLOR_BLACK);
-        inner = COLOR_BLACK;
-        // Outlined buttons always use white labels.
-        textColor = COLOR_WHITE;
-    }
-    setCharBackgroundColor(inner);
-
-    const uint8_t barY = filled ? 19 : 18;
-
-    for (int b = 0; b < 2; b++) {
-        uint8_t drawnSubButton = baseNumber + b;
-
-        if (drawnSubButton > nulmberOfSelection) {
+        fillArea(x, y, width, TFT_BUTTON_HEIGHT, background);
+        if (number > last) {
             continue;
         }
-
-        int x2 = x1 + b * BUTTON_WIDTH / 2;
-        const bool selected = (currentSelection == drawnSubButton);
-
-        setCharColor(selected ? textColor : textColorInactive);
-        int cursorX = x2 + 12;
-        if (unlikely(drawnSubButton >= 9)) {
-            cursorX -= 5;
+        if (isSelected || k == state) {
+            fillArea(x, y, width, 2, isSelected ? color : COLOR_BUTTON_LINE);
         }
-        setCursorInPixel(cursorX, y + 2);
-        print(drawnSubButton + 1);
-
-        // Draw the state bar after the character so the glyph cannot clip it.
-        if (selected) {
-            fillArea(x2, y + barY, BUTTON_WIDTH / 2, 2, indicatorActive);
-        } else if (b == buttonState) {
-            fillArea(x2, y + barY + 1, BUTTON_WIDTH / 2, 1, indicatorInactive);
-        }
+        setCharColor(isSelected ? COLOR_WHITE : COLOR_GRAY_LIGHT);
+        setCharBackgroundColor(background);
+        setCursorInPixel(x + width / 2 - (number >= 9 ? Font_Small.stepX : Font_Small.stepX / 2), y + 7);
+        printSmallChar(number + 1);
     }
-}
-
-void TftDisplay::drawSimpleBorderButton(const char* label, uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, TFT_COLOR color,
-                                        TFT_COLOR background) {
-
-    uint8_t x = (buttonNumber % 3) * 80 + 40; // 40 / 120 / 200
-    y += buttonNumber > 2 ? dyLine2 : 0;
-    fillArea(x - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, 21, background);
-    fillArea(x - BUTTON_WIDTH / 2 + 1, y + 1, BUTTON_WIDTH - 2, 21 - 2, COLOR_BLACK);
     setCharBackgroundColor(COLOR_BLACK);
-
-    if (label != nullptr) {
-        int len = -1;
-        while (label[++len] != 0) 
-            ;
-
-        x = x - len * Font_Large.stepX / 2;
-        y = y + 3;
-
-        setCharColor(color);
-        setCursorInPixel(x, y);
-        print(label);
-    }
 }
 
 void TftDisplay::printValueWithSpace(int value) {
@@ -1693,126 +1423,5 @@ void TftDisplay::printFloatWithSpace(float value) {
     print(fraction);
     if (!minus) {
         print(' ');
-    }
-}
-
-void TftDisplay::drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, const MeterColors& colors, float volume,
-                                 bool isComp, float gr, float thresholdDb, bool vertical) {
-    const uint8_t x0 = (uint8_t)x;
-
-    // Only the 1 px border: the bar and the black remainder below repaint the
-    // whole interior. Erasing it first would flicker.
-    fillArea(x0, y, (uint8_t)width, 1, COLOR_GRAY_DARK);
-    fillArea(x0, y + height - 1, (uint8_t)width, 1, COLOR_GRAY_DARK);
-    fillArea(x0, y + 1, 1, height - 2, COLOR_GRAY_DARK);
-    fillArea((uint8_t)(x0 + width - 1), y + 1, 1, height - 2, COLOR_GRAY_DARK);
-
-    const int innerX = x0 + 1;
-    const int innerY = y + 1;
-    const int innerWidth = width - 2;
-    const int innerHeight = height - 2;
-
-    if (vertical) {
-        const float pixelPerDb = (float)innerHeight / METER_DB_RANGE;
-
-        int barH = (int)(innerHeight + (volume + gr) * pixelPerDb);
-        if (barH < 0) {
-            barH = 0;
-        } else if (barH > innerHeight) {
-            barH = innerHeight;
-        }
-
-        const int lowEnd = innerHeight * 70 / 100;
-        const int midEnd = innerHeight * 90 / 100;
-
-        if (barH > 0) {
-            int lowH = barH < lowEnd ? barH : lowEnd;
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - lowH), (uint8_t)innerWidth, lowH, colors.low);
-        }
-        if (barH > lowEnd) {
-            int midH = (barH < midEnd ? barH : midEnd) - lowEnd;
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - lowEnd - midH), (uint8_t)innerWidth, midH, colors.mid);
-        }
-        if (barH > midEnd) {
-            int highH = barH - midEnd;
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - barH), (uint8_t)innerWidth, highH, colors.high);
-        }
-        if (barH < innerHeight) {
-            fillArea((uint8_t)innerX, (uint16_t)innerY, (uint8_t)innerWidth, innerHeight - barH, COLOR_BLACK);
-        }
-
-        // Gain reduction shown at the start (bottom) of the bar.
-        if (gr < -.5f) {
-            int grH = (int)(-gr * pixelPerDb);
-            if (grH > innerHeight) {
-                grH = innerHeight;
-            }
-            if (grH > 0) {
-                fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - grH), (uint8_t)innerWidth, grH, COLOR_ORANGE);
-            }
-        }
-
-        // Compressor threshold: one thin dark line (the zone colour changes
-        // already show the green/yellow/red boundaries).
-        if (isComp) {
-            int threshH = (int)(innerHeight + thresholdDb * pixelPerDb);
-            if (threshH < 0) {
-                threshH = 0;
-            } else if (threshH > innerHeight - 1) {
-                threshH = innerHeight - 1;
-            }
-            fillArea((uint8_t)innerX, (uint16_t)(innerY + innerHeight - threshH - 1), (uint8_t)innerWidth, 1, COLOR_GRAY_DARK);
-        }
-        return;
-    }
-
-    const float pixelPerDb = (float)innerWidth / METER_DB_RANGE;
-
-    int maxX = (int)(innerWidth + (volume + gr) * pixelPerDb);
-    if (maxX < 0) {
-        maxX = 0;
-    } else if (maxX > innerWidth) {
-        maxX = innerWidth;
-    }
-
-    const int greenEnd = innerWidth * 70 / 100;
-    const int yellowEnd = innerWidth * 90 / 100;
-
-    if (maxX > 0) {
-        int greenWidth = maxX < greenEnd ? maxX : greenEnd;
-        fillArea((uint8_t)innerX, innerY, (uint8_t)greenWidth, innerHeight, colors.low);
-    }
-    if (maxX > greenEnd) {
-        int yellowWidth = (maxX < yellowEnd ? maxX : yellowEnd) - greenEnd;
-        fillArea((uint8_t)(innerX + greenEnd), innerY, (uint8_t)yellowWidth, innerHeight, colors.mid);
-    }
-    if (maxX > yellowEnd) {
-        fillArea((uint8_t)(innerX + yellowEnd), innerY, (uint8_t)(maxX - yellowEnd), innerHeight, colors.high);
-    }
-    if (maxX < innerWidth) {
-        fillArea((uint8_t)(innerX + maxX), innerY, (uint8_t)(innerWidth - maxX), innerHeight, COLOR_BLACK);
-    }
-
-    // Gain reduction shown at the start of the bar.
-    if (gr < -.5f) {
-        int grWidth = (int)(-gr * pixelPerDb);
-        if (grWidth > innerWidth) {
-            grWidth = innerWidth;
-        }
-        if (grWidth > 0) {
-            fillArea((uint8_t)innerX, innerY, (uint8_t)grWidth, innerHeight, COLOR_ORANGE);
-        }
-    }
-
-    // Compressor threshold: one thin dark line (the zone colour changes
-    // already show the green/yellow/red boundaries).
-    if (isComp) {
-        int threshX = (int)(innerWidth + thresholdDb * pixelPerDb);
-        if (threshX < 0) {
-            threshX = 0;
-        } else if (threshX > innerWidth - 1) {
-            threshX = innerWidth - 1;
-        }
-        fillArea((uint8_t)(innerX + threshX), innerY, 1, innerHeight, COLOR_GRAY_DARK);
     }
 }

@@ -35,6 +35,8 @@ public:
     void init(Timbre* timbre, SynthState* synthState) override;
     void afterNewParamsLoad() override;
     void initNewPreset() override;
+    const char* const* getRandomizerNames() const override;
+    void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) override;
     void bindVoice(Voice* voice) override;
     void noteOn(char note, char velocity) override;
     void noteOff(char note) override;

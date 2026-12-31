@@ -60,19 +60,6 @@ static const char* const sampInfoLines[] = {
     nullptr,
 };
 
-static void printFixed(FirmwareTftDisplay* tft, const char* text, int width) {
-    int len = (int)strlen(text);
-    if (len > width) {
-        len = width;
-    }
-    for (int i = 0; i < len; i++) {
-        tft->print(text[i]);
-    }
-    for (int i = len; i < width; i++) {
-        tft->print(' ');
-    }
-}
-
 // Record page: level meter and incoming waveform.
 #define REC_METER_X 8
 #define REC_METER_Y 124
@@ -253,10 +240,6 @@ static const char* sampParamName(const EditorSlot& slot) {
 }
 
 EditorPreenSamp::EditorPreenSamp() {
-    theme_.headerBackground = COLOR_STEEL_BLUE_DARK;
-    theme_.headerInstrumentColor = COLOR_WHITE;
-    theme_.headerPresetName = COLOR_WHITE;
-
     theme_.titleTextColor = COLOR_WHITE;
     theme_.titleBackgroundColor = COLOR_BLACK;
 
@@ -264,12 +247,7 @@ EditorPreenSamp::EditorPreenSamp() {
 
     theme_.pageLabelColor = COLOR_STEEL_BLUE;
 
-    theme_.buttonBackground = COLOR_STEEL_BLUE;
-    theme_.buttonBackgroundInactive = COLOR_STEEL_BLUE_DARK;
-    theme_.buttonText = COLOR_WHITE;
-    theme_.buttonTextInactive = COLOR_GRAY;
-    theme_.buttonIndicatorActive = COLOR_WHITE;
-    theme_.buttonIndicatorInactive = COLOR_BLACK;
+    theme_.buttonColor = COLOR_STEEL_BLUE_LIGHT;
 
     theme_.oscilloX = 40;
     theme_.oscilloY = 160;
@@ -675,6 +653,9 @@ void EditorPreenSamp::drawVoicesBlocked() {
 }
 
 void EditorPreenSamp::drawAlgorithm() {
+    if (synthState_->fullState_.mainPage == PREENSAMP_PAGE_ARP_FX) {
+        return; // the shared pages draw their picture at this place
+    }
     clearWaveArea();
     forgetMarkers();
     if (recordPageActive_) {
@@ -723,21 +704,20 @@ void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* edit
     // other four edit the character, so none of them is a page selector.
     if (nameEditor_.isActive() && button <= BUTTON_SWITCH_6) {
         static const char* const labels[6] = {"Save", "Cancel", "' '", "'0'", "'A'", ">"};
-        tft_->drawSimpleBorderButton(labels[button], 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
+        tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, labels[button], theme_.buttonColor);
         return;
     }
-    // Sample, Env and Trim pages: switch 6 is an action, not a page selector. It is drawn
-    // as a green-bordered black button.
+    // Sample, Env and Trim pages: switch 6 is an action, not a page selector.
     if (page == &sampLoadButton && button == BUTTON_SWITCH_6) {
-        tft_->drawSimpleBorderButton("Find", 270, 29, (uint8_t)button, COLOR_GRAY, COLOR_GREEN);
+        tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, "Find", theme_.buttonColor);
         return;
     }
     if (page == &sampEnvButton && button == BUTTON_SWITCH_6) {
-        tft_->drawSimpleBorderButton("Norm", 270, 29, (uint8_t)button, COLOR_GRAY, COLOR_GREEN);
+        tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, "Norm", theme_.buttonColor);
         return;
     }
     if (page == &sampTrimButton && button == BUTTON_SWITCH_6) {
-        tft_->drawSimpleBorderButton(buttonStateRef(BUTTONID_ENGINE_PAGE_3) == 0 ? "Fit" : "Snap", 270, 29, (uint8_t)button, COLOR_GRAY, COLOR_GREEN);
+        tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, buttonStateRef(BUTTONID_ENGINE_PAGE_3) == 0 ? "Fit" : "Snap", theme_.buttonColor);
         return;
     }
     // Record page: switch 1 is the record disc, switch 2 appears as Cancel only
@@ -746,43 +726,16 @@ void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* edit
     if (page == &sampRecordButton) {
         if (button == BUTTON_SWITCH_1) {
             static const char recordGlyph[] = {(char)PREENSAMP_GLYPH_RECORD, 0};
-            tft_->drawSimpleBorderButton(recordGlyph, 270, 29, (uint8_t)button, COLOR_RED, COLOR_GREEN);
+            tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, recordGlyph, theme_.buttonColor, 0, 0, COLOR_RED);
         } else if (button == BUTTON_SWITCH_2 && sampRecorderActive()) {
-            tft_->drawSimpleBorderButton("Cancel", 270, 29, (uint8_t)button, COLOR_WHITE, COLOR_GREEN);
+            tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, "Cancel", theme_.buttonColor);
         } else {
-            tft_->drawButton("", 270, 29, button, 0, 0, theme_.buttonBackgroundInactive, theme_.buttonText,
-                             theme_.buttonTextInactive, theme_.buttonIndicatorActive, theme_.buttonIndicatorInactive);
+            tft_->drawButton((uint8_t)button, BUTTON_TYPE_EMPTY, "", theme_.buttonColor);
         }
         return;
     }
 
     drawEditorButtonDefault(button, editMenu, page);
-}
-
-void EditorPreenSamp::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                       const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-
-    const int width = (button % 3 == 2) ? 5 : 7;
-    const char* name;
-    if (slot.kind == EditorSlotKind::Action) {
-        static const char* const names[] = {"Sample", "Zoom", "Source", "Bars", "Chan"};
-        name = names[slot.id];
-    } else if (slot.kind == EditorSlotKind::Param || slot.kind == EditorSlotKind::MixerValue) {
-        name = sampParamName(slot);
-    } else {
-        // Empty slot: write nothing. The 7-space field used to land on the
-        // first parameter row (y=60), whose top rows overlap the name field
-        // (y=48, 16 px high) drawn by preparePage(), and erased its bottom rows.
-        // The page clear already covers this row, so there is no stale text.
-        return;
-    }
-    printFixed(tft_, name, width);
 }
 
 static void formatModValue(char* buf, const PreenSampModParams& mod, int id) {
@@ -826,150 +779,85 @@ static void formatModValue(char* buf, const PreenSampModParams& mod, int id) {
     buf[n] = 0;
 }
 
-void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
+void EditorPreenSamp::readParamCell(int encoder, ParamCell& cell) {
     const EditorSlot slot = slotForEncoder(encoder);
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-
+    if (slot.kind == EditorSlotKind::Action) {
+        readActionCell(slot.id, cell);
+        return;
+    }
     if (slot.kind == EditorSlotKind::MixerValue) {
         // A mixer value, not a preset parameter: read it from the mixer bank.
         const int voices = synthState_->mixerState_.instrumentState_[currentTimbre()].numberOfVoices;
-        tft_->print(voices);
-        for (int i = 1; i < 5; i++) {
-            tft_->print(' ');
-        }
+        cell.setName(sampParamName(slot));
+        cell.setInt(voices);
+        cell.setRange(voices, 0, MAX_NUMBER_OF_VOICES);
         return;
     }
-
-    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_ZOOM) {
-        // View zoom: "1.0x" .. "9.5x", then "10x" .. "9999x", then "10kx" .. to
-        // stay in 5 characters.
-        char buf[8];
-        int n = 0;
-        if (zoomX10_ >= 100000) {
-            n = appendDec(buf, n, zoomX10_ / 10000);
-            buf[n++] = 'k';
-        } else if (zoomX10_ >= 100) {
-            n = appendDec(buf, n, zoomX10_ / 10);
-        } else {
-            buf[n++] = (char)('0' + (zoomX10_ / 10));
-            buf[n++] = '.';
-            buf[n++] = (char)('0' + (zoomX10_ % 10));
-        }
-        buf[n++] = 'x';
-        buf[n] = 0;
-        printFixed(tft_, buf, 5);
-        return;
-    }
-
-    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_SOURCE) {
-        const int source = sampRecorderSource();
-        char buf[8] = "USB";
-        if (source == RECORD_INPUT_SOURCE_MIX) {
-            appendLiteral(buf, 0, "Mix");
-        } else if (source != RECORD_INPUT_SOURCE_USB) {
-            const int n = appendLiteral(buf, 0, "Inst ");
-            buf[n] = (char)('0' + source);
-            buf[n + 1] = 0;
-        }
-        printFixed(tft_, buf, 7);
-        return;
-    }
-
-    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_CHANNELS) {
-        printFixed(tft_, sampRecorderStereo() ? "Ster" : "Mono", 5);
-        return;
-    }
-
-    if (slot.kind == EditorSlotKind::Action && slot.id == PREENSAMP_ACTION_BARS) {
-        char buf[4] = "Off";
-        const int bars = sampRecorderBars();
-        if (bars != 0) {
-            buf[0] = (char)('0' + bars);
-            buf[1] = 0;
-        }
-        printFixed(tft_, buf, 7);
-        return;
-    }
-
-    if (slot.kind == EditorSlotKind::Action && timbre()->getEngineMaxVoices() == 0) {
-        // Blocked: the page explains why in the waveform area, the browser row
-        // shows nothing selectable.
-        tft_->print("-       ");
-        return;
-    }
-
-    if (slot.kind == EditorSlotKind::Action) {
-        // Sample browser: show the full base name. An 8.3 base is at most 8
-        // chars, which exactly fills E1's 88px large-font column, so all chars
-        // of the name are shown without overlapping E2.
-        int cur = sampCurrentSample(currentTimbre());
-        const char* name = sampSampleName(cur);
-        if (cur < 0 || name[0] == 0) {
-            tft_->print("-       ");
-        } else {
-            // Base name only (drop the ".wav" extension), padded to 8.
-            char buf[9];
-            int k = 0;
-            while (name[k] != 0 && name[k] != '.' && k < 8) {
-                buf[k] = name[k];
-                k++;
-            }
-            while (k < 8) {
-                buf[k++] = ' ';
-            }
-            buf[8] = 0;
-            tft_->print(buf);
-        }
-        return;
-    }
-
     if (slot.kind != EditorSlotKind::Param) {
-        // Empty slot: nothing to show, and nothing to erase (the page clear
-        // covers this row).
         return;
     }
+
+    cell.setName(sampParamName(slot));
+    const PreenSampPatch* patch = (const PreenSampPatch*)timbre()->getPatchMemory();
+    const PreenSampParams* params = (const PreenSampParams*)patch;
+    char buf[14];
 
     if (sampIsModParam(slot.id)) {
-        const PreenSampModParams& mod = ((const PreenSampPatch*)timbre()->getPatchMemory())->mod;
-        char buf[8];
-        formatModValue(buf, mod, slot.id);
-        // The third column is 5 characters wide.
-        printFixed(tft_, buf, (encoder % 3 == 2) ? 5 : 7);
+        const int value = sampModGet(patch->mod, slot.id);
+        formatModValue(buf, patch->mod, slot.id);
+        cell.setText(buf);
+        if (slot.id == PREENSAMP_PARAM_LFO_SPEED && patch->mod.lfoSync) {
+            cell.setChoice(sampLfoDivision(value), PREENSAMP_LFO_DIV_COUNT);
+        } else if (slot.id == PREENSAMP_PARAM_ENV2_DEST || slot.id == PREENSAMP_PARAM_LFO_DEST || slot.id == PREENSAMP_PARAM_LFO_SHAPE ||
+                   slot.id == PREENSAMP_PARAM_LFO_SYNC || slot.id == PREENSAMP_PARAM_LFO_RESTART) {
+            cell.setChoice(value, sampModMax(slot.id) + 1);
+        } else {
+            cell.setRange(value, sampModMin(slot.id), sampModMax(slot.id));
+        }
         return;
     }
 
-    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
-    if (slot.id == 4) {
-        printFixed(tft_, params->loopMode == PREENSAMP_LOOP_FORWARD ? "On" : "Off", 5);
-        return;
-    }
-    // The third column is 5 characters wide.
-    const int width = (encoder % 3 == 2) ? 5 : 7;
     if ((slot.id == 7 || slot.id == PREENSAMP_PARAM_LOOP_START) && params->loopMode == PREENSAMP_LOOP_ONESHOT) {
-        printFixed(tft_, "-", width); // no loop
+        cell.setText("-"); // no loop
         return;
     }
-    if (slot.id == 7) {
+
+    switch (slot.id) {
+    case 0:
+        formatNote(buf, params->rootNote);
+        cell.setText(buf);
+        cell.setRange(params->rootNote, 0, 127);
+        break;
+    case 2:
+        cell.setInt(params->attack);
+        cell.setRange(params->attack, 0, 127);
+        break;
+    case 3:
+        cell.setInt(params->release);
+        cell.setRange(params->release, 0, 127);
+        break;
+    case 4: {
+        const bool loop = params->loopMode == PREENSAMP_LOOP_FORWARD;
+        cell.setText(loop ? "On" : "Off");
+        cell.setChoice(loop, 2);
+        break;
+    }
+    case 7: {
         const uint32_t rate = sampData(currentTimbre()).sampleRate;
         if (params->xfade == PREENSAMP_XFADE_OFF || rate == 0) {
-            printFixed(tft_, "Off", width);
-            return;
+            cell.setText("Off");
+        } else {
+            int n = appendDec(buf, 0, (sampXfadeFrames(params->xfade) * 1000u + rate / 2) / rate);
+            n = appendLiteral(buf, n, " ms");
+            buf[n] = 0;
+            cell.setText(buf);
         }
-        char buf[14];
-        int n = appendDec(buf, 0, (sampXfadeFrames(params->xfade) * 1000u + rate / 2) / rate);
-        n = appendLiteral(buf, n, " ms");
-        buf[n] = 0;
-        printFixed(tft_, buf, width);
-        return;
+        cell.setRange(params->xfade == PREENSAMP_XFADE_OFF ? 0 : sampXfadeFrames(params->xfade), 0, sampXfadeFrames(PREENSAMP_XFADE_1024));
+        break;
     }
-    if (slot.id == PREENSAMP_PARAM_GAIN) {
+    case PREENSAMP_PARAM_GAIN: {
         // dB: "Off", "-40.0" .. "+40.0"
-        const int gain = ((const PreenSampPatch*)params)->tuning.gain;
-        char buf[8];
+        const int gain = patch->tuning.gain;
         int n = 0;
         if (gain <= PREENSAMP_GAIN_OFF) {
             n = appendLiteral(buf, n, "Off");
@@ -983,54 +871,123 @@ void EditorPreenSamp::displayParamValueImpl(int encoder, bool changed) {
             buf[n++] = (char)('0' + tenths % 10u);
         }
         buf[n] = 0;
-        printFixed(tft_, buf, width);
-        return;
+        cell.setText(buf);
+        cell.setRange(gain, PREENSAMP_GAIN_OFF, PREENSAMP_GAIN_MAX);
+        break;
     }
-    if (slot.id == PREENSAMP_PARAM_STEREO) {
-        const bool stereo = ((const PreenSampPatch*)params)->tuning.stereo != 0;
-        printFixed(tft_, sampData(currentTimbre()).channels != 2 ? "-" : (stereo ? "On" : "Off"), width);
-        return;
+    case PREENSAMP_PARAM_STEREO: {
+        const bool stereo = patch->tuning.stereo != 0;
+        if (sampData(currentTimbre()).channels != 2) {
+            cell.setText("-");
+        } else {
+            cell.setText(stereo ? "On" : "Off");
+            cell.setChoice(stereo, 2);
+        }
+        break;
     }
-    if (slot.id == PREENSAMP_PARAM_FINE) {
-        const int fine = ((const PreenSampPatch*)params)->tuning.fine;
-        char buf[8];
+    case PREENSAMP_PARAM_FINE: {
+        const int fine = patch->tuning.fine;
         int n = 0;
         if (fine != 0) {
             buf[n++] = fine < 0 ? '-' : '+';
         }
         n = appendDec(buf, n, (uint32_t)(fine < 0 ? -fine : fine));
         buf[n] = 0;
-        printFixed(tft_, buf, width);
+        cell.setText(buf);
+        cell.setRange(fine, -PREENSAMP_FINE_MAX, PREENSAMP_FINE_MAX);
+        break;
+    }
+    case 5:
+    case 6:
+    case PREENSAMP_PARAM_LOOP_START: {
+        // Sample positions
+        const int frame = slot.id == 6 ? (int)patch->pos.end : (int)markerFrame(slot.id == 5 ? MARKER_START : MARKER_LOOP_START);
+        cell.setInt(frame);
+        cell.setRange(frame, 0, sampData(currentTimbre()).frames);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void EditorPreenSamp::readActionCell(int action, ParamCell& cell) {
+    static const char* const names[] = {"Sample", "Zoom", "Source", "Bars", "Channels"};
+    cell.setName(names[action]);
+
+    char buf[12];
+    int n = 0;
+    switch (action) {
+    case PREENSAMP_ACTION_ZOOM:
+        // "1.0x" .. "9.5x", then "10x" .. "9999x", then "10kx" ..
+        if (zoomX10_ >= 100000) {
+            n = appendDec(buf, n, zoomX10_ / 10000);
+            buf[n++] = 'k';
+        } else if (zoomX10_ >= 100) {
+            n = appendDec(buf, n, zoomX10_ / 10);
+        } else {
+            buf[n++] = (char)('0' + (zoomX10_ / 10));
+            buf[n++] = '.';
+            buf[n++] = (char)('0' + (zoomX10_ % 10));
+        }
+        buf[n++] = 'x';
+        buf[n] = 0;
+        cell.setText(buf);
+        return;
+    case PREENSAMP_ACTION_SOURCE: {
+        const int source = sampRecorderSource();
+        if (source == RECORD_INPUT_SOURCE_USB) {
+            cell.setText("USB");
+        } else if (source == RECORD_INPUT_SOURCE_MIX) {
+            cell.setText("Mix");
+        } else {
+            n = appendLiteral(buf, n, "Inst ");
+            buf[n] = (char)('0' + source);
+            buf[n + 1] = 0;
+            cell.setText(buf);
+        }
+        cell.setChoice(source - RECORD_INPUT_SOURCE_USB, RECORD_INPUT_SOURCE_MIX - RECORD_INPUT_SOURCE_USB + 1);
         return;
     }
-    if (slot.id == 0) {
-        char buf[5];
-        formatNote(buf, params->rootNote);
-        printFixed(tft_, buf, width);
+    case PREENSAMP_ACTION_CHANNELS: {
+        const bool stereo = sampRecorderStereo();
+        cell.setText(stereo ? "Stereo" : "Mono");
+        cell.setChoice(stereo, 2);
         return;
     }
-    int value = 0;
-    if (slot.id == 2) {
-        value = params->attack;
-    } else if (slot.id == 3) {
-        value = params->release;
-    } else if (slot.id == 5) {
-        value = (int)markerFrame(MARKER_START); // sample position
-    } else if (slot.id == 6) {
-        value = (int)((const PreenSampPatch*)params)->pos.end; // sample position
-    } else if (slot.id == PREENSAMP_PARAM_LOOP_START) {
-        value = (int)markerFrame(MARKER_LOOP_START); // sample position
+    case PREENSAMP_ACTION_BARS: {
+        // Off, 1, 2, 4, 8
+        const int bars = sampRecorderBars();
+        int rank = 0;
+        while ((1 << rank) <= bars) {
+            rank++;
+        }
+        if (bars == 0) {
+            cell.setText("Off");
+        } else {
+            cell.setInt(bars);
+        }
+        cell.setChoice(rank, 5);
+        return;
     }
-    tft_->print(value);
-    int digits = 1;
-    int v = value;
-    while (v >= 10) {
-        v /= 10;
-        digits++;
+    default:
+        break;
     }
-    for (int i = digits; i < width; i++) {
-        tft_->print(' ');
+
+    // Sample browser: 8.3 base name, without the extension.
+    const int current = sampCurrentSample(currentTimbre());
+    const char* name = sampSampleName(current);
+    if (timbre()->getEngineMaxVoices() == 0 || current < 0 || name[0] == 0) {
+        cell.setText("-");
+        return;
     }
+    while (name[n] != 0 && name[n] != '.' && n < 8) {
+        buf[n] = name[n];
+        n++;
+    }
+    buf[n] = 0;
+    cell.setText(buf);
+    cell.setChoice(current, sampCount());
 }
 
 void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
@@ -1332,8 +1289,9 @@ void EditorPreenSamp::newEngineParamValue(int& refreshStatus, int timbre, int pa
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
         const EditorSlot slot = slotForEncoder(e);
         if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId && (int)slot.context == context) {
-            displayParamValue(e);
-        } else if (paramId == PREENSAMP_PARAM_LFO_SYNC && slot.kind == EditorSlotKind::Param &&
+            continue; // ScreenEditor displays it
+        }
+        if (paramId == PREENSAMP_PARAM_LFO_SYNC && slot.kind == EditorSlotKind::Param &&
                    slot.id == PREENSAMP_PARAM_LFO_SPEED) {
             displayParamValue(e); // Hz <-> note division
         } else if (slot.kind == EditorSlotKind::Param &&
@@ -1793,7 +1751,7 @@ void EditorPreenSamp::preparePage() {
             nameEditor_.drawName(tft_);
         } else {
             tft_->setCharBackgroundColor(getTheme().backgroundColor);
-            tft_->setCharColor(getTheme().paramNameColor);
+            tft_->setCharColor(COLOR_WHITE);
             tft_->setCursorInPixel(8, 48);
             tft_->print("-----");
         }
@@ -1869,6 +1827,12 @@ void EditorPreenSamp::mainLoopTask() {
         refreshSlot(EditorSlotKind::MixerValue, MIXER_VALUE_NUMBER_OF_VOICES);
     }
 
+    // The shared pages draw their picture at the place of the waveform.
+    if (synthState_->fullState_.mainPage == PREENSAMP_PAGE_ARP_FX) {
+        waveformDirty_ = true;
+        return;
+    }
+
     // Build the waveform overview lazily and paint it in small steps so the UI
     // never stalls. Skip while the TFT action ring is busy.
     if (tft_->getNumberOfPendingActions() >= 100) {
@@ -1880,6 +1844,7 @@ void EditorPreenSamp::mainLoopTask() {
             // It is wider than the waveform and covers the level meter.
             recordScopeShown_ = false;
             tft_->fillArea(REC_SCOPE_X, theme_.oscilloY, REC_SCOPE_W, theme_.oscilloH, theme_.backgroundColor);
+            tft_->forgetMeters();
             forceCompRedraw(currentTimbre());
         }
         clearWaveArea();
@@ -1977,14 +1942,9 @@ void EditorPreenSamp::enterNamePage() {
     theme.text = COLOR_WHITE;
     theme.selectedText = COLOR_YELLOW;
     theme.selectedBackground = COLOR_BLACK;
-    theme.buttonBackground = COLOR_GREEN_DARK;
-    theme.buttonText = COLOR_BLACK;
-    theme.secondaryButtonText = COLOR_GREEN;
     theme.x = NAME_FIELD_X;
     theme.y = NAME_FIELD_Y;
     theme.pixelCursor = true;
-    theme.buttonY = 270;
-    theme.buttonDy = 29;
 
     nameEditor_.begin(nameBuffer_, 8, NameEditorMode::File, theme);
     namePageActive_ = true;
@@ -2194,10 +2154,10 @@ void EditorPreenSamp::drawRecordFile() {
 // Fixed parts of the meter, after the page was cleared.
 void EditorPreenSamp::prepareRecordMonitor() {
     tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(3, false);
-    tft_->print("Level");
-    lastMeterPixels_ = -1;
+    tft_->setCharColor(COLOR_GRAY_LIGHT);
+    tft_->setCursorInPixel(REC_METER_X, ParamCell::top(3) + 2);
+    tft_->printSmallChars("Level");
+    tft_->forgetMeters();
     lastPeakText_ = PEAK_TEXT_NONE;
 }
 
@@ -2215,13 +2175,10 @@ void EditorPreenSamp::updateRecordMonitor() {
     // The bar falls slowly, the number stays one second on the loudest peak.
     meterLevel_ = peak > meterLevel_ * 0.85f ? peak : meterLevel_ * 0.85f;
     const float db = meterLevel_ > 0.001f ? 20.0f * log10f(meterLevel_) : -(float)METER_DB_RANGE;
-    const int pixels = (int)((db + (float)METER_DB_RANGE) * (float)REC_METER_W / (float)METER_DB_RANGE);
-    if (pixels != lastMeterPixels_) {
-        lastMeterPixels_ = pixels;
-        const MeterColors colors = {COLOR_GREEN, COLOR_YELLOW, COLOR_RED};
-        tft_->drawLevelMetter(REC_METER_X, REC_METER_Y, REC_METER_W, REC_METER_H, colors, db, false, 0.0f, 0.0f,
-                              false);
-    }
+    const Rect meterRect = {REC_METER_X, REC_METER_Y, REC_METER_W, REC_METER_H};
+    MeterLevel level;
+    level.volume = db;
+    tft_->drawMeter(METER_RECORD, meterRect, MeterColors{}, false, level, false);
 
     if (peak >= heldPeak_ || now - heldPeakMs_ > 1000u) {
         heldPeak_ = peak;
@@ -2245,9 +2202,13 @@ void EditorPreenSamp::updateRecordMonitor() {
         }
         buf[n] = 0;
         tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(text == PEAK_TEXT_CLIP ? COLOR_RED : getTheme().paramNameColor);
-        setRowCursor(4, false);
-        printFixed(tft_, buf, 7);
+        tft_->setCharColor(text == PEAK_TEXT_CLIP ? COLOR_RED : COLOR_WHITE);
+        while (n < 7) {
+            buf[n++] = ' ';
+        }
+        buf[n] = 0;
+        tft_->setCursorInPixel(ParamCell::left(4) + 4, ParamCell::top(4));
+        tft_->print(buf);
     }
 
     // One column, then a red line that shows where the drawing is. Square root:

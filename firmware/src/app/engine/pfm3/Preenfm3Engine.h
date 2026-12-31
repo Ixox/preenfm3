@@ -96,8 +96,11 @@ public:
         return pfm3Params().engine1.playMode;
     }
     void initNewPreset() override;
+    const char* const* getRandomizerNames() const override;
     void randomizePreset(int operatorRandom, int envelopeTypeRandom, int imRandom, int modulationRandom) override;
     int getStepSelection(int which) const override;
+    // Step of the sequencer `which` in the last voice, -1 when it does not play.
+    int getSeqStepPlayed(int which);
     void setStepSelection(int which, int step) override;
     void prepareFxMatrix(Voice* voice) override;
     void updateVoiceMatrix(Voice* voice, int note, int velocity) override;

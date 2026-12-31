@@ -252,33 +252,21 @@ EditorDx7::EditorDx7() {
     feedbackSource_ = 0;
     feedbackDest_ = 0;
 
-    theme_.headerBackground = COLOR_GRAY_DARK;
-    theme_.headerInstrumentColor = COLOR_WHITE;
-    theme_.headerPresetName = COLOR_WHITE;
-
     theme_.titleBackgroundColor = COLOR_GRAY_DARK;
     theme_.titleTextColor = COLOR_WHITE;
 
     theme_.pageLabelBackground = COLOR_GRAY_LIGHT;
     theme_.pageLabelColor = COLOR_BLACK;
 
-    theme_.buttonBackground = COLOR_GRAY_LIGHT;
-    theme_.buttonBackgroundInactive = COLOR_GRAY_MEDIUM;
-    theme_.buttonText = COLOR_BLACK;
-    theme_.buttonTextInactive = COLOR_GRAY_DARK;
-    theme_.buttonIndicatorActive = COLOR_WHITE;
-    theme_.buttonIndicatorInactive = COLOR_GRAY_MEDIUM;
+    theme_.buttonColor = COLOR_GRAY_LIGHT;
 
-    theme_.paramNameColor = COLOR_GRAY_LIGHT;
-    theme_.paramValueColor = COLOR_WHITE;
-    theme_.paramValueChangedColor = COLOR_RED;
 
     theme_.infoPopupTitle = COLOR_WHITE;
 
-    theme_.buttonSelectorFilled = false;
 
     theme_.algoX = 4;
     theme_.algoY = 160;
+    theme_.algoColor = COLOR_GRAY_LIGHT;
     theme_.oscilloX = 92;
     theme_.oscilloY = 160;
     theme_.oscilloW = 144;
@@ -340,42 +328,33 @@ Timbre* EditorDx7::timbre() {
     return synthState_->getTimbre(currentTimbre());
 }
 
-void EditorDx7::displayValue(uint8_t paramId, uint8_t value) {
-    const struct Dx7ParamDesc* d = &dx7Params[paramId];
+void EditorDx7::readParamCell(int encoder, ParamCell& cell) {
+    const EditorSlot slot = slotForEncoder(encoder);
+    if (slot.id == DX7_NONE) {
+        return;
+    }
+    const struct Dx7ParamDesc* d = &dx7Params[slot.id];
+    const int value = getDx7ParamValue(timbre()->getPatchMemory(), slot.id, operatorNumber_);
 
+    cell.setName(d->name);
     switch (d->displayType) {
     case DX7_DISPLAY_STRINGS:
-        tft_->print(d->valueNames[value]);
+        cell.setText(d->valueNames[value]);
+        cell.setChoice(value, d->maxValue + 1);
         break;
     case DX7_DISPLAY_ALGO:
-        tft_->printValueWithSpace(value + 1);
+        cell.setInt(value + 1);
+        cell.setChoice(value, d->maxValue + 1);
         break;
     case DX7_DISPLAY_DETUNE:
-        tft_->printValueWithSpace((int)value - 7);
+        cell.setInt(value - 7);
+        cell.setRange(value - 7, -7, 7);
         break;
     case DX7_DISPLAY_INT:
     default:
-        tft_->printValueWithSpace(value);
+        cell.setInt(value);
+        cell.setRange(value, d->minValue, d->maxValue);
         break;
-    }
-}
-
-void EditorDx7::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
-    const struct EditorPageButton* page = currentPage();
-    if (page == nullptr) {
-        return;
-    }
-    const EditorSlot slot = page->states[getButtonState(page)]->slots[encoder];
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-
-    if (slot.id != DX7_NONE) {
-        displayValue(slot.id, getDx7ParamValue(timbre()->getPatchMemory(), slot.id, operatorNumber_));
-    } else {
-        tft_->print("     ");
     }
 }
 
@@ -413,20 +392,6 @@ void EditorDx7::drawEditorButton(int button, const struct EditorMenu* editMenu, 
         return;
     }
     drawEditorButtonDefault(button, editMenu, page);
-}
-
-void EditorDx7::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                   const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-    if (slot.id != DX7_NONE) {
-        tft_->print(dx7Params[slot.id].name);
-    } else {
-        tft_->print("     ");
-    }
 }
 
 void EditorDx7::encoderTurned(int encoder, int ticks) {
@@ -510,10 +475,6 @@ void EditorDx7::newEngineParamValue(int& refreshStatus, int timbre, int paramId,
     }
     if (paramId == DX7_ALGORITHM) {
         tft_->drawAlgoTable(EditorDx7Algo::table((int)newValue));
-    }
-
-    if (slotPosition >= 0) {
-        displayParamValue(slotPosition);
     }
 }
 

@@ -269,20 +269,17 @@ All display buffers are in RAM_D1 (`.ram_d1`), not DTCM:
 | Buffer | Size | Purpose |
 |--------|------|---------|
 | `tftMemory[240 * 320]` | 76,800 `uint16_t` = 153,600 B | RGB565 framebuffer sent to the TFT |
-| `tftForeground[TFT_FOREGROUND_SIZE]` | 56,032 B | A8 masks: font glyphs, oscilloscope, algorithm view |
-| `tftBackground[TFT_BACKGROUND_SIZE]` | 27,744 `uint16_t` = 55,488 B | RGB565 backgrounds and pre-filled character blocks |
+| `tftForeground[TFT_FOREGROUND_SIZE]` | 14,336 B | A4 masks: font glyphs |
 
 The foreground buffer is subdivided during `TftDisplay::init()` (`lib/Src/TftDisplay.cpp:143-230`):
 
 | Buffer | Size | Purpose |
 |--------|------|---------|
-| `fgBigChars` | 22,968 B | 116 glyphs × 18 rows × 11 columns, A8 (`Font_Large.numberOfChars = 116`, `font_large.c`) |
-| `fgSmallChars` | 9,216 B | 96 glyphs × 12 rows × 8 columns, A8 |
-| `fgSegmentDigit` | 2,160 B | 12 segment digits × 9 rows × 20 bytes |
-| `fgOscillo` | 16,160 B | Oscilloscope foreground, 160 × 101 A8 |
-| `fgAlgo` | 8,000 B | Algorithm visualizer foreground, 80 × 100 A8 |
+| `fgBigChars` | 9,696 B | 101 glyphs × 16 rows × 6 bytes, A4 |
+| `fgSmallChars` | 4,608 B | 96 glyphs × 12 rows × 4 bytes, A4 |
 
-Background buffers (RGB565) include `bgColorChar[color]` pre-filled character blocks, `bgOscillo` (160 × 100), and `bgAlgo` (80 × 100).
+The oscilloscope and the algorithm have no buffer: they are drawn directly in `tftMemory`, see
+[Oscilloscope & Algorithm Visualizer](#oscilloscope--algorithm-visualizer).
 
 ### Dirty Rectangle Update System
 
@@ -330,16 +327,15 @@ Rendering pipeline:
 ### Oscilloscope & Algorithm Visualizer
 
 **Oscilloscope** (`oscilloRrefresh()`):
-- `oscilloRecord32Samples()` is called from the SAI DMA callbacks and stores samples in `oscilloFullPeriodSampl[]`.
-- `preenfm3Loop()` calls `oscilloRrefresh()` every 125 ms (8 Hz) in editor mode.
-- The waveform is drawn as filled vertical lines between adjacent samples into `fgOscillo` (A8).
-- `TFT_DRAW_OSCILLO` is a 2-step action: DMA2D blends `fgOscillo` over `bgOscillo` into `tftMemory`, then clears `fgOscillo` with an R2M fill and marks the oscillo parts dirty.
+- `oscilloRecord32Samples()` is called from the SAI DMA callbacks. It stores two periods of the lowest note, left and right together, in `oscilloFullPeriodSampl_[]`. An engine gives the frequency of this note in `lowerNoteFrequency_` of the `Timbre`; without it, the trace shows 1024 samples.
+- `preenfm3Loop()` calls `oscilloRrefresh()` every 100 ms (10 Hz) in editor mode. `oscilloFindStart()` looks for the place that is the most like the trace on the screen, with a weak pull towards a sine, so that the trace stands still. Each column keeps its lowest and highest value. The trace is scaled and smoothed, then `TFT_DRAW_OSCILLO` is queued.
+- `TFT_DRAW_OSCILLO` calls [drawOscillo()](../firmware/src/app/ui/FirmwareTftDisplay.cpp#L259): the CPU draws the background, the picture of the page (shape, envelope, LFO or steps) and the trace directly in `tftMemory`, with the [Canvas](../firmware/src/app/ui/Canvas.h#L31).
 - `oscilloForceNextDisplay()` forces a redraw after a pause or mode change.
 
 **Algorithm visualizer** (`TftAlgo`):
-- `TFT_DRAW_ALGO` is a multi-step action: clear `bgAlgo`, draw the algorithm with `TftAlgo::drawAlgoFromTable()`, optionally clear `fgAlgo`, then blend `fgAlgo` over `bgAlgo` into `tftMemory`. The table comes from the active engine's `EditorPfm3Algo` / `EditorDx7Algo`.
-- Custom Bresenham line drawing into RGB565 and A8 buffers.
-- Numbers rendered as scaled (2×) 5×5 digit patterns; operators drawn as boxes.
+- `TFT_DRAW_ALGO` gives the table of the active engine (`EditorPfm3Algo` / `EditorDx7Algo`) to `TftAlgo`, which places the operators and lists the links.
+- The highlight actions only change what is highlighted. After each of these actions, [drawAlgo()](../firmware/src/app/ui/FirmwareTftDisplay.cpp#L558) draws the complete algorithm directly in `tftMemory`, with the `Canvas`.
+- The colour of the operators is `algoColor` in the theme of the editor. The carriers are filled and have a brighter border.
 
 ### Flush Pipeline
 
@@ -372,7 +368,7 @@ preenfm3Loop()          (main while(1), no fixed rate)
 ├── MIDI async actions
 ├── Encoder/button actions
 ├── Screen refresh (fmDisplay3.refreshAllScreenByStep()) while queue < 100
-├── Oscilloscope refresh (8 Hz)
+├── Oscilloscope refresh (10 Hz)
 └── Clipping indicator / CPU usage
 ```
 
@@ -513,7 +509,7 @@ Each screen divides its redraw into numbered steps (cases), pushing actions into
 
 | Step(s) | Content Drawn |
 |---------|---------------|
-| 20 | Header bar ("M E N U") |
+| 20 | Header bar ("MENU") |
 | 6–1 | Button labels based on current menu type |
 
 #### Sequencer (`ScreenSequencer::refreshSequencerByStep`, lines 55–229): Steps 20→1
@@ -551,11 +547,10 @@ The fields are **action-specific**, not a universal coordinate tuple:
 |--------|----------|----------|----------|----------|----------|
 | `TFT_DISPLAY_ONE_CHAR` | x pixel | y pixel | glyph index | text color | background color |
 | `TFT_DRAW_FILL_AREA` | x | y | width | height | color |
-| `TFT_DRAW_ALGO` | algo number | — | step | — | — |
-| `TFT_DRAW_OSCILLO` | saturation flag | — | step | — | — |
+| `TFT_DRAW_ALGO` | — | — | — | — | — |
+| `TFT_DRAW_OSCILLO` | 1 = asked by a page | — | — | — | — |
 | `TFT_DRAW_FILL_TFT` | — | — | part index | — | color |
 | `TFT_WAITCYCLE` | — | countdown | — | — | — |
-| `TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM` | waveform selector | — | step | — | — |
 
 The action queue is `RingBuffer<TFTAction, TFTACTION_BUFFER_SIZE>` with `TFTACTION_BUFFER_SIZE = 128` (`TftDisplay.h:29`). `RingBuffer::insert()` does not check `isFull()`; callers rely on the `< 100` pending-action throttle to avoid overflow.
 
@@ -569,32 +564,21 @@ Standard action types (`TftDisplay.h`, lines 40–57):
 | 1 | `TFT_DISPLAY_ONE_CHAR` | Display one big character (11×18) |
 | 2 | `TFT_DISPLAY_ONE_SMALL_CHAR` | Display one small character (7×10) |
 | 3 | `TFT_DRAW_FILL_TFT` | Fill entire TFT area (8-part multi-step) |
-| 4 | `TFT_DRAW_OSCILLO` | Draw oscilloscope waveform (2-step) |
-| 5 | `TFT_DRAW_ALGO` | Draw algorithm diagram (4-step) |
+| 4 | `TFT_DRAW_OSCILLO` | Draw the oscilloscope and the picture of the page (handled by `FirmwareTftDisplay::additionalActions()`) |
+| 5 | `TFT_DRAW_ALGO` | Draw algorithm diagram |
 | 6 | `TFT_HIGHLIGHT_ALGO_OPERATOR` | Highlight an operator in algo |
 | 7 | `TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR` | Erase operator highlight |
 | 8 | `TFT_HIGHTLIGHT_ALGO_IM` | Highlight an IM (index modulation) path |
 | 9 | `TFT_ERASE_HIGHTLIGHT_ALGO_IM` | Erase IM highlight |
-| 10 | `TFT_CLEAR_ALGO_FG` | Clear algo foreground buffer |
+| 10 | `TFT_CLEAR_ALGO_FG` | Remove all the highlights of the algo |
 | 11 | `TFT_DRAW_FILL_AREA` | Fill rectangular area with color |
 | 12 | `TFT_RESTART_REFRESH` | Restart screen refresh from top |
 | 13 | `TFT_PAUSE_REFRESH` | Pause screen refresh |
 | 14 | `TFT_WAITCYCLE` | Wait `param2` ticks before continuing |
 | 15 | `TFT_HIGHLIGHT_ALGO_FEEDBACK` | Highlight a feedback path in the algorithm |
 | 16 | `TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK` | Erase a feedback highlight |
-| 17 | `TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM` | Draw the oscilloscope background (handled by `FirmwareTftDisplay::additionalActions()`) |
-
-The oscilloscope-background action has its own type (17); it no longer aliases
-`TFT_WAITCYCLE`. `FirmwareTftDisplay::additionalActions()` handles it after the
-standard switch.
-
-The values below are **not action types**. They are selectors stored in `TFTAction.param1` when the action type is `TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM`:
-
-| `param1` | Selector | Meaning |
-|----------|----------|---------|
-| 0–13 | `TFT_NUMBER_OF_WAVEFORM_EXT` range | Operator waveform index |
-| 15 | `TFT_DRAW_ENVELOPPE` | Draw envelope shape in the oscilloscope background |
-| 16 | `TFT_DRAW_LFO` | Draw LFO shape in the oscilloscope background |
+| 17 | `TFT_DRAW_LOGO` | Draw a logo |
+| 18 | `TFT_DRAW_CANVAS` | Let an editor draw some rows itself (handled by `FirmwareTftDisplay::additionalActions()`) |
 
 ### Methods That Push Actions
 
@@ -604,40 +588,40 @@ Every drawing method inserts a `TFTAction` into the ring buffer. Below are all m
 
 | Method | Line | Action Type Inserted |
 |--------|------|---------------------|
-| `print(char c)` | 894 | `TFT_DISPLAY_ONE_CHAR` |
-| `printSmallChar(char c)` | 910 | `TFT_DISPLAY_ONE_SMALL_CHAR` |
-| `fillArea(x, y, w, h, color)` | 1010 | `TFT_DRAW_FILL_AREA` |
-| `clear()` | 726 | `TFT_DRAW_FILL_TFT` |
-| `drawAlgoTable(const uint8_t* table)` | 1063 | `TFT_DRAW_ALGO` |
-| `highlightOperator(int op)` | 1058 | `TFT_HIGHLIGHT_ALGO_OPERATOR` |
-| `eraseHighlightOperator(int op)` | 1066 | `TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR` |
-| `highlightIM(from, to)` | 1074 | `TFT_HIGHTLIGHT_ALGO_IM` |
-| `eraseHighlightIM(from, to)` | 1084 | `TFT_ERASE_HIGHTLIGHT_ALGO_IM` |
-| `clearAlgoFG()` | 1052 | `TFT_CLEAR_ALGO_FG` |
-| `oscilloRrefresh()` | 926 | `TFT_DRAW_OSCILLO` |
-| `restartRefreshTft()` | 1094 | `TFT_RESTART_REFRESH` |
-| `pauseRefresh()` | 1100 | `TFT_PAUSE_REFRESH` |
-| `waitCycle(uint16_t n)` | 1107 | `TFT_WAITCYCLE` |
-| `clearMixerValues()` | 697 | `TFT_DRAW_FILL_AREA` |
-| `clearMixerLabels()` | 714 | `TFT_DRAW_FILL_AREA` |
-| `drawButton(label, x, y, state)` | 1116 | `fillArea` + `print` (composite) |
-| `drawSimpleButton(label, x, y, color)` | 1180 | `fillArea` + `print` (composite) |
-| `drawButtonBiState(label, x, y, state, onColor)` | 1201 | `fillArea` + `print` (composite) |
-| `drawSimpleBorderButton(label, x, y, color)` | 1237 | `fillArea` × 2 + `print` (composite) |
-| `drawLevelMetter(x, y, width, height, pixelPerDb, volume, isComp, gr)` | 1304 | Multiple `fillArea` calls |
-| `printSmallChars(const char*)` | 920 | One `TFT_DISPLAY_ONE_SMALL_CHAR` per character |
-| `printValueWithSpace(int)` | 1258 | `print()` character actions with padding |
-| `printFloatWithSpace(float)` | 1274 | `print()` character actions with padding |
+| `print(char c)` | 864 | `TFT_DISPLAY_ONE_CHAR` |
+| `printSmallChar(char c)` | 883 | `TFT_DISPLAY_ONE_SMALL_CHAR` |
+| `fillArea(x, y, w, h, color)` | 982 | `TFT_DRAW_FILL_AREA` |
+| `clear()` | 696 | `TFT_DRAW_FILL_TFT` |
+| `drawAlgoTable(const uint8_t* table)` | 1069 | `TFT_DRAW_ALGO` |
+| `highlightOperator(int op)` | 1109 | `TFT_HIGHLIGHT_ALGO_OPERATOR` |
+| `eraseHighlightOperator(int op)` | 1117 | `TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR` |
+| `highlightIM(from, to)` | 1125 | `TFT_HIGHTLIGHT_ALGO_IM` |
+| `eraseHighlightIM(from, to)` | 1135 | `TFT_ERASE_HIGHTLIGHT_ALGO_IM` |
+| `clearAlgoFG()` | 1103 | `TFT_CLEAR_ALGO_FG` |
+| `oscilloRrefresh()` | 900 | `TFT_DRAW_OSCILLO` |
+| `restartRefreshTft()` | 1165 | `TFT_RESTART_REFRESH` |
+| `pauseRefresh()` | 1171 | `TFT_PAUSE_REFRESH` |
+| `waitCycle(uint16_t n)` | 1182 | `TFT_WAITCYCLE` |
+| `clearMixerValues()` | 674 | `TFT_DRAW_FILL_AREA` |
+| `clearMixerLabels()` | 685 | `TFT_DRAW_FILL_AREA` |
+| `drawHeader(color)` | | `fillArea` (composite): the bar at the top of a page, and the line under it |
+| `drawButton(button, type, label, color, numberOfStates, state, textColor)` | 1211 | `fillArea` + `print` or `printSmallChars` (composite) |
+| `drawButtonPair(button, first, last, selected, state, color)` | 1256 | `fillArea` + `printSmallChar` (composite) |
+| `printSmallChars(const char*)` | 763 | One `TFT_DISPLAY_ONE_SMALL_CHAR` per character |
+| `printValueWithSpace(int)` | 1281 | `print()` character actions with padding |
+| `printFloatWithSpace(float)` | 1308 | `print()` character actions with padding |
 | `clearActions()` | 131 | Clears the pending action queue (no action inserted) |
 
 #### FirmwareTftDisplay extensions (`firmware/Src/hardware/FirmwareTftDisplay.cpp`)
 
 | Method | Line | Description |
 |--------|------|-------------|
-| `oscilloBgActionOperatorShape(int op)` | 150 | Queue oscilloscope background: operator waveform |
-| `oscilloBgActionEnvelope()` | 184 | Queue oscilloscope background: envelope shape |
-| `oscilloBgActionLfo()` | 166 | Queue oscilloscope background: LFO shape |
-| `oscilloBgActionClear()` | 138 | Clear oscilloscope background |
+| `oscilloBgActionOperatorShape(int op)` | 155 | Draw the operator shape with the live sound |
+| `oscilloBgActionEnvelope()` | 164 | Draw the envelope with the live sound |
+| `oscilloBgActionLfo()` | 160 | Draw the LFO with the live sound |
+| `oscilloBgActionClear()` | 149 | Draw the live sound only |
+| `drawMeter(meter, rect, colors, vertical, level, all)` | | `TFT_DRAW_METER`: draw the LEDs of a level meter that changed, or all of them |
+| `forgetMeters()` | | The next drawing of each meter is complete |
 | `additionalActions()` | 63 | Override hook for firmware-specific actions |
 
 #### Call Sites by Screen Class
@@ -646,10 +630,10 @@ Every screen class calls these methods through its `tft_` pointer:
 
 | Screen | Methods Called |
 |--------|---------------|
-| `ScreenMixer` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->drawLevelMetter()`, `tft_->clear()`, `tft_->pauseRefresh()`, `tft_->restartRefreshTft()` |
-| `ScreenEditor` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->drawButtonBiState()`, `tft_->drawAlgoTable()`, `tft_->clearAlgoFG()`, `tft_->highlightOperator()`, `tft_->eraseHighlightOperator()`, `tft_->highlightIM()`, `tft_->eraseHighlightIM()`, `tft_->oscilloForceNextDisplay()`, plus oscillo background methods |
-| `ScreenSequencer` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawSimpleButton()`, `tft_->clear()` |
-| `ScreenMenu` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->drawSimpleButton()`, `tft_->drawSimpleBorderButton()`, `tft_->clear()` |
+| `ScreenMixer` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->drawMeter()`, `tft_->clear()`, `tft_->pauseRefresh()`, `tft_->restartRefreshTft()` |
+| `ScreenEditor` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->drawButtonPair()`, `tft_->drawAlgoTable()`, `tft_->clearAlgoFG()`, `tft_->highlightOperator()`, `tft_->eraseHighlightOperator()`, `tft_->highlightIM()`, `tft_->eraseHighlightIM()`, `tft_->oscilloForceNextDisplay()`, plus oscillo background methods |
+| `ScreenSequencer` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->clear()` |
+| `ScreenMenu` | `tft_->print()`, `tft_->fillArea()`, `tft_->drawButton()`, `tft_->clear()` |
 
 ### Action Buffer Construction Pattern
 
@@ -661,7 +645,7 @@ The action construction follows a consistent pattern across all screens:
    - Populate the action struct fields (`actionType`, `param1`–`param5`)
    - Set the dirty area bits via `setDirtyArea(y, height)` where applicable
 3. **Composite actions** (e.g., `drawButton`) push multiple actions sequentially — typically a `fillArea` for the button background followed by one or more `print` actions for the label
-4. **Multi-step actions** (e.g., `TFT_DRAW_FILL_TFT`, `TFT_DRAW_ALGO`) use `param3` as an internal step counter that advances each time `tic()` processes the action
+4. **Multi-step actions** (e.g., `TFT_DRAW_FILL_TFT`, `TFT_DRAW_LOGO`) use `param3` as an internal step counter that advances each time `tic()` processes the action
 
 The ring buffer capacity is 128. When `getNumberOfPendingActions()` approaches this limit, `refreshAllScreenByStep()` back-pressure throttles to prevent overflow.
 
@@ -670,26 +654,36 @@ The ring buffer capacity is 128. When `getNumberOfPendingActions()` approaches t
 1. Every call first tries `pushToTft()` at most once per 20 ms. If a part was pushed, `tic()` returns early.
 2. If `currentAction.actionType == 0` and the queue is non-empty, one `TFTAction` is removed from the queue and becomes `currentAction`.
 3. The `switch(currentAction.actionType)` executes at most one step. Multi-step actions leave `actionType` set and advance their `param3` step counter; single-step actions clear `actionType` to 0.
-4. `additionalActions()` runs after the switch. `FirmwareTftDisplay` uses it for `TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM`.
+4. `additionalActions()` runs after the switch. `FirmwareTftDisplay` uses it for `TFT_DRAW_OSCILLO`, `TFT_DRAW_CANVAS`, `TFT_DRAW_ALGO` and the highlights of the algorithm.
 
 This means the display engine is deliberately cooperative: one part flush or one action step per tick, never a full-screen synchronous redraw.
 
 ### Oscilloscope Background Queuing
 
-The editor screen can overlay reference waveforms behind the live oscilloscope trace. These are queued separately from the main screen redraw:
+An editor page can show a picture with the live sound. It calls one of these methods of
+[FirmwareTftDisplay.cpp](../firmware/src/app/ui/FirmwareTftDisplay.cpp):
 
-**File**: `firmware/Src/hardware/FirmwareTftDisplay.cpp`
+| Method | Picture |
+|--------|---------|
+| [oscilloBgActionOperatorShape(int)](../firmware/src/app/ui/FirmwareTftDisplay.cpp#L155) | operator shape |
+| [oscilloBgActionLfo()](../firmware/src/app/ui/FirmwareTftDisplay.cpp#L160) | LFO |
+| [oscilloBgActionEnvelope()](../firmware/src/app/ui/FirmwareTftDisplay.cpp#L164) | envelope |
+| `oscilloBgActionSteps()` | steps of the step sequencer or of the arpeggiator, without the live sound |
+| `oscilloBgActionEffects()` | FX1, FX2 and reverb, without the live sound |
+| [oscilloBgActionClear()](../firmware/src/app/ui/FirmwareTftDisplay.cpp#L149) | live sound only |
 
-| Method | Line | What It Queues |
-|--------|------|---------------|
-| `oscilloBgActionOperatorShape(int op)` | 150 | `TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM` with `param1 = op` |
-| `oscilloBgActionLfo()` | 166 | Same action with `param1 = TFT_DRAW_LFO` (16) |
-| `oscilloBgActionEnvelope()` | 184 | Same action with `param1 = TFT_DRAW_ENVELOPPE` (15) |
-| `oscilloBgActionClear()` | 138 | Same action with `param1 = 255`, which clears the background layer |
+The steps and the effects are drawn by
+[SharedPictures.cpp](../firmware/src/app/ui/SharedPictures.cpp), also used by the PreenWave editor.
+Their values are given in a `StepPicture` or an `EffectPicture`. `EditorCommon::mainLoopTask()` in
+[EditorCommon.cpp](../firmware/src/app/ui/EditorCommon.cpp) and `EditorPfm3::mainLoopTask()` in
+[EditorPfm3.cpp](../firmware/src/app/engine/pfm3/EditorPfm3.cpp) send them again and again: they are
+only drawn when something has changed.
 
-These are invoked from the editor screen (e.g., `ScreenEditor::refreshOscillatorOperatorShape()`, `firmware/Src/hardware/ScreenEditor.cpp:4293`) when the user switches to pages that benefit from visual reference shapes. The background is drawn into `bgOscillo` and composited beneath the live waveform during `oscilloRrefresh()`.
+For the other pictures, the values come from the `oscilloBgSet...()` methods, called before. Each request queues one
+`TFT_DRAW_OSCILLO`, two at most: the next drawing uses the last values. The picture stays, and is
+drawn again with each new trace, until another one is asked.
 
-`FirmwareTftDisplay::clearActions()` also resets the `envInQueue`, `lfoInQueue`, and `operatorInQueue` counters so stale background requests do not survive a screen clear.
+`FirmwareTftDisplay::clearActions()` also resets the number of waiting requests.
 
 ---
 
@@ -948,7 +942,6 @@ The display buffers are in RAM_D1, not DTCM:
 ```cpp
 // lib/Src/TftDisplay.cpp:33-35
 RAM_D1_SECTION uint8_t  tftForeground[TFT_FOREGROUND_SIZE];
-RAM_D1_SECTION uint16_t tftBackground[TFT_BACKGROUND_SIZE];
 RAM_D1_SECTION uint16_t tftMemory[240 * 320];
 ```
 
@@ -982,7 +975,7 @@ The MPU is configured first (`MPU_RegionConfig()`), then the I-cache and D-cache
 | Buffer(s) | Section / MPU region | Cache policy | DMA master | Notes |
 |-----------|----------------------|--------------|------------|-------|
 | `waveform1/2/3` | `.ram_d2` / Region 2 | Write-through | SAI1/SAI2 TX DMA | CPU fills the block, then `__DSB()` before the DMA consumes it |
-| `tftMemory`, `tftForeground`, `tftBackground` | `.ram_d1` / Region 1 | Write-through | DMA2D + SPI1 TX DMA | `pushToTft()` waits for DMA2D and issues `__DSB()` before starting SPI DMA |
+| `tftMemory`, `tftForeground` | `.ram_d1` / Region 1 | Write-through | DMA2D + SPI1 TX DMA | `pushToTft()` waits for DMA2D and issues `__DSB()` before starting SPI DMA |
 | FatFS/SD/file buffers | `.ram_d2c` / Region 5 | Non-cacheable | SPI2 TX/RX DMA | No cache maintenance required; `__DSB()` before start and after completion |
 | `Timbre::delayBuffer` (FX2) | `.ram_d1` / Region 1 | Write-through | CPU only | No DMA coherency concern |
 | `FxBus::diffuserBuffer1..4` | `.ram_d2b` / Region 3 | Write-through | CPU only | No DMA coherency concern |

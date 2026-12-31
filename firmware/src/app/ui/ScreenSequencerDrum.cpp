@@ -263,15 +263,13 @@ void ScreenSequencer::deleteDrumOrMove(int instrument) {
 }
 
 void ScreenSequencer::drawCopyMenuButton(int index) {
-    const char* label = nullptr;
+    const char* label = "";
     if (index == 0) {
         label = sequencer_->getDrumName(synthState_->getCurrentTimbre(), menuDrum_);
     } else if (index == 1) {
         label = "All";
     }
-    // The tabs are a little wider than this button.
-    tft_->fillArea((index % 3) * 80, SEQ_TABS_Y + (index > 2 ? SEQ_TABS_DY : 0), 80, 21, COLOR_BLACK);
-    tft_->drawSimpleBorderButton(label, SEQ_TABS_Y, SEQ_TABS_DY, index, COLOR_GREEN, COLOR_GRAY_DARK);
+    tft_->drawButton(index, label[0] != 0 ? BUTTON_TYPE_ACTION : BUTTON_TYPE_EMPTY, label, COLOR_YELLOW, 0, 0, COLOR_GREEN);
 }
 
 // Button 1: the drum, button 2: all of them. The others only close the popup.

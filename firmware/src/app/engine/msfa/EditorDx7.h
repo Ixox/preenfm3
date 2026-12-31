@@ -46,9 +46,7 @@ public:
     void preparePage() override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     EditorSelectorKind selectorKind(int button) const override;
-    void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                            const struct EditorPageButton* page) override;
-    void displayParamValueImpl(int encoder, bool changed) override;
+    void readParamCell(int encoder, ParamCell& cell) override;
     void encoderTurned(int encoder, int ticks) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void encoderTurnedWhileButtonPressed(int encoder, int ticks, int button) override;
@@ -63,7 +61,6 @@ private:
     int currentTimbre() const;
     Timbre* timbre();
 
-    void displayValue(uint8_t paramId, uint8_t value);
     void applyProgramChange();
 
     uint8_t feedbackChangedCounter_;

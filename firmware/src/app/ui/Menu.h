@@ -59,7 +59,9 @@ enum MenuState {
     MENU_PRESET_LOAD_SELECT,
     MENU_PRESET_LOAD_SELECT_DX7_BANK,
 
+    MENU_PRESET_RANDOM,
     MENU_PRESET_RANDOMIZER,
+    MENU_PRESET_RANDOM_NAME,
     MENU_PRESET_NEW,
 
     MENU_SEQUENCER,
@@ -128,6 +130,7 @@ struct Randomizer {
     int8_t EnvT;
     int8_t IM;
     int8_t Modl;
+    int8_t Effects;
 };
 
 struct PreviousMenuChoice {
@@ -136,6 +139,7 @@ struct PreviousMenuChoice {
     uint8_t defltMix;
     uint8_t defltSeq;
     uint8_t preset;
+    uint8_t random;
     uint8_t sequencer;
     uint8_t dx7;
 };

@@ -55,7 +55,9 @@ void Osc::init(SynthState* synthState, struct OscillatorParams* oscParams, Desti
 
 void Osc::newNote(struct OscState* oscState, float newNoteFrequency, float phase) {
 
-    oscState->index = waveTables[(int)oscillator_->shape].max * phase;
+    // selectWaveTable() moves to the right level at the next block.
+    oscState->waveTable = &waveTables[(int)oscillator_->shape];
+    oscState->index = oscState->waveTable->max * phase;
     switch ((int)oscillator_->frequencyType) {
     case OSC_FT_KEYBOARD:
         oscState->mainFrequency = newNoteFrequency * oscillator_->frequencyMul * (1.0f + oscillator_->detune * .05f) *
@@ -98,11 +100,14 @@ float Osc::getNoteRealFrequencyEstimation(struct OscState* oscState, float newNo
     case OSC_FT_KEYBOARD:
         realNoteFrequencyEstimation = newNoteFrequency * oscillator_->frequencyMul * (1.0f + oscillator_->detune * .05f) *
                                       (synthState_->mixerState_.tuning_ * INV440);
+        break;
     case OSC_FT_FIXE:
-        realNoteFrequencyEstimation = oscState->mainFrequency;
+        realNoteFrequencyEstimation = oscillator_->frequencyMul * 1000.0f + oscillator_->detune * 100.0f;
+        break;
     case OSC_FT_KEYHZ:
         realNoteFrequencyEstimation =
             newNoteFrequency * oscillator_->frequencyMul * (synthState_->mixerState_.tuning_ * INV440) + oscillator_->detune;
+        break;
     }
     if (unlikely(realNoteFrequencyEstimation < 1)) {
         return 1;
@@ -115,7 +120,7 @@ void Osc::glideStep(struct OscState* oscState, float phase) {
     oscState->mainFrequency = oscState->fromFrequency * (1 - phase) + oscState->nextFrequency * phase;
 }
 
-float exp2_harm[] = {/*-51.2*/ 0.051952368508924235,
+const float exp2_harm[] = {/*-51.2*/ 0.051952368508924235,
                      /*-51.1*/ 0.05225332551803182,  /*-51*/ 0.052556025953357156,
                      /*-50.9*/ 0.05286047991446555,  /*-50.8*/ 0.05316669755942848,
                      /*-50.7*/ 0.05347468910516262,

@@ -73,6 +73,9 @@ EditorEngine* ScreenEditor::activeEditor() const {
     if (engine == nullptr) {
         return nullptr;
     }
+    if (engine->drawsWholeScreen()) {
+        return engine;
+    }
     int page = synthState_->fullState_.mainPage;
     if (engine->getEngineMenu(page) != nullptr) {
         return engine;
@@ -81,6 +84,11 @@ EditorEngine* ScreenEditor::activeEditor() const {
         return &commonEditorInstance;
     }
     return nullptr;
+}
+
+bool ScreenEditor::isWholeScreen() const {
+    const EditorEngine* editor = editorForEngine();
+    return editor != nullptr && editor->drawsWholeScreen();
 }
 
 SynthEngineType ScreenEditor::currentEngineType() const {
@@ -149,7 +157,7 @@ void ScreenEditor::drawMeter() {
     MeterColors colors;
     if (getMeterGeometry(currentTimbre_, rect)) {
         getMeterColors(currentTimbre_, colors);
-        drawTimbreMeter(tft_, synthState_, currentTimbre_, rect, colors, getMeterVertical(currentTimbre_));
+        drawTimbreMeter(tft_, synthState_, currentTimbre_, rect, colors, getMeterVertical(currentTimbre_), true);
     }
 }
 
@@ -165,14 +173,37 @@ void ScreenEditor::newTimbre(int timbre) {
         tft_->setOscilloPosition(theme.oscilloX, theme.oscilloY);
         tft_->setOscilloSize(theme.oscilloW, theme.oscilloH);
         tft_->setOscilloTraceColor(theme.oscilloTraceColor);
+        tft_->setOscilloPictureColor(theme.buttonColor);
         tft_->setAlgoPosition(theme.algoX, theme.algoY);
+        tft_->setAlgoColor(theme.algoColor);
         editor->newTimbre();
     }
+}
+
+void ScreenEditor::refreshWholeScreen(int& refreshStatus, int& endRefreshStatus) {
+    if (refreshStatus >= 20) {
+        tft_->pauseRefresh();
+        // From one page to another, the header does not change.
+        if (refreshStatus > 20 || synthState_->fullState_.mainPage == -1 || !wholeScreenShown_) {
+            tft_->clear(editorForEngine()->getTheme().backgroundColor);
+            displayPreset();
+        }
+        refreshOscilloBG();
+        editorForEngine()->drawWholeScreen();
+        wholeScreenShown_ = true;
+    }
+    refreshStatus = 0;
+    endRefreshStatus = 0;
 }
 
 void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus) {
     EditorEngine* engineEditor = editorForEngine();
     if (engineEditor == nullptr) {
+        return;
+    }
+
+    if (engineEditor->drawsWholeScreen()) {
+        refreshWholeScreen(refreshStatus, endRefreshStatus);
         return;
     }
 
@@ -190,7 +221,16 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
     tft_->setOscilloPosition(engineEditor->getTheme().oscilloX, engineEditor->getTheme().oscilloY);
     tft_->setOscilloSize(engineEditor->getTheme().oscilloW, engineEditor->getTheme().oscilloH);
     tft_->setOscilloTraceColor(engineEditor->getTheme().oscilloTraceColor);
+    tft_->setOscilloPictureColor(engineEditor->getTheme().buttonColor);
     tft_->setAlgoPosition(engineEditor->getTheme().algoX, engineEditor->getTheme().algoY);
+    tft_->setAlgoColor(engineEditor->getTheme().algoColor);
+
+    if (wholeScreenShown_) {
+        wholeScreenShown_ = false;
+        tft_->releaseCanvas();
+        refreshStatus = synthState_->fullState_.mainPage == -1 ? 20 : 21;
+        endRefreshStatus = 0;
+    }
 
     // The selected page may not exist for the current engine (e.g. after an
     // engine switch): fall back to the main menu instead of drawing nothing.
@@ -218,10 +258,10 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             int button = 19 - refreshStatus;
             const EditorTheme& theme = engineEditor->getTheme();
             if (button == 5 && getMainMenu(5) == nullptr && engineEditor->hasInfo()) {
-                tft_->drawSimpleBorderButton("Info", 270, 29, 5, theme.infoPopupTitle, theme.infoPopupBorder);
+                tft_->drawButton(5, BUTTON_TYPE_ACTION, "Info", theme.buttonColor);
             } else {
-                tft_->drawButton(mainMenuName(button), 270, 29, button, 0, 1, theme.buttonBackground, theme.buttonText,
-                                 theme.buttonTextInactive, theme.buttonIndicatorActive, theme.buttonIndicatorInactive);
+                const char* name = mainMenuName(button);
+                tft_->drawButton(button, name[0] != 0 ? BUTTON_TYPE_TAB : BUTTON_TYPE_EMPTY, name, theme.buttonColor);
             }
             break;
         }
@@ -264,8 +304,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             const int pageLabelY = engineTheme.paramY;
             const TFT_COLOR labelColor = labelBackground != COLOR_NONE ? labelBackground : background;
             tft_->pauseRefresh();
-            tft_->fillArea(0, 40, 240, 100, background);
-            tft_->fillArea(0, 270, 240, 30, background);
+            tft_->fillArea(0, 40, 240, ParamCell::top(3) + ParamCell::HEIGHT - 40, background);
             tft_->fillArea(0, pageLabelY - 1, 240, Font_Large.height + 1, labelColor);
             tft_->setCursorInPixel(engineTheme.paramX, pageLabelY);
             tft_->setCharBackgroundColor(labelColor);
@@ -283,17 +322,6 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
         case 13: {
             int button = 18 - refreshStatus;
             editor->drawEditorButton(button, editMenu, page);
-            break;
-        }
-        case 12:
-        case 11:
-        case 10:
-        case 9:
-        case 8:
-        case 7: {
-            int button = 12 - refreshStatus;
-            const EditorSlot slot = editor->slotForEncoder(button);
-            editor->printParameterName(button, slot, editMenu, page);
             break;
         }
         case 6:
@@ -405,28 +433,24 @@ struct Pfm3Preset* ScreenEditor::pfm3Preset() const {
 
 void ScreenEditor::displayPreset() {
     const EditorTheme& theme = editorForEngine()->getTheme();
-    const TFT_COLOR background = theme.headerBackground;
 
-    tft_->fillArea(0, 0, 240, 21, background);
+    tft_->drawHeader(theme.buttonColor);
 
     // Only the number has the colour of the instrument.
     const TFT_COLOR instrumentBackground = (TFT_COLOR)(COLOR_INSTRUMENT_1 + currentTimbre_);
-    tft_->fillArea(0, 0, 16, 21, instrumentBackground);
+    tft_->fillArea(0, 0, 16, TFT_HEADER_BAR_HEIGHT, instrumentBackground);
     tft_->setCharBackgroundColor(instrumentBackground);
     tft_->setCharColor(COLOR_BLACK);
     tft_->setCursorInPixel(3, 2);
     tft_->print((char)('0' + currentTimbre_ + 1));
 
-    tft_->setCharBackgroundColor(background);
-    tft_->setCharColor(theme.headerPresetName);
+    tft_->setCharBackgroundColor(COLOR_BUTTON);
+    tft_->setCharColor(COLOR_WHITE);
     tft_->setCursorInPixel(22, 2);
     tft_->print(synthState_->getTimbre(currentTimbre_)->getPresetName());
-    tft_->setCharColor(theme.headerInstrumentColor);
+    tft_->setCharColor(COLOR_YELLOW);
     if (presetModifed_[currentTimbre_]) {
         tft_->print('*');
-    }
-    if (theme.headerBorderBottom != COLOR_NONE) {
-        tft_->fillArea(0, 21, 240, 1, theme.headerBorderBottom);
     }
     tft_->setCharBackgroundColor(theme.backgroundColor);
 }
@@ -444,7 +468,7 @@ void ScreenEditor::setPresetModified(int timbre, bool state) {
 void ScreenEditor::encoderTurned(int encoder, int ticks) {
     struct FullState* fullState = &(synthState_->fullState_);
 
-    if (unlikely(fullState->mainPage == -1)) {
+    if (unlikely(fullState->mainPage == -1 && !isWholeScreen())) {
         return;
     }
 
@@ -495,9 +519,43 @@ void ScreenEditor::encoderTurnedWhileButtonPressed(int encoder, int ticks, int b
     }
 }
 
+bool ScreenEditor::buttonHeld(int button) {
+    EditorEngine* editor = activeEditor();
+    return editor != nullptr && editor->buttonHeld(button);
+}
+
+void ScreenEditor::twoButtonsPressed(int button1, int button2) {
+    EditorEngine* editor = activeEditor();
+    if (editor != nullptr) {
+        editor->twoButtonsPressed(button1, button2);
+    }
+}
+
+// The page can change while the button is held.
+void ScreenEditor::buttonReleased(int button) {
+    EditorEngine* active = activeEditor();
+    EditorEngine* engine = editorForEngine();
+    if (active != nullptr) {
+        active->buttonReleased(button);
+    }
+    if (engine != nullptr && engine != active) {
+        engine->buttonReleased(button);
+    }
+}
+
 void ScreenEditor::buttonPressed(int button) {
     if (infoPopupVisible_) {
         hideInfoPopup();
+        return;
+    }
+    if (isWholeScreen()) {
+        EditorEngine* engineEditor = editorForEngine();
+        // The editor can open a common page only after some presses.
+        engineEditor->buttonPressed(button);
+        if (engineEditor->getCommonPage(button) != COMMON_PAGE_NONE) {
+            buttonPressedMenuPage(button);
+        }
+        synthState_->propagateNewScreenPage();
         return;
     }
     if (button == BUTTON_BACK) {
@@ -643,7 +701,8 @@ void ScreenEditor::refreshOscilloBG() {
     // Engines that draw their own visualisation (ROM waveform) disable the
     // live audio oscilloscope; the trace is then dropped by the TFT.
     EditorEngine* engineEditor = editorForEngine();
-    bool liveOscillo =
-        (synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) && (engineEditor == nullptr || engineEditor->wantsLiveOscillo());
+    // The shared pages always draw their picture there.
+    bool liveOscillo = (synthState_->fullState_.synthMode == SYNTH_MODE_EDITOR) &&
+                       (engineEditor == nullptr || engineEditor->wantsLiveOscillo() || editor == &commonEditorInstance);
     tft_->setOscilloEnabled(liveOscillo);
 }

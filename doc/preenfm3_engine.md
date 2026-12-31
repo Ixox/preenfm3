@@ -65,6 +65,32 @@ decay, sustain, release), so FM sounds can evolve.
 An **algorithm** is the wiring: which operators modulate which, and which ones
 are carriers. The Engine page shows the current algorithm as a diagram.
 
+### Waveforms and high notes
+
+Besides the sine, an operator can play other shapes: saw, square, sine variants,
+noise and six user waveforms. A shape with many harmonics aliases on high notes,
+so each one is stored as several levels with fewer and fewer harmonics:
+
+| Shape | Samples per level | Harmonics kept |
+|---|---|---|
+| Saw, square, sin zero, sin pos | 512, 256, 128, 64 | all, 10, 5, 2 |
+| User 1 to 6 | 512, 256, 128, 64, 32, 16, 8 | all, 64, 32, 16, 8, 4, 2 |
+
+The sine has one table of 2048 samples and the sin square one of 512.
+
+- `selectWaveTable()` in [Osc.h](../firmware/src/app/engine/pfm3/Osc.h) picks the
+  level of each operator once per block, from the frequency of the note, the
+  ratio and the pitch bend. The FM itself does not count: strong modulation still
+  creates its own aliasing. The first level is used up to 1.2 kHz (187 Hz for the
+  user waveforms), then each level covers one octave.
+- The tables are read with linear interpolation, except for the noise.
+- `buildWaveLevels()` in
+  [Pfm3DspTables.cpp](../firmware/src/app/engine/pfm3/Pfm3DspTables.cpp) computes
+  the smaller levels at boot, and again when the USB console pushes a waveform.
+- A user file with another size is converted by `convertUserWaveform()`: under
+  512 samples each one is repeated, above 512 the waveform keeps 128 harmonics.
+  A `.bin` file is not rewritten when it is loaded.
+
 ### Example: Algorithm 1
 
 Algorithm 1 uses three operators: **op1 is the carrier**, and **op2 and op3 are
@@ -109,7 +135,9 @@ While editing, the screen is laid out as follows:
   page.
 - The left two thirds of the display show the **oscilloscope**. It is replaced
   by the envelope, LFO or oscillator-shape display while the corresponding page
-  is open.
+  is open. On the step sequencer and arpeggiator pages it shows the steps: the
+  one being played is brighter, and a white line is under the one being edited.
+  On the FX1, FX2 and reverb pages it shows the three effects.
 - The right third always shows the **FM algorithm** diagram.
 
 ### Navigation

@@ -22,7 +22,7 @@
 
 float silence[1];
 
-// User waveforms (DTCM).
+// User waveforms (ITCM): 1024 samples to load the old files, then 1016 for the levels.
 float userWaveform[6][1024] __attribute__((section(".instruction_ram")));
 
 // clang-format off
@@ -38,7 +38,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //		OSC_SHAPE_SAW,
         {
                 sawTable,
-                0x7ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -46,7 +46,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //		OSC_SHAPE_SQUARE,
         {
                 squareTable,
-                0x7ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -54,7 +54,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //		OSC_SHAPE_SIN_SQUARE,
         {
                 sinSquareTable,
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -62,7 +62,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //		OSC_SHAPE_SIN_ZERO,
         {
                 sinOrZeroTable,
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -70,7 +70,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //		OSC_SHAPE_SIN_POS,
         {
                 sinPosTable,
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -94,7 +94,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //  USER waveform 1
         {
                 userWaveform[0],
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -102,7 +102,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //  USER waveform 2
         {
                 userWaveform[1],
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -110,7 +110,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //  USER waveform 3
         {
                 userWaveform[2],
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -118,7 +118,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //  USER waveform 4
         {
                 userWaveform[3],
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -126,7 +126,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //  USER waveform 5
         {
                 userWaveform[4],
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -134,7 +134,7 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //  USER waveform 6
         {
                 userWaveform[5],
-                0x3ff,
+                WAVE_SAMPLES - 1,
                 1.0f,
                 0.0f,
                 0.0f
@@ -142,6 +142,125 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
 
 };
 // clang-format on
+
+#define WAVE_LEVEL(table, offset, samples) \
+    { (table) + (offset), (samples) - 1, 1.0f, 0.0f, (samples) * PREENFM_FREQUENCY_INVERSED, 1.0f / (samples) }
+
+#define BUILTIN_LEVELS(table) \
+    { WAVE_LEVEL(table, 512, 256), WAVE_LEVEL(table, 768, 128), WAVE_LEVEL(table, 896, 64) }
+
+#define USER_LEVELS(table) \
+    { \
+        WAVE_LEVEL(table, 512, 256), WAVE_LEVEL(table, 768, 128), WAVE_LEVEL(table, 896, 64), WAVE_LEVEL(table, 960, 32), \
+            WAVE_LEVEL(table, 992, 16), WAVE_LEVEL(table, 1008, 8) \
+    }
+
+static const int kBuiltinLevels = 3;
+static const int kUserLevels = 6;
+// Harmonics of a waveform reduced to WAVE_SAMPLES samples.
+static const int kUserHarmonics = 128;
+
+static const struct WaveTable builtinLevelTables[4][kBuiltinLevels] = {
+    BUILTIN_LEVELS(sawTable),
+    BUILTIN_LEVELS(squareTable),
+    BUILTIN_LEVELS(sinOrZeroTable),
+    BUILTIN_LEVELS(sinPosTable),
+};
+
+static const struct WaveTable userLevelTables[6][kUserLevels] = {
+    USER_LEVELS(userWaveform[0]), USER_LEVELS(userWaveform[1]), USER_LEVELS(userWaveform[2]),
+    USER_LEVELS(userWaveform[3]), USER_LEVELS(userWaveform[4]), USER_LEVELS(userWaveform[5]),
+};
+
+// The saw and the square have 20 harmonics.
+#define BUILTIN_MAX_FREQUENCY (PREENFM_FREQUENCY * .5f / 20)
+#define USER_MAX_FREQUENCY    (PREENFM_FREQUENCY * .5f / kUserHarmonics)
+
+const struct WaveLevels waveLevels[NUMBER_OF_WAVETABLES] = {
+    {nullptr, 0, 0, 0.0f}, // sine
+    {builtinLevelTables[0], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
+    {builtinLevelTables[1], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
+    {nullptr, 0, 0, 0.0f}, // sin square: a pure sine at twice the frequency
+    {builtinLevelTables[2], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
+    {builtinLevelTables[3], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
+    {nullptr, 0, 0, 0.0f}, // noise
+    {nullptr, 0, 0, 0.0f}, // off
+    {userLevelTables[0], kUserLevels, 64, USER_MAX_FREQUENCY},
+    {userLevelTables[1], kUserLevels, 64, USER_MAX_FREQUENCY},
+    {userLevelTables[2], kUserLevels, 64, USER_MAX_FREQUENCY},
+    {userLevelTables[3], kUserLevels, 64, USER_MAX_FREQUENCY},
+    {userLevelTables[4], kUserLevels, 64, USER_MAX_FREQUENCY},
+    {userLevelTables[5], kUserLevels, 64, USER_MAX_FREQUENCY},
+};
+
+// Fills target with the average and the first harmonics of source.
+static void copyHarmonics(const float* source, int sourceSize, float* target, int targetSize, int harmonics) {
+    float average = 0.0f;
+    for (int i = 0; i < sourceSize; i++) {
+        average += source[i];
+    }
+    average /= sourceSize;
+    for (int i = 0; i < targetSize; i++) {
+        target[i] = average;
+    }
+
+    for (int h = 1; h <= harmonics; h++) {
+        // A rotating (co, si) pair instead of a sine per sample.
+        float step = 2.0f * (float)M_PI * h / sourceSize;
+        float stepCos = cosf(step);
+        float stepSin = sinf(step);
+        float co = 1.0f;
+        float si = 0.0f;
+        float a = 0.0f;
+        float b = 0.0f;
+        for (int i = 0; i < sourceSize; i++) {
+            a += source[i] * co;
+            b += source[i] * si;
+            float next = co * stepCos - si * stepSin;
+            si = si * stepCos + co * stepSin;
+            co = next;
+        }
+        a *= 2.0f / sourceSize;
+        b *= 2.0f / sourceSize;
+
+        step = 2.0f * (float)M_PI * h / targetSize;
+        stepCos = cosf(step);
+        stepSin = sinf(step);
+        co = 1.0f;
+        si = 0.0f;
+        for (int i = 0; i < targetSize; i++) {
+            target[i] += a * co + b * si;
+            float next = co * stepCos - si * stepSin;
+            si = si * stepCos + co * stepSin;
+            co = next;
+        }
+    }
+}
+
+void buildWaveLevels(int shape) {
+    const struct WaveLevels& levels = waveLevels[shape];
+    int harmonics = levels.harmonics;
+    for (int l = 0; l < levels.count; l++) {
+        const struct WaveTable& level = levels.tables[l];
+        copyHarmonics(waveTables[shape].table, WAVE_SAMPLES, (float*)level.table, level.max + 1, harmonics);
+        harmonics >>= 1;
+    }
+}
+
+void convertUserWaveform(int index, int sampleCount) {
+    float* samples = userWaveform[index];
+    if (sampleCount < WAVE_SAMPLES) {
+        // Repeat the samples: a short waveform keeps its steps.
+        for (int i = WAVE_SAMPLES - 1; i >= 0; i--) {
+            samples[i] = samples[i * sampleCount / WAVE_SAMPLES];
+        }
+    } else if (sampleCount > WAVE_SAMPLES) {
+        float* source = (float*)storageBuffer;
+        memcpy(source, samples, sampleCount * sizeof(float));
+        copyHarmonics(source, sampleCount, samples, WAVE_SAMPLES, kUserHarmonics);
+    }
+    buildWaveLevels(index + 8);
+}
 
 float envLinear[] = {0.0f, 1.0f};
 

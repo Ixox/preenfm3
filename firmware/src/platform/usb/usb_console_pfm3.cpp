@@ -52,14 +52,17 @@ int indexOf(uint32_t target) {
     return (int)(target - 41);
 }
 
-// A pushed builtin shape keeps its new sample count and the derived increments.
+// A pushed sine keeps its new sample count and the derived increments. The other
+// shapes always have the same size: only their smaller levels change.
 void finalizeBuiltinWaveform(int index, int sampleCount) {
+    if (index != 0) {
+        buildWaveLevels(index);
+        return;
+    }
     waveTables[index].max = sampleCount - 1;
     waveTables[index].precomputedValue = (float)sampleCount * waveTables[index].useFreq * PREENFM_FREQUENCY_INVERSED;
     waveTables[index].phaseMul = 1.f / (float)sampleCount;
-    if (index == 0) {
-        sinTableSize = (uint16_t)sampleCount;
-    }
+    sinTableSize = (uint16_t)sampleCount;
 }
 
 } // namespace
@@ -125,7 +128,7 @@ bool pfm3PushFinalize(uint32_t target, const char name[4], uint16_t count) {
     const int index = indexOf(target);
     switch (rangeOf(target)) {
     case RANGE_USER_WAVE:
-        pfm3UserWaveform()->finalizeUserWaveform(index, name, count);
+        pfm3UserWaveform()->finalizeUserWaveform(index, name);
         return true;
     case RANGE_USER_ENV:
         pfm3UserEnvCurve()->finalizeUserEnvCurve(index, name);

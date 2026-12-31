@@ -34,6 +34,30 @@ void EditorEngine::displayEditorTitle() {
     tft_->print(title, getTheme().titleTextColor, getTheme().titleBackgroundColor);
 }
 
+void EditorEngine::requestParamCell(int encoder) {
+    if (slotForEncoder(encoder).kind == EditorSlotKind::Empty) {
+        return;
+    }
+    // The first row has the lines of the matrix under it.
+    tft_->drawCanvas(this, (uint8_t)encoder, (uint16_t)ParamCell::top(encoder), encoder < 3 ? ParamCell::PITCH_Y : ParamCell::HEIGHT);
+}
+
+void EditorEngine::paintCanvas(int zone, Canvas& canvas) {
+    if (zone >= NUMBER_OF_ENCODERS) {
+        return;
+    }
+    ParamCell cell;
+    readParamCell(zone, cell);
+    if (!cell.isEmpty()) {
+        paintParamCell(canvas, zone, cell);
+    }
+}
+
+void EditorEngine::paintParamCell(Canvas& canvas, int encoder, const ParamCell& cell) {
+    const EditorTheme& theme = getTheme();
+    cell.paint(canvas, encoder, theme.buttonColor, theme.backgroundColor, cellChangedColor(encoder));
+}
+
 uint8_t EditorEngine::getButtonState(uint8_t buttonId) const {
     if (buttonId >= BUTTONID_ENGINE_PAGE_1 && buttonId <= BUTTONID_ENGINE_PAGE_16) {
         return enginePageState_[buttonId - BUTTONID_ENGINE_PAGE_1];
@@ -86,20 +110,14 @@ int EditorEngine::currentTimbre() const {
 }
 
 void EditorEngine::drawOperatorSelector(int button, int maxOperator) {
-    const FullState& fs = synthState_->fullState_;
-    const EditorTheme& theme = getTheme();
-    tft_->drawButtonBiState(270, 29, button, operatorNumber_, maxOperator, fs.buttonState[BUTTONID_OPERATOR_1_2 + button - 3],
-                            (button - 3) * 2, theme.buttonBackground, theme.buttonText, theme.buttonTextInactive,
-                            theme.buttonIndicatorActive, theme.buttonIndicatorInactive, theme.buttonSelectorFilled);
+    tft_->drawButtonPair(button, (button - 3) * 2, maxOperator, operatorNumber_,
+                         synthState_->fullState_.buttonState[BUTTONID_OPERATOR_1_2 + button - 3], getTheme().buttonColor);
 }
 
 void EditorEngine::drawMatrixSelector(int button, uint8_t pageButtonId, int maxRow) {
     const FullState& fs = synthState_->fullState_;
-    const EditorTheme& theme = getTheme();
-    tft_->drawButtonBiState(270, 29, button, editPage_ * 2 + fs.buttonState[pageButtonId], maxRow,
-                            fs.buttonState[BUTTONID_MATRIX_1_2 + button], button * 2, theme.buttonBackground, theme.buttonText,
-                            theme.buttonTextInactive, theme.buttonIndicatorActive, theme.buttonIndicatorInactive,
-                            theme.buttonSelectorFilled);
+    tft_->drawButtonPair(button, button * 2, maxRow, editPage_ * 2 + fs.buttonState[pageButtonId],
+                         fs.buttonState[BUTTONID_MATRIX_1_2 + button], getTheme().buttonColor);
 }
 
 void EditorEngine::selectOperator(int button, int maxOperator) {
@@ -120,15 +138,12 @@ void EditorEngine::selectOperator(int button, int maxOperator) {
 }
 
 void EditorEngine::drawEditorButtonDefault(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) {
-    const EditorTheme& theme = getTheme();
+    const TFT_COLOR color = getTheme().buttonColor;
     if (button < editMenu->buttonCount) {
         const struct EditorPageButton* buttonPage = editMenu->buttons[button];
-        bool active = editPage_ == button;
-        tft_->drawButton(buttonPage->buttonLabel, 270, 29, button, buttonPage->stateCount, active ? getButtonState(page->buttonId) + 1 : 0,
-                         active ? theme.buttonBackground : theme.buttonBackgroundInactive, theme.buttonText, theme.buttonTextInactive,
-                         theme.buttonIndicatorActive, theme.buttonIndicatorInactive);
+        tft_->drawButton(button, editPage_ == button ? BUTTON_TYPE_TAB_SELECTED : BUTTON_TYPE_TAB, buttonPage->buttonLabel, color,
+                         buttonPage->stateCount, getButtonState(buttonPage));
     } else {
-        tft_->drawButton("", 270, 29, button, 0, 0, theme.buttonBackgroundInactive, theme.buttonText, theme.buttonTextInactive,
-                         theme.buttonIndicatorActive, theme.buttonIndicatorInactive);
+        tft_->drawButton(button, BUTTON_TYPE_EMPTY, "", color);
     }
 }

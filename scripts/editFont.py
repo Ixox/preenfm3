@@ -2,12 +2,10 @@
 """Edit a preenFM3 bitmap font.
 
 Usage:
-  scripts/editfont [-l|-s|-d]
+  scripts/editfont [-l|-s]
 
-  -l, --large   FontLarge (default)
-  -m, --medium  FontLarge medium 10x16
+  -l, --large   FontLarge 10x16 (default)
   -s, --small   FontSmall
-  -d, --digit   segmentFont
 
 Click a glyph at the top, click/drag pixels in the zoomed view.  Overwrite
 writes the array back into its source file; Save exports only the array to a
@@ -45,10 +43,9 @@ COL_TEXT = "#d8d8d8"
 COL_LABEL = "#909090"
 
 HEX_TOKEN_RE = re.compile(r"0x([0-9A-Fa-f]{4})")
-BIN_TOKEN_RE = re.compile(r"0[bB]([01]{8})")
 
 FONT_SPECS = {
-    "medium": {
+    "large": {
         "path": os.path.join(FONT_DIR, "font_large.c"),
         "decl": "static const uint16_t FontLarge",
         "array_name": "FontLarge",
@@ -59,34 +56,12 @@ FONT_SPECS = {
         "shift": 6,
         "token_re": HEX_TOKEN_RE,
         "base": 16,
-        "format": "hex",
-        "snippet_decl": "static const uint16_t FontLarge [] = {",
-        "title": "FontLarge (medium 10x16)",
-        "save_name": "FontLarge.c",
-        "sel_cols": 16,
-        "sel_cell_w": 26,
-        "sel_cell_h": 42,
-        "sel_zoom": 2,
-        "default_selected": 45,
-    },
-    "large": {
-        "path": os.path.join(FONT_DIR, "font_large.c"),
-        "decl": "static const uint16_t FontLarge",
-        "array_name": "FontLarge",
-        "cell_w": 11,
-        "cell_h": 18,
-        "glyphs": 101,
-        "lines_per_glyph": 1,
-        "shift": 5,
-        "token_re": HEX_TOKEN_RE,
-        "base": 16,
-        "format": "hex",
         "snippet_decl": "static const uint16_t FontLarge [] = {",
         "title": "FontLarge",
         "save_name": "FontLarge.c",
         "sel_cols": 16,
-        "sel_cell_w": 28,
-        "sel_cell_h": 46,
+        "sel_cell_w": 26,
+        "sel_cell_h": 42,
         "sel_zoom": 2,
         "default_selected": 45,
     },
@@ -101,7 +76,6 @@ FONT_SPECS = {
         "shift": 8,
         "token_re": HEX_TOKEN_RE,
         "base": 16,
-        "format": "hex",
         "snippet_decl": "static const uint16_t FontSmall [] = {",
         "title": "FontSmall",
         "save_name": "FontSmall.c",
@@ -110,27 +84,6 @@ FONT_SPECS = {
         "sel_cell_h": 32,
         "sel_zoom": 2,
         "default_selected": 45,
-    },
-    "digit": {
-        "path": os.path.join(FONT_DIR, "font_digit.c"),
-        "decl": "const uint8_t segmentFont",
-        "array_name": "segmentFont",
-        "cell_w": 5,
-        "cell_h": 9,
-        "glyphs": 12,
-        "lines_per_glyph": 9,
-        "shift": 3,
-        "token_re": BIN_TOKEN_RE,
-        "base": 2,
-        "format": "bin",
-        "snippet_decl": "const uint8_t segmentFont [] = {",
-        "title": "segmentFont",
-        "save_name": "segmentFont.c",
-        "sel_cols": 6,
-        "sel_cell_w": 50,
-        "sel_cell_h": 52,
-        "sel_zoom": 4,
-        "default_selected": 0,
     },
 }
 
@@ -181,9 +134,8 @@ class Glyph:
             "lower" if re.search(r"[a-f]", match.group(1)) else "upper"
             for _, match in self.tokens
         ]
-        max_value = 0xFF if spec["format"] == "bin" else 0xFFFF
         glyph_bits = ((1 << spec["cell_w"]) - 1) << spec["shift"]
-        self.keep_mask = (~glyph_bits) & max_value
+        self.keep_mask = (~glyph_bits) & 0xFFFF
         self.keep_bits = [value & self.keep_mask for value in values]
 
         self.rows = []
@@ -212,8 +164,6 @@ class Glyph:
         return out
 
     def format_value(self, index, value):
-        if self.spec["format"] == "bin":
-            return "0b" + format(value & 0xFF, "08b")
         return ("0x%04x" if self.hex_cases[index] == "lower" else "0x%04X") % value
 
     def render_lines(self):
@@ -276,16 +226,6 @@ class FontDocument:
 
     def _glyph_label(self, index, idxs, lines):
         spec = self.spec
-        if spec["format"] == "bin":
-            for i in range(idxs[0] - 1, self.start, -1):
-                text = lines[i]
-                if spec["token_re"].search(text):
-                    break
-                pos = text.find("//")
-                if pos >= 0:
-                    return text[pos + 2 :].strip()
-            return str(index)
-
         for li in reversed(idxs):
             text = lines[li]
             pos = text.find("//")
@@ -318,16 +258,11 @@ class FontDocument:
         out = [spec["snippet_decl"]]
         for glyph in self.glyphs:
             values = glyph.values()
-            if spec["format"] == "bin":
-                out.append("    // " + glyph.label)
-                for row, value in enumerate(values):
-                    out.append("    " + glyph.format_value(row, value) + ",")
-            else:
-                out.append(
-                    ", ".join(glyph.format_value(i, v) for i, v in enumerate(values))
-                    + ",   // "
-                    + glyph.label
-                )
+            out.append(
+                ", ".join(glyph.format_value(i, v) for i, v in enumerate(values))
+                + ",   // "
+                + glyph.label
+            )
         out.append("};")
         return "\n".join(out) + "\n"
 
@@ -448,8 +383,6 @@ class FontEditor:
         )
 
     def short_label(self, glyph):
-        if self.spec["format"] == "bin":
-            return glyph.label[:7]
         if glyph.code == 32:
             return "sp"
         if 33 <= glyph.code <= 126:
@@ -530,21 +463,13 @@ class FontEditor:
             for x in range(self.spec["cell_w"])
             if glyph.rows[y][x] != glyph.orig_rows[y][x]
         )
-        if self.spec["format"] == "bin":
-            text = "glyph %d %r  // %s   modified: %d px" % (
-                glyph.index,
-                glyph.label,
-                glyph.label,
-                changed,
-            )
-        else:
-            char = repr(chr(glyph.code)) if 32 <= glyph.code <= 126 else "-"
-            text = "code %d %s  // %s   modified: %d px" % (
-                glyph.code,
-                char,
-                glyph.label,
-                changed,
-            )
+        char = repr(chr(glyph.code)) if 32 <= glyph.code <= 126 else "-"
+        text = "code %d %s  // %s   modified: %d px" % (
+            glyph.code,
+            char,
+            glyph.label,
+            changed,
+        )
         self.info.config(text=text)
         self.update_title()
 
@@ -674,15 +599,7 @@ def build_parser():
         dest="font",
         action="store_const",
         const="large",
-        help="FontLarge (default)",
-    )
-    group.add_argument(
-        "-m",
-        "--medium",
-        dest="font",
-        action="store_const",
-        const="medium",
-        help="FontLarge medium 10x16",
+        help="FontLarge 10x16 (default)",
     )
     group.add_argument(
         "-s",
@@ -691,14 +608,6 @@ def build_parser():
         action="store_const",
         const="small",
         help="FontSmall",
-    )
-    group.add_argument(
-        "-d",
-        "--digit",
-        dest="font",
-        action="store_const",
-        const="digit",
-        help="segmentFont digits",
     )
     parser.set_defaults(font="large")
     return parser

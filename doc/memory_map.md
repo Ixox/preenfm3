@@ -33,16 +33,16 @@ above 95 % in any RAM region.
 | Region | Origin | Size | MPU / cache | Startup init | Intended use | Used | % |
 |---|---|---|---|---|---|---|---|
 | ITCMRAM | `0x00000004` | 63 KB | none configured; never cached | none (zeroed) | hot FM tables, user waveforms, time-critical code | 51,464 B | 79.77 |
-| DTCMRAM | `0x20000000` | 128 KB | none configured; never cached | `.data` copied, `.bss` zeroed | hot per-sample state, waveform tables, user buffers, stack | 118,944 B | 90.75 |
-| RAM_D1 | `0x24000000` | 512 KB | MPU R1, write-through | none (zeroed) | display buffers, engine state, FX delay lines | 471,252 B | 89.88 |
+| DTCMRAM | `0x20000000` | 128 KB | none configured; never cached | `.data` copied, `.bss` zeroed | hot per-sample state, waveform tables, user buffers, stack | 103,584 B | 79.03 |
+| RAM_D1 | `0x24000000` | 512 KB | MPU R1, write-through | none (zeroed) | display buffers, engine state, FX delay lines | 471,732 B | 89.98 |
 | RAM_D2 | `0x30000000` | 128 KB | MPU R2, write-through | none (zeroed) | SAI audio buffers, the original engine of the Mixer (144 B), then the JT-8000 delay pool **or** the PreenSamp sample buffers | 67,072 B | 51.17 |
 | RAM_D2B | `0x30020000` | 128 KB | MPU R3, write-through | none (zeroed) | CPU-only audio: global FX/reverb buffers | 126,964 B | 96.87 |
 | RAM_D2C | `0x30040000` | 32 KB | MPU R5, non-cacheable, shareable | none (zeroed) | SD/SPI2 DMA and FatFs buffers | 26,800 B | 81.79 |
 | RAM_D3 | `0x38000000` | 64 KB | MPU R4, write-back | none (zeroed) | cold data: sequencer, preset mirrors, FX input buffers | 45,928 B | 70.08 |
-| FLASH | `0x08020000` | 1920 KB | — | — | code, `.rodata`, `.data` load image | 1,263,726 B | 64.28 |
+| FLASH | `0x08020000` | 1920 KB | — | — | code, `.rodata`, `.data` load image | 1,238,758 B | 63.01 |
 
-Total SRAM used is 908,424 B (about 84.0 % of the 1,056 KB available). DTCM is
-at 90.75 %, RAM_D2B is at 96.87 % and RAM_D1 is at 89.88 %.
+Total SRAM used is 893,544 B (about 82.6 % of the 1,056 KB available). DTCM is
+at 79.03 %, RAM_D2B is at 96.87 % and RAM_D1 is at 89.98 %.
 
 This snapshot enables **PFM3, PreenSamp, DX7, 9W9, TB303, FMINI and BYOS** —
 every engine except JT8000. The engine list changes both RAM_D1 and RAM_D2
@@ -139,11 +139,10 @@ Largest symbols per region, from
 |---|---|
 | 18,900 | `synth` (contains `Timbre timbres_[6]` and 20 `Voice`) |
 | 8,196 | `sinTable` |
-| 8,192 ×2 | `squareTable`, `sawTable` |
 | 6,408 | `SynthEngineFactory::pfm3Engines_` (6 × PFM3 engine) |
-| 4,096 ×3 | `sinPosTable`, `sinOrZeroTable`, `sinSquareTable` |
-| 4,096 | `exp2_harm` |
+| 3,840 ×4 | `sawTable`, `squareTable`, `sinPosTable`, `sinOrZeroTable` (512 + 256 + 128 + 64 floats) |
 | 3,072 | `scalaFrequency` (6 × 128 floats) |
+| 2,048 | `sinSquareTable` (512 floats) |
 | 1,728 | `ep_in_sw_buf` (USB) |
 | 1,664 | `sequencer` |
 | 1,608 | `synthState` |
@@ -155,12 +154,12 @@ Largest symbols per region, from
 
 | Bytes | Symbol |
 |---|---|
-| 24,576 | `userWaveform` (6 × 1024 floats) |
+| 24,576 | `userWaveform` (6 × 1024 floats: 1016 for the seven levels) |
 | 8,192 ×2 | `exp2tab`, `sintab` |
 | 6,404 | `Pfm3Env::incTab` |
 | 4,100 | MSFA `lut` |
 
-**RAM_D1** — 471,252 B (build: PFM3, PreenSamp, DX7, 9W9, TB303, FMINI, BYOS)
+**RAM_D1** — 471,732 B (build: PFM3, PreenSamp, DX7, 9W9, TB303, FMINI, BYOS)
 
 | Bytes | Symbol |
 |---|---|
@@ -168,12 +167,11 @@ Largest symbols per region, from
 | 49,152 | `Timbre::delayBuffer` (FX2, 6 × 2048 floats) |
 | 45,192 | `drum909Kits_` (9W9, 47,904 since the 808 models, see [Engine buffers](#engine-buffers)) |
 | 28,676 | `FxBus::delay1Buffer` |
-| 28,512 | `tftForeground` |
-| 28,480 | `Preenfm3Engine::pfm3VoiceStates_` (20 × PFM3 voice state) |
-| 28,000 | `tftBackground` |
+| 28,960 | `Preenfm3Engine::pfm3VoiceStates_` (20 × PFM3 voice state) |
 | 23,956 | `FxBus::delay2Buffer` |
 | 20,320 | `dx7VoiceStates` |
-| 16,056 | `tft` (`FirmwareTftDisplay`) |
+| 16,616 | `tft` (`FirmwareTftDisplay`) |
+| 14,336 | `tftForeground` (28,512 at the time of the total above, which also had 28,000 for `tftBackground`, removed since) |
 | 8,192 | `Pfm3Lfo::invTab` |
 | 6,144 | `midiNoteScale` |
 | 5,472 | `Preenfm3Engine::pfm3Params_` |
@@ -209,7 +207,7 @@ with both engines has 572 B left in RAM_D2.
 
 | Bytes | Symbol |
 |---|---|
-| 8,192 | `storageBuffer` |
+| 8,192 | `storageBuffer` (loads and saves; also the FFT of PreenWave when it loads a WAV table) |
 | 3,840 | `dx7BankAlloc` |
 | 1,920 ×4 | `preenFMBankAlloc`, `preenFMMixerAlloc`, `preenFMSequenceAlloc`, `scalaScaleFileAlloc` |
 | 1,024 | `lineBuffer` |
@@ -230,8 +228,10 @@ with both engines has 572 B left in RAM_D2.
 | 688 | `FxBus::inputBuffer2` |
 
 **FLASH** — the six waveform tables also have a `const` copy in `.rodata`
-(36,868 B) as the load image for the DTCM buffers, together with the preset
-defaults and the code.
+(18,436 B) as the load image for the DTCM buffers, together with the preset
+defaults and the code. Only the first level of each shape is in flash:
+`buildWaveLevels()` computes the others at boot. `exp2_harm` (4,096 B) is read
+from flash.
 
 ## Engine buffers
 
@@ -246,8 +246,8 @@ JT8000 build for the JT8000 rows.
 
 | Engine | Biggest buffers | Bytes | Region |
 |---|---|---|---|
-| PFM3 | `pfm3VoiceStates_` (20 voices, shared), `Pfm3Lfo::invTab`, `pfm3Params_` | 42,144 | RAM_D1 |
-| PFM3 | six waveform tables (`sinTable`, `sawTable`, `squareTable`, `sinPosTable`, `sinOrZeroTable`, `sinSquareTable`, `exp2_harm`) | 40,964 | DTCM |
+| PFM3 | `pfm3VoiceStates_` (20 voices, shared), `Pfm3Lfo::invTab`, `pfm3Params_` | 42,624 | RAM_D1 |
+| PFM3 | six waveform tables (`sinTable`, `sawTable`, `squareTable`, `sinPosTable`, `sinOrZeroTable`, `sinSquareTable`) | 25,604 | DTCM |
 | PFM3 | `userWaveform` (6 × 1024 floats), `Pfm3Env::incTab` | 30,980 | ITCM |
 | DX7 | `dx7VoiceStates` (20 voices, shared) | 20,320 | RAM_D1 |
 | DX7 | `sintab`, `exp2tab`, `lut` (MSFA fixed tables) | 20,484 | ITCM |
@@ -315,7 +315,7 @@ region, so the current budget is visible in every build.
 
 ## Remaining tight spots
 
-- **DTCM (90.75 %)** holds the six waveform tables and the hot per-sample
+- **DTCM (79.03 %)** holds the six waveform tables and the hot per-sample
   state; ITCM has ~12 KB free for hot code and small tables.
 - **`Preenfm3Engine::pfm3VoiceStates_` lives in RAM_D1** (28,240 B for 20
   voices). Only `OscState::index`/`frequency` are touched per sample; the lines

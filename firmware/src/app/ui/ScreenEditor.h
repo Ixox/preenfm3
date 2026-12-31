@@ -68,11 +68,16 @@ public:
     void encoderTurnedWhileButtonPressed(int encoder, int ticks, int button);
     void buttonPressed(int button);
     void buttonLongPressed(int instrument, int button);
+    bool buttonHeld(int button);
+    void buttonReleased(int button);
+    void twoButtonsPressed(int button1, int button2);
     void newTimbre(int timbre);
 
     void refreshOscilloBG();
 
 private:
+    bool isWholeScreen() const;
+    void refreshWholeScreen(int& refreshStatus, int& endRefreshStatus);
     void drawMeter();
     void buttonPressedMenuPage(int button);
     // Generic "Info" popup (engine credits). Opened/closed only here.
@@ -95,6 +100,8 @@ private:
     uint8_t changedContext_[NUMBER_OF_ENCODERS];
 
     bool infoPopupVisible_ = false;
+    // The screen shows, or showed before leaving it, a whole-screen editor.
+    bool wholeScreenShown_ = false;
 };
 
 #endif

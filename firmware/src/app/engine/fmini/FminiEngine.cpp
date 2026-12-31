@@ -89,12 +89,18 @@ void FminiEngine::noteOn(char note, char velocity) {
     Voice* voice = timbre_->voices_[voiceToUse];
     voice->resetVoiceState();
     voice->note_ = (char)note;
+    voice->startFxGain();
     voice->playing_ = true;
     voice->released_ = false;
 
     fminiNoteOn(track_, voice->slot(), (int)note, (int)(velocity & 0x7f));
 
     timbre_->lastPlayedNote_ = voiceToUse;
+    if (note <= timbre_->lowerNote_ || timbre_->lowerNoteReleased_) {
+        timbre_->lowerNote_ = note;
+        timbre_->lowerNoteReleased_ = false;
+        timbre_->lowerNoteFrequency_ = diatonicScaleFrequency[(int)note];
+    }
 }
 
 void FminiEngine::releaseVoice(Voice* voice) {
@@ -105,6 +111,10 @@ void FminiEngine::releaseVoice(Voice* voice) {
 }
 
 void FminiEngine::noteOff(char note) {
+    if (note == timbre_->lowerNote_) {
+        timbre_->lowerNoteReleased_ = true;
+    }
+
     for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
         Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
         if (!voice->isPlaying() || voice->getNote() != note) {

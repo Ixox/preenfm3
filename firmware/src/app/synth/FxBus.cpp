@@ -136,7 +136,7 @@ void FxBus::init() {
     for (int s = 0; s < diffuserBufferLen4; s++) {
         diffuserBuffer4[s] = 0;
     }
-    setDefaultValue();
+    presetChanged(7); // MedWrm, the default of the mixer
 }
 
 void FxBus::setDefaultValue() {

@@ -44,14 +44,14 @@ public:
     void printPageHeader() override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     EditorSelectorKind selectorKind(int button) const override;
-    void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                            const struct EditorPageButton* page) override;
+    void readParamCell(int encoder, ParamCell& cell) override;
+    void paintParamCell(Canvas& canvas, int encoder, const ParamCell& cell) override;
     void preparePage() override;
-    void displayParamValueImpl(int encoder, bool changed) override;
-    TFT_COLOR themeValueColor(bool changed) const override;
+    TFT_COLOR changedColor() const override;
     void encoderTurned(int encoder, int ticks) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void slowTick() override;
+    void mainLoopTask() override;
     void encoderTurnedWhileButtonPressed(int encoder, int ticks, int button) override;
     void buttonPressed(int button) override;
     void buttonLongPressed(int instrument, int button) override;
@@ -68,11 +68,12 @@ private:
     void refreshOscillatorOperatorEnvelope();
     void refreshLfoOscillator();
     void refreshLfoEnv();
-    void queueStepSeqBg(bool full);
+    void showStepSeq(bool force);
     bool isInOperatorPage(uint8_t pageNumber) const;
     bool isInMatrixPage(uint8_t pageNumber) const;
     bool isInModulatorPage(uint8_t pageNumber);
 
+    uint32_t pictureMillis_ = 0;
     uint8_t imChangedCounter_[NUMBER_OF_ENCODERS];
     uint8_t mixChangedCounter_[NUMBER_OF_ENCODERS];
     uint8_t mixChangeOperatorNumber_[NUMBER_OF_ENCODERS];
@@ -84,8 +85,6 @@ private:
     void encoderTurnedFlat(int flatIndex, int ticks);
     void encoderTurnedCustomAction(EditorActionId action, int ticks);
     EditorParamInfo paramInfoFor(int encoder) const override;
-    void updateEncoderValueWithoutCursor(int encoderInRow, int element, const EditorParamInfo& info, float oldValue,
-                                        float newFloatValue) override;
 
     // Remember previous lfo freq value
     float lfoFreqPreviousValue_[5];

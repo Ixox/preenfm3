@@ -35,9 +35,7 @@ public:
     void displayEditorTitle() override;
     const TftLogo* getLogo() const override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
-    void printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                            const struct EditorPageButton* page) override;
-    void displayParamValueImpl(int encoder, bool changed) override;
+    void readParamCell(int encoder, ParamCell& cell) override;
     void encoderTurned(int encoder, int ticks) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void buttonPressed(int button) override;
@@ -53,6 +51,7 @@ public:
 
 private:
     Timbre* timbre();
+    void readActionCell(int action, ParamCell& cell);
     void clearWaveArea();
     void drawWaveColumn(int col);
     void drawWaveform();
@@ -110,7 +109,6 @@ private:
     float meterLevel_ = 0.0f;
     float heldPeak_ = 0.0f;
     uint32_t heldPeakMs_ = 0;
-    int lastMeterPixels_ = -1;
     int lastPeakText_ = 0;
     uint8_t recordScopeX_ = 0;
     bool recordScopeShown_ = false;

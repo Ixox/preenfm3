@@ -1,5 +1,6 @@
 #include "SynthHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -124,6 +125,10 @@ void SynthHarness::setMixerValue(int timbre, int valueType, float value) {
         old = instrument.compressorType;
         instrument.compressorType = (uint8_t)value;
         break;
+    case MIXER_VALUE_THRESHOLD:
+        old = instrument.thresholdDb;
+        instrument.thresholdDb = (int8_t)value;
+        break;
     default:
         fprintf(stderr, "SynthHarness::setMixerValue: value type %d is not handled\n", valueType);
         abort();
@@ -196,18 +201,20 @@ void SynthHarness::render(double ms) {
     }
 }
 
+static uint32_t heldNoteIndex(int timbre, int note);
+
 std::vector<SynthHarness::NoteStart> SynthHarness::recordNotes(int timbre, double ms) {
     std::vector<NoteStart> starts;
-    bool held[128];
+    uint32_t held[128];
     for (int n = 0; n < 128; n++) {
-        held[n] = isNoteHeld(timbre, n);
+        held[n] = heldNoteIndex(timbre, n);
     }
     const uint64_t begin = samples_;
     while ((samples_ - begin) * 1000.0 / kSampleRate < ms) {
         renderBlock();
         for (int n = 0; n < 128; n++) {
-            const bool now = isNoteHeld(timbre, n);
-            if (now && !held[n]) {
+            const uint32_t now = heldNoteIndex(timbre, n);
+            if (now > held[n]) {
                 NoteStart start = {(samples_ - begin) * 1000.0 / kSampleRate, n};
                 starts.push_back(start);
             }
@@ -279,14 +286,20 @@ int SynthHarness::heldVoices(int timbre) const {
     return count;
 }
 
-bool SynthHarness::isNoteHeld(int timbre, int note) const {
+// 0 when the note is not held. Goes up each time the note starts.
+static uint32_t heldNoteIndex(int timbre, int note) {
+    uint32_t index = 0;
     for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
         Voice& voice = (synth.*synthVoicesMember())[v];
         if (voice.isPlaying() && !voice.isReleased() && voice.getNote() == note && voice.getCurrentTimbre() == synth.getTimbre(timbre)) {
-            return true;
+            index = std::max(index, voice.getIndex() + 1);
         }
     }
-    return false;
+    return index;
+}
+
+bool SynthHarness::isNoteHeld(int timbre, int note) const {
+    return heldNoteIndex(timbre, note) != 0;
 }
 
 void SynthHarness::writeWav(const std::string& path) const {

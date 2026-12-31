@@ -454,3 +454,145 @@ TEST_CASE("steal: random playing with six PFM3 timbres") {
     playRandomly({SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3,
                   SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3});
 }
+
+// ---------------------------------------------------------------------------
+// CPU too high. The PC cannot measure it: the tests give the value.
+// ---------------------------------------------------------------------------
+
+static void cpuFor4Blocks(float percent) {
+    for (int i = 0; i < 4; i++) {
+        synth.protectCpu(percent);
+    }
+}
+
+static void playNotes(SynthHarness& h, int firstNote, int count, int channel) {
+    for (int i = 0; i < count; i++) {
+        h.noteOn(firstNote + i, 100, channel);
+        h.render(5);
+    }
+    h.render(20);
+}
+
+TEST_CASE("cpu: nothing stops at 90% or below") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 10);
+    playNotes(h, 40, 10, 1);
+    for (int i = 0; i < 20; i++) {
+        cpuFor4Blocks(90.0f);
+    }
+    // One block above 90% is not enough.
+    h.render(10);
+    synth.protectCpu(99.0f);
+    h.render(20);
+    CHECK(h.heldVoices(0) == 10);
+    CHECK(!synth.consumeNotesStopped());
+}
+
+TEST_CASE("cpu: the oldest notes stop") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 10);
+    playNotes(h, 40, 10, 1);
+    // 10% per note: two notes to come back under 85%.
+    synth.protectCpu(100.1f);
+    CHECK(synth.consumeNotesStopped());
+    CHECK(!synth.consumeNotesStopped());
+    CHECK(h.heldVoices(0) == 8);
+    CHECK(!h.isNoteHeld(0, 40));
+    CHECK(!h.isNoteHeld(0, 41));
+    // They fade in a few ms.
+    h.render(10);
+    CHECK(h.playingVoices() == 8);
+    CHECK(h.allFinite());
+}
+
+TEST_CASE("cpu: the average of 4 blocks counts") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 10);
+    playNotes(h, 40, 10, 1);
+    cpuFor4Blocks(0.0f);
+    h.render(20);
+    cpuFor4Blocks(95.0f);
+    cpuFor4Blocks(95.0f);
+    CHECK(h.heldVoices(0) < 10);
+    CHECK(h.heldVoices(0) >= 8);
+}
+
+TEST_CASE("cpu: released notes stop first") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 10);
+    playNotes(h, 40, 10, 1);
+    h.noteOff(47);
+    h.noteOff(48);
+    h.render(2);
+    REQUIRE(h.playingVoices() == 10);
+    synth.protectCpu(101.0f);
+    CHECK(h.heldVoices(0) == 8);
+    h.render(10);
+    CHECK(h.heldVoices(0) == 8);
+    CHECK(h.playingVoices() == 8);
+}
+
+TEST_CASE("cpu: notes already fading are not counted twice") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 10);
+    playNotes(h, 40, 10, 1);
+    synth.protectCpu(101.0f);
+    REQUIRE(h.heldVoices(0) == 8);
+    synth.protectCpu(101.0f);
+    synth.protectCpu(101.0f);
+    CHECK(h.heldVoices(0) == 8);
+}
+
+TEST_CASE("cpu: an instrument keeps its last note") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 4);
+    h.setEngine(1, SYNTH_ENGINE_PFM3, 10);
+    h.noteOn(30, 100, 1); // the oldest
+    h.render(5);
+    playNotes(h, 40, 6, 2);
+    for (int i = 0; i < 100; i++) {
+        synth.protectCpu(150.0f);
+        h.renderBlock();
+    }
+    CHECK(h.isNoteHeld(0, 30));
+    CHECK(h.isNoteHeld(1, 45)); // the newest
+    CHECK(h.heldVoices(1) == 1);
+}
+
+static void checkCpuMax(SynthEngineType type) {
+    SynthHarness h;
+    h.setEngine(0, type);
+    const int firstNote = type == SYNTH_ENGINE_DRUM909 ? 36 : 60;
+    for (int i = 0; i < 8; i++) {
+        h.noteOn(firstNote + i);
+        h.render(5);
+    }
+    h.render(20);
+    for (int i = 0; i < 100; i++) {
+        synth.protectCpu(150.0f);
+        h.renderBlock();
+    }
+    CHECK(h.heldVoices(0) == 1);
+    // The JT-8000 core ends its own release.
+    if (type != SYNTH_ENGINE_JT8000) {
+        CHECK(h.playingVoices() == 1);
+    }
+    CHECK(h.allFinite());
+    for (int i = 0; i < 8; i++) {
+        h.noteOff(firstNote + i);
+    }
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
+    // Still works.
+    h.clearAudio();
+    h.noteOn(firstNote);
+    h.render(100);
+    CHECK(h.isNoteHeld(0, firstNote));
+}
+
+#define X(ENUM, prefix, ClassName, id, folder)            \
+    TEST_CASE("cpu: too high with every engine - " #ENUM) { \
+        checkCpuMax(SYNTH_ENGINE_##ENUM);                 \
+    }
+#include PFM3_ENGINE_LIST_FILE
+#undef X

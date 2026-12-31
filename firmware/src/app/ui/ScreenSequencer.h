@@ -19,10 +19,10 @@
 #define SCREEN_SEQUENCER
 
 #include "Common.h"
+#include "FirmwareTftDisplay.h"
 #include "ScreenTypes.h"
 
 class SynthState;
-class TftDisplay;
 class Sequencer;
 union StepSeqValue;
 
@@ -57,7 +57,7 @@ class ScreenSequencer {
 public:
     ScreenSequencer();
 
-    void init(SynthState* synthState, TftDisplay* tft) {
+    void init(SynthState* synthState, FirmwareTftDisplay* tft) {
         synthState_ = synthState;
         tft_ = tft;
     }
@@ -133,8 +133,8 @@ public:
     }
 
     void twoButtonsPressed(int button1, int button2);
-    // Main loop, at every pass: the button held down, -1 = none.
-    void setHeldButton(int button);
+    bool buttonHeld(int button);
+    void buttonReleased(int button);
     // Steps or Edit held: the boxes show what the encoders do with it.
     bool showsActionBoxes() const {
         return actionBoxes_;
@@ -267,7 +267,7 @@ private:
     void changeBars(int instrument, int ticks);
     void actionWindow(int instrument, int& first, int& count) const;
 
-    TftDisplay* tft_;
+    FirmwareTftDisplay* tft_;
     SynthState* synthState_;
     uint8_t valueChangedCounter_[NUMBER_OF_ENCODERS];
     Sequencer* sequencer_;
@@ -326,9 +326,7 @@ private:
     int8_t actionAmount_;  // of the encoder being turned
     bool actionBoxes_;
     bool actionEdit_;      // Edit held: all the drums. Steps held: the selected one
-    int8_t heldButton_;
     uint8_t heldLabels_;   // on screen
-    uint32_t heldSince_;   // tick
     uint8_t popupY_;
     bool helpSecondPage_;
     uint32_t actionSeed_;

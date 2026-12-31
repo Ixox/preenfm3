@@ -26,7 +26,7 @@ static const char* const byosInfoLines[] = {
 };
 
 
-static const char* byosParamNames[] = {"PWM", "Attk", "Rel"};
+static const char* byosParamNames[] = {"PWM", "Attack", "Release"};
 
 // clang-format off
 static const struct EditorPageState byosOpState = {
@@ -99,26 +99,14 @@ static float getByosParamValue(const ByosParams* params, int paramId) {
 EditorByos::EditorByos() {
     theme_.backgroundColor = COLOR_PURPLE_DARK;
 
-    theme_.headerBackground = COLOR_PURPLE_DARK;
-    theme_.headerInstrumentColor = COLOR_WHITE;
-    theme_.headerPresetName = COLOR_WHITE;
-
     theme_.titleBackgroundColor = COLOR_PURPLE_DARK;;
     theme_.titleTextColor = COLOR_YELLOW;
 
     theme_.pageLabelBackground = COLOR_MAGENTA;
     theme_.pageLabelColor = COLOR_BLACK;
 
-    theme_.buttonBackground = COLOR_MAGENTA;
-    theme_.buttonBackgroundInactive = COLOR_MAGENTA_DARK;
-    theme_.buttonText = COLOR_YELLOW;
-    theme_.buttonTextInactive = COLOR_MAGENTA_LIGHT;
-    theme_.buttonIndicatorActive = COLOR_YELLOW;
-    theme_.buttonIndicatorInactive = COLOR_MAGENTA;
+    theme_.buttonColor = COLOR_MAGENTA;
 
-    theme_.paramNameColor = COLOR_PURPLE_LIGHT;
-    theme_.paramValueColor = COLOR_GREEN_LIGHT;
-    theme_.paramValueChangedColor = COLOR_GREEN;
 
     theme_.infoPopupTitle = COLOR_MAGENTA;
 
@@ -175,49 +163,16 @@ void EditorByos::drawEditorButton(int button, const struct EditorMenu* editMenu,
     drawEditorButtonDefault(button, editMenu, page);
 }
 
-void EditorByos::printParameterName(int button, const EditorSlot& slot, const struct EditorMenu* editMenu,
-                                    const struct EditorPageButton* page) {
-    (void)editMenu;
-    (void)page;
-
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(getTheme().paramNameColor);
-    setRowCursor(button, false);
-    if (slot.kind == EditorSlotKind::Param) {
-        tft_->print(byosParamNames[slot.id]);
-    } else {
-        tft_->print("     ");
-    }
-}
-
-void EditorByos::displayParamValueImpl(int encoder, bool changed) {
-    const TFT_COLOR color = themeValueColor(changed);
+void EditorByos::readParamCell(int encoder, ParamCell& cell) {
     const EditorSlot slot = slotForEncoder(encoder);
-
-    setRowCursor(encoder, true);
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(color);
-
     if (slot.kind != EditorSlotKind::Param) {
-        tft_->print("     ");
         return;
     }
 
-    ByosParams* params = (ByosParams*)timbre()->getPatchMemory();
-    switch (slot.id) {
-    case BYOS_PARAM_PWM:
-        tft_->printFloatWithSpace(params->pwm);
-        break;
-    case BYOS_PARAM_ATTACK:
-        tft_->printFloatWithSpace(params->attack);
-        break;
-    case BYOS_PARAM_RELEASE:
-        tft_->printFloatWithSpace(params->release);
-        break;
-    default:
-        tft_->print("     ");
-        break;
-    }
+    const float value = getByosParamValue((const ByosParams*)timbre()->getPatchMemory(), slot.id);
+    cell.setName(byosParamNames[slot.id]);
+    cell.setFloat(value);
+    cell.setRange(value, 0.0f, slot.id == BYOS_PARAM_PWM ? 1.0f : 5.0f);
 }
 
 void EditorByos::encoderTurned(int encoder, int ticks) {
@@ -249,26 +204,6 @@ void EditorByos::encoderTurned(int encoder, int ticks) {
     float newValue = clampf(oldValue + (float)ticks * step, minValue, maxValue);
     if (newValue != oldValue) {
         synthState_->propagateNewEngineParamValue(currentTimbre(), slot.id, 0, oldValue, newValue);
-    }
-}
-
-void EditorByos::newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) {
-    (void)refreshStatus;
-    (void)timbre;
-    (void)context;
-    (void)oldValue;
-    (void)newValue;
-
-    const struct EditorPageButton* page = currentPage();
-    if (page == nullptr) {
-        return;
-    }
-
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        const EditorSlot slot = page->states[getButtonState(page)]->slots[e];
-        if (slot.kind == EditorSlotKind::Param && (int)slot.id == paramId) {
-            displayParamValue(e);
-        }
     }
 }
 

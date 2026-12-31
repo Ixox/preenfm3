@@ -92,7 +92,7 @@ There is no NRPN map and no `midiPatchParam()` patch dump.
 
 The engine page uses the shared `EditorPageButton`/`EditorMenu`/
 `EditorPageState` structures and the `EditorEngine` helpers
-(`currentEditMenu()`, `currentPage()`, `slotForEncoder()`, `setRowCursor()`).
+(`currentEditMenu()`, `currentPage()`, `slotForEncoder()`), and fills the cells in `readParamCell()`.
 The engine parameters are read through `Timbre::getPatchMemory()` cast to
 `ByosParams*`.
 

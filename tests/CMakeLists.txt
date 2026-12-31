@@ -103,7 +103,6 @@ add_library(preenfm3_firmware STATIC
     ${ROOT}/third_party/mutable/midipal/note_stack.cpp
     ${ROOT}/third_party/fonts/font_large.c
     ${ROOT}/third_party/fonts/font_small.c
-    ${ROOT}/third_party/fonts/font_digit.c
     fakes/fake_hal.cpp
 )
 set_target_properties(preenfm3_firmware PROPERTIES CXX_EXTENSIONS ON)
@@ -139,6 +138,10 @@ file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/EngineList_host.def ENGINE_LINES REGEX 
 foreach(line IN LISTS ENGINE_LINES)
     string(REGEX REPLACE "^X\\(.*,[ ]*([a-z0-9]+)\\).*$" "\\1" folder "${line}")
     add_subdirectory(${FW}/engine/${folder} engine/${folder})
+    # Like firmware/CMakeLists.txt.
+    string(REGEX REPLACE "^X\\(([^,]*),.*$" "\\1" engine_enum "${line}")
+    string(STRIP "${engine_enum}" engine_enum)
+    target_compile_definitions(preenfm3_firmware PRIVATE ENGINE_ENABLED_${engine_enum})
 endforeach()
 add_subdirectory(${FW}/engine/common engine/common)
 if(ENABLE_SANITIZERS)
@@ -170,7 +173,8 @@ target_compile_options(test_harness PRIVATE ${PRE_ENFM3_OPT_FLAGS} -w)
 target_link_libraries(test_harness PUBLIC preenfm3_firmware)
 
 # Each test case runs in its own process: the synth is made of global objects.
-# The list is read from the program itself when ctest starts.
+# The list is read from the program itself when ctest starts. A comma separates two
+# names for doctest: it is escaped. A test that runs nothing fails.
 function(add_synth_tests name)
     add_executable(${name} test_main.cpp ${ARGN})
     target_link_libraries(${name} PRIVATE test_harness)
@@ -190,7 +194,9 @@ endif()
 string(REPLACE \"\\n\" \";\" lines \"\${output}\")
 foreach(line IN LISTS lines)
     if(NOT line STREQUAL \"\" AND NOT line MATCHES \"^(\\\\[doctest\\\\]|===)\")
-        add_test(\"\${line}\" \"${CMAKE_CURRENT_BINARY_DIR}/${name}\" \"--test-case=\${line}\" --no-intro)
+        string(REPLACE \",\" \"\\\\,\" filter \"\${line}\")
+        add_test(\"\${line}\" \"${CMAKE_CURRENT_BINARY_DIR}/${name}\" \"--test-case=\${filter}\" --no-intro)
+        set_tests_properties(\"\${line}\" PROPERTIES FAIL_REGULAR_EXPRESSION \"test cases: +0 \")
     endif()
 endforeach()
 ")
@@ -200,8 +206,10 @@ endfunction()
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/out)
 add_synth_tests(behaviour_tests
     behaviour/engines_test.cpp
+    behaviour/preenwave_test.cpp
     behaviour/voices_test.cpp
     behaviour/midi_test.cpp
+    behaviour/menu_test.cpp
     behaviour/arp_test.cpp
     behaviour/sequencer_test.cpp
     behaviour/drum_sequencer_test.cpp

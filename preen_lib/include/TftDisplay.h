@@ -45,7 +45,6 @@ enum {
     TFT_STANDARD_LAST_ACTION = TFT_WAITCYCLE,
     TFT_HIGHLIGHT_ALGO_FEEDBACK,
     TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK,
-    TFT_DRAW_OSCILLO_BACKGROUND_WAVEFORM,
     TFT_DRAW_LOGO
 };
 
@@ -102,6 +101,7 @@ enum TFT_COLOR {
 
     // Blue
     COLOR_BLUE_VERY_DARK,
+    COLOR_BLUE_EDGE, // last line of a COLOR_BLUE_VERY_DARK box
     COLOR_BLUE_DARK,
     COLOR_BLUE,
     COLOR_BLUE_LIGHT,
@@ -109,6 +109,12 @@ enum TFT_COLOR {
     COLOR_STEEL_BLUE_LIGHT,
     COLOR_STEEL_BLUE,
     COLOR_STEEL_BLUE_DARK,
+
+    // Blues of the preenfm3 logo
+    COLOR_LOGO_BLUE,
+    COLOR_LOGO_BLUE_LIGHT,
+    COLOR_LOGO_BLUE_DARK,
+    COLOR_LOGO_BLUE_VERY_DARK,
 
     // Purple
     COLOR_PURPLE_DARK,
@@ -133,7 +139,31 @@ enum TFT_COLOR {
     COLOR_INSTRUMENT_5,
     COLOR_INSTRUMENT_6,
 
+    // Darker shades of the colour of the buttons, see setButtonColor()
+    COLOR_BUTTON,
+    COLOR_BUTTON_SELECTED,
+    COLOR_BUTTON_LINE,
+    COLOR_BUTTON_DOT,
+    COLOR_BUTTON_DOT_CURRENT,
+
     NUMBER_OF_TFT_COLORS
+};
+
+// The six buttons at the bottom of the screen.
+#define TFT_BUTTON_X(button) (((button) % 3) * 81)
+#define TFT_BUTTON_Y(button) (268 + ((button) / 3) * 27)
+#define TFT_BUTTON_WIDTH     78
+#define TFT_BUTTON_HEIGHT    25
+
+enum ButtonType {
+    BUTTON_TYPE_EMPTY = 0,
+    // Thin border
+    BUTTON_TYPE_ACTION,
+    // An action or a page that is not available now
+    BUTTON_TYPE_DISABLED,
+    // Opens a page: coloured line on top.
+    BUTTON_TYPE_TAB,
+    BUTTON_TYPE_TAB_SELECTED
 };
 
 enum TFTActionType { clear, charAt };
@@ -160,15 +190,18 @@ struct TFTAction {
     };
 };
 
+// The bar and the line under it.
+#define TFT_HEADER_HEIGHT     21
+#define TFT_HEADER_BAR_HEIGHT 19
+
 #define OSCILLO_WIDTH      160
 #define OSCILLO_MAX_WIDTH  200
-#define OSCILLO_MAX_HEIGHT 100
-// Two periods, so the displayed trace never has to wrap inside the buffer.
-#define OSCILLO_BUFFER_SIZE 2048
-// Stored frames for the phosphor trail (1 = no trail; max 5 with trailAlpha).
-#define OSCILLO_TRAIL_FRAMES 3
-// Fill baseline in Y units. 0 = centre line, 49 = lowest visible row.
-#define OSCILLO_FILL_BASELINE_Y 49
+#define OSCILLO_MAX_HEIGHT 106
+// Longest period of the trace, in samples.
+#define OSCILLO_MAX_PERIOD 1024
+// Two periods, so the displayed trace never has to wrap inside the buffer, and
+// one audio block for the interpolation after the last sample.
+#define OSCILLO_BUFFER_SIZE (2 * OSCILLO_MAX_PERIOD + 32)
 
 // Level meters span 0 dBFS down to -METER_DB_RANGE dB, whatever their width.
 #define METER_DB_RANGE 60
@@ -225,16 +258,16 @@ public:
     void print(float f);
     void setDirtyArea(uint16_t y, uint16_t height);
 
-    void drawButton(const char* label, uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, uint8_t numberOfStates, uint8_t activeState,
-                    TFT_COLOR background = COLOR_BLUE_DARK, TFT_COLOR textColor = COLOR_WHITE, TFT_COLOR textColorInactive = COLOR_GRAY,
-                    TFT_COLOR indicatorActive = COLOR_WHITE, TFT_COLOR indicatorInactive = COLOR_GRAY);
-    void drawSimpleButton(const char* label, uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, TFT_COLOR color, TFT_COLOR background);
-    void drawSimpleBorderButton(const char* label, uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, TFT_COLOR color,
-                                TFT_COLOR background);
-    void drawButtonBiState(uint16_t y, uint8_t dyLine2, uint8_t buttonNumber, uint8_t currentSelection, uint8_t nulmberOfSelection,
-                           uint8_t buttonState, int8_t baseNumber, TFT_COLOR background = COLOR_BLUE_DARK,
-                           TFT_COLOR textColor = COLOR_WHITE, TFT_COLOR textColorInactive = COLOR_GRAY,
-                           TFT_COLOR indicatorActive = COLOR_WHITE, TFT_COLOR indicatorInactive = COLOR_GRAY, bool filled = true);
+    // The bar at the top of a page, in the colors of its buttons. Texts can then be
+    // printed on it, from 2 pixels under the top.
+    void drawHeader(TFT_COLOR color);
+    // `color` is the one of the page, the others are made from it. A tab with
+    // several states has one dot for each: `state` is the current one, also when
+    // the tab is not selected. `textColor` is for the actions.
+    void drawButton(uint8_t button, ButtonType type, const char* label, TFT_COLOR color, uint8_t numberOfStates = 0, uint8_t state = 0,
+                    TFT_COLOR textColor = COLOR_WHITE);
+    // Two numbers in one button. The one opened by the button is `first` + `state`.
+    void drawButtonPair(uint8_t button, uint8_t first, uint8_t last, uint8_t selected, uint8_t state, TFT_COLOR color);
 
     void clear(TFT_COLOR color = COLOR_BLACK);
     void clearMixerValues();
@@ -246,14 +279,20 @@ public:
 
     // Oscillo
     void oscilloRrefresh();
-    void oscilloDrawTrace();
     void oscilloNewLowerFrequency(float lf);
     void oscilloRecord32Samples(float* samples);
     void setOscilloPosition(uint8_t x, uint8_t y);
     void setOscilloSize(uint8_t w, uint8_t h);
     void setOscilloTraceColor(TFT_COLOR color);
+    // Colour of the shape, envelope or LFO. The background is made from it.
+    void setOscilloPictureColor(TFT_COLOR color) {
+        oscilloPictureColor_ = color;
+    }
     void setOscilloEnabled(bool enabled);
     void setAlgoPosition(uint8_t x, uint8_t y);
+    void setAlgoColor(TFT_COLOR color) {
+        algoColor_ = color;
+    }
 
     void drawAlgoTable(const uint8_t* algoTable);
     void drawLogo(const TftLogo* logo);
@@ -296,18 +335,22 @@ public:
         bHasJustBeenCleared_ = false;
     }
 
-    void drawLevelMetter(uint16_t x, uint16_t y, uint16_t width, uint16_t height, const MeterColors& colors, float volume, bool isComp,
-                         float gr, float thresholdDb, bool vertical = false);
-
 protected:
-    int8_t oscilloYValue_[OSCILLO_MAX_WIDTH];
-    int8_t oscilloSmoothedY_[OSCILLO_MAX_WIDTH];
-    int8_t oscilloHistory_[OSCILLO_TRAIL_FRAMES][OSCILLO_MAX_WIDTH];
-    uint8_t oscilloHistoryIndex_;
+    // Lowest and highest place of the trace in each column, in pixels above the
+    // middle line.
+    float oscilloLow_[OSCILLO_MAX_WIDTH];
+    float oscilloHigh_[OSCILLO_MAX_WIDTH];
     bool oscilloSmoothedValid_;
-    uint8_t* bgOscillo_;
+    bool oscilloEnabled_ = false;
+    uint8_t oscilloX_ = 0;
+    uint8_t oscilloY_ = 160;
     uint8_t oscilloW_ = OSCILLO_WIDTH;
-    uint8_t oscilloH_ = OSCILLO_MAX_HEIGHT;
+    uint8_t oscilloH_ = 100;
+    TFT_COLOR oscilloTraceColor_ = COLOR_CYAN_LIGHT;
+    TFT_COLOR oscilloPictureColor_ = COLOR_CYAN;
+    uint8_t algoX_ = 160;
+    uint8_t algoY_ = 160;
+    TFT_COLOR algoColor_ = COLOR_BLUE_LIGHT;
     RingBuffer<TFTAction, TFTACTION_BUFFER_SIZE> tftActions_;
     TFTAction currentAction_;
     uint8_t currentActionStep_;
@@ -316,48 +359,32 @@ protected:
     TftAlgo* tftAlgo_;
 
 private:
-    void oscilloBgDrawOperatorShape(float* waveForm, int size);
-    void oscilloBgDrawEnvelope();
-    void oscilloBgDrawLfo();
-    void oscilloFillWithRand(int randtype);
-    void oscilloBgDrawLine(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t color);
-
+    float oscilloMatch(float start) const;
+    float oscilloFindStart() const;
     void processActionStep();
-    void drawOscilloBorder();
     void markRows(uint16_t y0, uint16_t y1);
     void clearRows(uint16_t y0, uint16_t y1);
     void markAllDirty();
     bool anyDirty() const;
     bool findNextDirtyRun(uint16_t startRow, uint16_t& y0, uint16_t& y1) const;
 
-    uint32_t lastOscilloSaturateTic_;
-    bool oscilloEnabled_ = false;
     uint8_t* fgBigChars_;
     uint8_t* fgSmallChars_;
-    uint8_t* fgOscillo_;
-    uint8_t* fgAlgo_;
-    uint8_t oscilloX_ = 0;
-    uint8_t oscilloY_ = 160;
-    TFT_COLOR oscilloTraceColor_ = COLOR_CYAN_LIGHT;
-    uint8_t algoX_ = 160;
-    uint8_t algoY_ = 160;
     uint8_t cursorX_;
     uint16_t cursorY_;
-    bool fgAlgoDirty_;
 
     float oscilloSamplePeriod_;
     float oscilloLowerFrequency_;
     float oscilloSampleInc_;
-    //	float oscilloSampleReadPtr;
     int oscilloDataWritePtr_;
-    float oscilloPhaseIndex_;
-    uint32_t oscilloPhaseIndexToUse_;
     float olscilloYScale_;
 
     float oscilloFullPeriodSampl_[OSCILLO_BUFFER_SIZE];
+    void setButtonColor(TFT_COLOR color);
+
     uint8_t charBackgroundColor_, charColor_;
+    TFT_COLOR buttonColor_;
     uint8_t* bgCharAlpha_;
-    uint8_t* bgAlgo_;
 
     // TFT refresh
     bool tftRefreshing_;

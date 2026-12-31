@@ -99,6 +99,8 @@ public:
     // Clipping warning: a centred popup naming the timbre that clips. `timbre`
     // is 0-based; the popup shows it 1-based like the rest of the UI.
     void showClipping(int timbre);
+    // Same popup, when notes were stopped because the CPU was too high.
+    void showCpuMax();
 
 private:
     FirmwareTftDisplay* tft_;
@@ -116,8 +118,10 @@ private:
     volatile int noteOnCounter_[NUMBER_OF_TIMBRES];
     void drawNoteMarker(int timbre, bool lit);
 
-    // Clipping popup: slow ticks left before erasing, and the timbre it names
-    // (-1 = no popup on screen).
+    void drawWarning(const char* title, const char* text);
+
+    // Warning popup: slow ticks left before erasing, and the timbre it names
+    // (-1 = no popup on screen, NUMBER_OF_TIMBRES = CPU warning).
     uint8_t clippingTicks_;
     int clippingTimbre_;
 
