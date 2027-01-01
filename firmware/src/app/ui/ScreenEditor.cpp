@@ -174,6 +174,7 @@ void ScreenEditor::newTimbre(int timbre) {
         tft_->setOscilloSize(theme.oscilloW, theme.oscilloH);
         tft_->setOscilloTraceColor(theme.oscilloTraceColor);
         tft_->setOscilloPictureColor(theme.buttonColor);
+        tft_->setOscilloColors(theme.oscilloColors, theme.backgroundColor);
         tft_->setAlgoPosition(theme.algoX, theme.algoY);
         tft_->setAlgoColor(theme.algoColor);
         editor->newTimbre();
@@ -222,6 +223,7 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
     tft_->setOscilloSize(engineEditor->getTheme().oscilloW, engineEditor->getTheme().oscilloH);
     tft_->setOscilloTraceColor(engineEditor->getTheme().oscilloTraceColor);
     tft_->setOscilloPictureColor(engineEditor->getTheme().buttonColor);
+    tft_->setOscilloColors(engineEditor->getTheme().oscilloColors, engineEditor->getTheme().backgroundColor);
     tft_->setAlgoPosition(engineEditor->getTheme().algoX, engineEditor->getTheme().algoY);
     tft_->setAlgoColor(engineEditor->getTheme().algoColor);
 

@@ -23,6 +23,7 @@
 #include "SynthState.h"
 #include "Voice.h"
 #include "VoicePool.h"
+#include "engine/common/AudioLock.h"
 #include "engine/pfm3/Preenfm3Engine.h"
 #include <math.h>
 #include <string.h>
@@ -438,8 +439,19 @@ void Timbre::setEngine(SynthEngineType engine) {
         return;
     }
     stopPlayingNow();
-    engine_ = engine;
-    engineImpl_ = SynthEngineFactory::get(engine_, timbreNumber_);
+    {
+        AudioLock lock;
+        // Again, for a note played since then: its voice has the memory of the old engine.
+        stopPlayingNow();
+        // Same thing for a voice of another timbre that waits for this one.
+        for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
+            if (voices_[v] != nullptr && voices_[v]->getPendingTimbre() == this) {
+                voices_[v]->getCurrentTimbre()->killVoice(voices_[v]);
+            }
+        }
+        engine_ = engine;
+        engineImpl_ = SynthEngineFactory::get(engine_, timbreNumber_);
+    }
 
     // The new engine must not inherit the previous one's timbre-wide settings.
     resetSharedSettings();
@@ -530,6 +542,7 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
 }
 
 void Timbre::noteOn(char note, char velocity) {
+    AudioLock lock;
     if (sharedParams().engineArp1.clock && !engineImpl_->usesOwnArpeggiator()) {
         arpeggiatorNoteOn(note, velocity);
     } else {
@@ -538,6 +551,7 @@ void Timbre::noteOn(char note, char velocity) {
 }
 
 void Timbre::noteOff(char note) {
+    AudioLock lock;
     if (sharedParams().engineArp1.clock && !engineImpl_->usesOwnArpeggiator()) {
         arpeggiatorNoteOff(note);
     } else {
@@ -573,13 +587,16 @@ void Timbre::numberOfVoicesChanged(uint8_t newNumberOfVoices) {
 
 void Timbre::trimActiveVoices(int count) {
     while ((int)numberOfVoices_ > count) {
+        AudioLock lock;
+        if ((int)numberOfVoices_ <= count) {
+            break;
+        }
         int n = voiceNumber_[(int)numberOfVoices_ - 1];
         engineImpl_->killVoice(voices_[n]);
-        clearMpeMapping(n);
+        removeActiveVoice(n);
         if (voicePool_ != nullptr) {
             voicePool_->release(n);
         }
-        numberOfVoices_ -= 1.0f;
     }
 }
 
@@ -590,20 +607,17 @@ void Timbre::removeActiveVoice(int voiceIndex) {
             voiceNumber_[k] = voiceNumber_[count - 1];
             numberOfVoices_ = (float)(count - 1);
             clearMpeMapping(voiceIndex);
+            // The last played voice is always one of this timbre.
+            if (lastPlayedNote_ == voiceIndex) {
+                lastPlayedNote_ = (count > 1) ? voiceNumber_[0] : 0;
+            }
             return;
         }
     }
 }
 
 void Timbre::clearActiveVoices() {
-    for (int k = 0; k < (int)numberOfVoices_; k++) {
-        int n = voiceNumber_[k];
-        engineImpl_->killVoice(voices_[n]);
-        if (voicePool_ != nullptr) {
-            voicePool_->release(n);
-        }
-    }
-    numberOfVoices_ = 0.0f;
+    trimActiveVoices(0);
     for (int c = 0; c < 16; c++) {
         mpeChannelVoice_[c] = -1;
     }
@@ -611,12 +625,16 @@ void Timbre::clearActiveVoices() {
 
 bool Timbre::ensureActiveVoices(int count) {
     while ((int)numberOfVoices_ < count) {
+        AudioLock lock;
         int n = voicePool_->findFree(voices_);
         if (n == -1 || voicePool_->owner(n) != -1) {
             return false;
         }
         voicePool_->claim(n, timbreNumber_);
         engineImpl_->bindVoice(voices_[n]);
+        if ((int)numberOfVoices_ == 0) {
+            lastPlayedNote_ = (int8_t)n;
+        }
         voiceNumber_[(int)numberOfVoices_] = n;
         numberOfVoices_ += 1.0f;
     }
@@ -663,6 +681,9 @@ int Timbre::allocateVoice(int note) {
             if (voicePool_->owner(n) == -1) {
                 voicePool_->claim(n, timbreNumber_);
                 engineImpl_->bindVoice(voices_[n]);
+                if (count == 0) {
+                    lastPlayedNote_ = (int8_t)n;
+                }
                 voiceNumber_[count] = n;
                 numberOfVoices_ = (float)(count + 1);
                 return n;
@@ -711,6 +732,9 @@ int Timbre::reuseVoice(int voiceIndex) {
         }
         voicePool_->claim(voiceIndex, timbreNumber_);
         engineImpl_->bindVoice(voice);
+        if ((int)numberOfVoices_ == 0) {
+            lastPlayedNote_ = (int8_t)voiceIndex;
+        }
         voiceNumber_[(int)numberOfVoices_] = voiceIndex;
         numberOfVoices_ += 1.0f;
         return voiceIndex;
@@ -733,18 +757,7 @@ bool Timbre::adoptVoice(Voice* voice, int voiceIndex) {
 }
 
 void Timbre::dropVoice(int voiceIndex) {
-    int count = (int)numberOfVoices_;
-    for (int k = 0; k < count; k++) {
-        if (voiceNumber_[k] == voiceIndex) {
-            voiceNumber_[k] = voiceNumber_[count - 1];
-            numberOfVoices_ = (float)(count - 1);
-            clearMpeMapping(voiceIndex);
-            if (lastPlayedNote_ == voiceIndex) {
-                lastPlayedNote_ = (count > 1) ? voiceNumber_[0] : 0;
-            }
-            return;
-        }
-    }
+    removeActiveVoice(voiceIndex);
 }
 
 int Timbre::countPendingVoices() const {
@@ -758,6 +771,7 @@ int Timbre::countPendingVoices() const {
 }
 
 void Timbre::allNoteOff() {
+    AudioLock lock;
     for (int k = 0; k < (int)numberOfVoices_; k++) {
         Voice* voice = voices_[voiceNumber_[k]];
         if (voice->isPlaying() && !voice->isReleased()) {
@@ -773,6 +787,7 @@ void Timbre::allNoteOff() {
 }
 
 void Timbre::allNoteOffQuick() {
+    AudioLock lock;
     for (int k = 0; k < (int)numberOfVoices_; k++) {
         Voice* voice = voices_[voiceNumber_[k]];
         if (voice->isPlaying()) {
@@ -782,6 +797,7 @@ void Timbre::allNoteOffQuick() {
 }
 
 void Timbre::allSoundOff() {
+    AudioLock lock;
     for (int k = 0; k < (int)numberOfVoices_; k++) {
         engineImpl_->killVoice(voices_[voiceNumber_[k]]);
     }
@@ -813,16 +829,7 @@ void Timbre::completeVoiceTransfer(Voice* voice, int poolIndex, VoicePool* pool)
 }
 
 void Timbre::stopPlayingNow() {
-    for (int k = 0; k < (int)numberOfVoices_; k++) {
-        int n = voiceNumber_[k];
-        if (n != -1) {
-            engineImpl_->killVoice(voices_[n]);
-            if (voicePool_ != nullptr) {
-                voicePool_->release(n);
-            }
-        }
-    }
-    numberOfVoices_ = 0.0f;
+    trimActiveVoices(0);
     for (int c = 0; c < 16; c++) {
         mpeChannelVoice_[c] = -1;
     }

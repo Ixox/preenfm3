@@ -56,9 +56,9 @@ struct AlgoLink {
 // WIDTH x HEIGHT. FirmwareTftDisplay draws it. Operators go from 1 to 6.
 class TftAlgo {
 public:
-    static const int WIDTH = 80;
+    static const int WIDTH = 66;
     static const int HEIGHT = 100;
-    static const int OPERATOR_SIZE = 18;
+    static const int OPERATOR_SIZE = 16;
 
     TftAlgo();
     virtual ~TftAlgo();

@@ -10,6 +10,7 @@
 #include "Tb303Engine.h"
 
 #include <math.h>
+#include <new>
 #include <string.h>
 
 #include "PersistenceMagic.h"
@@ -17,6 +18,10 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
+#include "engine/common/EnginePlaces.h"
+
+static Tb303Synth tb303Synths_[TB303_SYNTHS] __attribute__((section(".ram_d1")));
+static EnginePlaces<Tb303Engine, TB303_SYNTHS> tb303Places_;
 
 // MIDI CC map (GM2/MPE conventions, same as the schwung-303 plugin).
 enum Tb303ControlChange {
@@ -41,7 +46,7 @@ static float clamp01(float v) {
 }
 
 Tb303Engine::Tb303Engine()
-    : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), carrier_(nullptr), decayMin_(200.0), decayMax_(2000.0) {
+    : timbre_(nullptr), synthState_(nullptr), timbreNumber_(0), synth_(nullptr), carrier_(nullptr), decayMin_(200.0), decayMax_(2000.0) {
     memset(&params_, 0, sizeof(params_));
 }
 
@@ -51,9 +56,35 @@ void Tb303Engine::init(Timbre* timbre, SynthState* synthState) {
     timbreNumber_ = timbre->getTimbreNumber();
     carrier_ = nullptr;
 
-    engine_.setSampleRate(PREENFM_FREQUENCY);
-    drive_.prepare((double)PREENFM_FREQUENCY);
+    synth_ = nullptr;
+    tb303Places_.release(this);
     initNewPreset();
+}
+
+bool Tb303Engine::isSelected() const {
+    return synthState_->mixerState_.instrumentState_[timbreNumber_].engine == SYNTH_ENGINE_TB303;
+}
+
+void Tb303Engine::placeLost() {
+    synth_ = nullptr;
+    __DMB();
+}
+
+// Without a free synth, the instrument is silent.
+void Tb303Engine::takeSynth() {
+    if (timbre_->getEngine() != SYNTH_ENGINE_TB303) {
+        return;
+    }
+    bool isNew;
+    const int place = tb303Places_.take(this, isNew);
+    if (!isNew) {
+        return;
+    }
+    Tb303Synth* synth = new (&tb303Synths_[place]) Tb303Synth();
+    synth->engine.setSampleRate(PREENFM_FREQUENCY);
+    synth->drive.prepare((double)PREENFM_FREQUENCY);
+    __DMB();
+    synth_ = synth;
 }
 
 void Tb303Engine::initNewPreset() {
@@ -74,7 +105,7 @@ void Tb303Engine::initNewPreset() {
     params_.driveModel = 0.0f;
     params_.drive = 0.0f;
     params_.driveMix = 1.0f;
-    params_.oversampling = 1.0f; // 2x
+    params_.oversampling = 0.0f; // Off
     afterNewParamsLoad();
 }
 
@@ -131,6 +162,7 @@ void Tb303Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom, in
 }
 
 void Tb303Engine::afterNewParamsLoad() {
+    takeSynth();
     applyAllParams();
 }
 
@@ -138,49 +170,52 @@ void Tb303Engine::applyDevilMods() {
     if (params_.devil >= 0.5f) {
         decayMin_ = 30.0;
         decayMax_ = 3000.0;
-        engine_.setAmpDecay(linToLin(params_.normalDecay, 0.0, 1.0, 30.0, 3000.0));
-        engine_.setAccentDecay(linToLin(params_.accentDecay, 0.0, 1.0, 30.0, 3000.0));
-        engine_.setFeedbackHighpass(linToExp(params_.feedbackHpf, 0.0, 1.0, 350.0, 100.0));
-        engine_.setNormalAttack(linToExp(params_.softAttack, 0.0, 1.0, 0.3, 3000.0));
-        engine_.setSlideTime(linToLin(params_.slideTime, 0.0, 1.0, 2.0, 360.0));
+        synth_->engine.setAmpDecay(linToLin(params_.normalDecay, 0.0, 1.0, 30.0, 3000.0));
+        synth_->engine.setAccentDecay(linToLin(params_.accentDecay, 0.0, 1.0, 30.0, 3000.0));
+        synth_->engine.setFeedbackHighpass(linToExp(params_.feedbackHpf, 0.0, 1.0, 350.0, 100.0));
+        synth_->engine.setNormalAttack(linToExp(params_.softAttack, 0.0, 1.0, 0.3, 3000.0));
+        synth_->engine.setSlideTime(linToLin(params_.slideTime, 0.0, 1.0, 2.0, 360.0));
     } else {
         decayMin_ = 200.0;
         decayMax_ = 2000.0;
-        engine_.setAmpDecay(1230.0);
-        engine_.setAccentDecay(200.0);
-        engine_.setFeedbackHighpass(150.0);
-        engine_.setNormalAttack(3.0);
-        engine_.setSlideTime(60.0);
+        synth_->engine.setAmpDecay(1230.0);
+        synth_->engine.setAccentDecay(200.0);
+        synth_->engine.setFeedbackHighpass(150.0);
+        synth_->engine.setNormalAttack(3.0);
+        synth_->engine.setSlideTime(60.0);
     }
     // Decay range may have changed.
-    engine_.setDecay(linToExp(params_.decay, 0.0, 1.0, decayMin_, decayMax_));
+    synth_->engine.setDecay(linToExp(params_.decay, 0.0, 1.0, decayMin_, decayMax_));
 }
 
 void Tb303Engine::applyParam(int paramId) {
+    if (synth_ == nullptr) {
+        return;
+    }
     switch (paramId) {
     case TB303_CUTOFF:
-        engine_.setCutoff(linToExp(clamp01(params_.cutoff), 0.0, 1.0, 314.0, 2394.0));
+        synth_->engine.setCutoff(linToExp(clamp01(params_.cutoff), 0.0, 1.0, 314.0, 2394.0));
         break;
     case TB303_RESONANCE:
-        engine_.setResonance(linToLin(clamp01(params_.resonance), 0.0, 1.0, 0.0, 100.0));
+        synth_->engine.setResonance(linToLin(clamp01(params_.resonance), 0.0, 1.0, 0.0, 100.0));
         break;
     case TB303_ENV_MOD:
-        engine_.setEnvMod(linToLin(clamp01(params_.envMod), 0.0, 1.0, 0.0, 100.0));
+        synth_->engine.setEnvMod(linToLin(clamp01(params_.envMod), 0.0, 1.0, 0.0, 100.0));
         break;
     case TB303_DECAY:
-        engine_.setDecay(linToExp(clamp01(params_.decay), 0.0, 1.0, decayMin_, decayMax_));
+        synth_->engine.setDecay(linToExp(clamp01(params_.decay), 0.0, 1.0, decayMin_, decayMax_));
         break;
     case TB303_ACCENT:
-        engine_.setAccent(linToLin(clamp01(params_.accent), 0.0, 1.0, 0.0, 100.0));
+        synth_->engine.setAccent(linToLin(clamp01(params_.accent), 0.0, 1.0, 0.0, 100.0));
         break;
     case TB303_VOLUME:
-        engine_.setVolume(linToLin(clamp01(params_.volume), 0.0, 1.0, -60.0, 0.0));
+        synth_->engine.setVolume(linToLin(clamp01(params_.volume), 0.0, 1.0, -60.0, 0.0));
         break;
     case TB303_WAVEFORM:
-        engine_.setWaveform(params_.waveform >= 0.5f ? 1.0 : 0.0);
+        synth_->engine.setWaveform(params_.waveform >= 0.5f ? 1.0 : 0.0);
         break;
     case TB303_TUNING:
-        engine_.setTuning(linToLin(clamp01(params_.tuning), 0.0, 1.0, 400.0, 480.0));
+        synth_->engine.setTuning(linToLin(clamp01(params_.tuning), 0.0, 1.0, 400.0, 480.0));
         break;
     case TB303_DEVIL:
     case TB303_NORMAL_DECAY:
@@ -191,14 +226,14 @@ void Tb303Engine::applyParam(int paramId) {
         applyDevilMods();
         break;
     case TB303_DRIVE_MODEL:
-        drive_.set_model(params_.driveModel >= 0.5f ? 1 : 0);
+        synth_->drive.set_model(params_.driveModel >= 0.5f ? 1 : 0);
         break;
     case TB303_DRIVE:
     case TB303_DRIVE_MIX:
         // Read at render time.
         break;
     case TB303_OVERSAMPLING:
-        engine_.setOversampling(params_.oversampling < 0.5f ? 1 : (params_.oversampling < 1.5f ? 2 : 4));
+        synth_->engine.setOversampling(params_.oversampling < 0.5f ? 1 : (params_.oversampling < 1.5f ? 2 : 4));
         break;
     default:
         break;
@@ -219,7 +254,7 @@ void Tb303Engine::bindVoice(Voice* voice) {
 }
 
 void Tb303Engine::noteOn(char note, char velocity) {
-    if (timbre_->maxVoices_ == 0) {
+    if (timbre_->maxVoices_ == 0 || synth_ == nullptr) {
         return;
     }
     const int voiceIndex = timbre_->allocateVoice(note & 0x7f);
@@ -232,7 +267,7 @@ void Tb303Engine::noteOn(char note, char velocity) {
     carrier_->playing_ = true;
     carrier_->released_ = false;
 
-    engine_.noteOn(note & 0x7f, velocity & 0x7f, 0.0);
+    synth_->engine.noteOn(note & 0x7f, velocity & 0x7f, 0.0);
 
     if ((note & 0x7f) <= timbre_->lowerNote_ || timbre_->lowerNoteReleased_) {
         timbre_->lowerNote_ = note & 0x7f;
@@ -246,12 +281,16 @@ void Tb303Engine::noteOff(char note) {
         timbre_->lowerNoteReleased_ = true;
     }
 
-    engine_.noteOn(note & 0x7f, 0, 0.0);
+    if (synth_ != nullptr) {
+        synth_->engine.noteOn(note & 0x7f, 0, 0.0);
+    }
 }
 
 void Tb303Engine::killVoice(Voice* voice) {
     if (voice == carrier_) {
-        engine_.allNotesOff();
+        if (synth_ != nullptr) {
+            synth_->engine.allNotesOff();
+        }
         carrier_ = nullptr;
     }
     voice->playing_ = false;
@@ -261,8 +300,8 @@ void Tb303Engine::killVoice(Voice* voice) {
 }
 
 void Tb303Engine::noteOffVoice(Voice* voice) {
-    if (voice == carrier_) {
-        engine_.allNotesOff();
+    if (voice == carrier_ && synth_ != nullptr) {
+        synth_->engine.allNotesOff();
         voice->released_ = true;
     }
 }
@@ -272,17 +311,17 @@ void Tb303Engine::noteOffVoiceQuick(Voice* voice) {
 }
 
 uint8_t Tb303Engine::voicesNextBlock() {
-    if (carrier_ == nullptr || !carrier_->isPlaying()) {
+    if (synth_ == nullptr || carrier_ == nullptr || !carrier_->isPlaying()) {
         return 0;
     }
 
     float buf[BLOCK_SIZE];
     for (int i = 0; i < BLOCK_SIZE; i++) {
-        buf[i] = (float)engine_.getSample();
+        buf[i] = (float)synth_->engine.getSample();
     }
 
     if (params_.drive > 0.0f && params_.driveMix > 0.0f) {
-        drive_.process(buf, BLOCK_SIZE, params_.drive, params_.driveMix);
+        synth_->drive.process(buf, BLOCK_SIZE, params_.drive, params_.driveMix);
     }
 
     float* out = carrier_->getSampleBlock();
@@ -295,7 +334,7 @@ uint8_t Tb303Engine::voicesNextBlock() {
     carrier_->fxAfterBlock(0.0f, 0.0f, 0.0f);
 
     // The drive rings long after the oscillator has stopped: cutting it there clicks.
-    bool silent = engine_.isIdle();
+    bool silent = synth_->engine.isIdle();
     for (int i = 0; silent && i < BLOCK_SIZE; i++) {
         silent = fabsf(buf[i]) < 0.0001f;
     }

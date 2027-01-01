@@ -35,7 +35,6 @@
 
 EditorPfm3::EditorPfm3() {
     for (int i = 0; i < NUMBER_OF_ENCODERS; i++) {
-        imChangedCounter_[i] = 0;
         mixChangedCounter_[i] = 0;
         mixChangeOperatorNumber_[i] = 0;
     }
@@ -55,17 +54,17 @@ EditorPfm3::EditorPfm3() {
     theme_.algoColor = COLOR_LOGO_BLUE;
     theme_.oscilloTraceColor = COLOR_LOGO_BLUE_LIGHT;
 
-    theme_.oscilloX = 4;
+    theme_.oscilloX = 3;
     theme_.oscilloY = 156;
     theme_.oscilloW = 136;
     theme_.oscilloH = 106;
 
-    theme_.algoX = 140;
+    theme_.algoX = 146;
     theme_.algoY = 156;
 
     theme_.meterVertical = true;
-    theme_.meterRect.x = 222; // 240 - (16 + 2);
-    theme_.meterRect.y = 156;
+    theme_.meterRect.x = 221;
+    theme_.meterRect.y = 159;
     theme_.meterRect.w = 16;
     theme_.meterRect.h = 100;
     theme_.meterColors = {COLOR_LOGO_BLUE, COLOR_YELLOW, COLOR_RED};
@@ -629,6 +628,34 @@ const char* EditorPfm3::getTitleText() const {
     return "preenfm3";
 }
 
+// The amount of the links of the algorithm, from the IM of the preset. Most are
+// between 0 and 2, which takes most of the blue range; 8 to 16 is the red range.
+static void showImLevels(FirmwareTftDisplay* tft, Pfm3Preset* preset) {
+    uint8_t levels[6][6] = {};
+    const int algo = (int)preset->engine1.algo;
+    const float* im = (const float*)&preset->engineIm1;
+    for (int e = 0; e < 6; e++) {
+        const struct ModulationIndex link = EditorPfm3Algo::modulationIndex[algo][e];
+        if (link.source == 0) {
+            continue;
+        }
+        const float value = fminf(fmaxf(im[e * 2], 0.0f), 16.0f);
+        int level = 0;
+        if (e == 5) {
+            // Feedback stops at 1: blue up to 0.5, then towards red.
+            level = value > 0.0f ? 1 + (int)(fminf(value, 1.0f) * 254.0f) : 0;
+        } else if (value > 8.0f) {
+            level = 128 + (int)((value - 8.0f) * 127.0f / 8.0f);
+        } else if (value > 2.0f) {
+            level = 115 + (int)((value - 2.0f) * 13.0f / 6.0f);
+        } else if (value > 0.0f) {
+            level = 1 + (int)(sqrtf(value / 2.0f) * 114.0f);
+        }
+        levels[link.source - 1][link.destination - 1] = (uint8_t)level;
+    }
+    tft->setAlgoLinkLevels(levels);
+}
+
 const TftLogo* EditorPfm3::getLogo() const {
 #ifdef IMAGE_PFM3
     return &pfm3Logo;
@@ -697,21 +724,16 @@ void EditorPfm3::newEngineParamValue(int& refreshStatus, int timbre, int paramId
 
             if (block == (uint8_t)Pfm3Block::Engine1 && field == 0) {
                 checkOperatorNumber();
+                showImLevels(tft_, pfm3Preset());
                 tft_->drawAlgoTable(EditorPfm3Algo::table(newValue));
             } else if (block == (uint8_t)Pfm3Block::EnvTime || block == (uint8_t)Pfm3Block::EnvLevel ||
                        block == (uint8_t)Pfm3Block::EnvCurve) {
                 refreshOscillatorOperatorEnvelope();
             } else if (block == (uint8_t)Pfm3Block::Mod) {
+                showImLevels(tft_, pfm3Preset());
                 if (cell.isEmpty() || !cell.isAvailable()) {
                     return;
                 }
-                struct ModulationIndex im = EditorPfm3Algo::modulationIndex[(int)pfm3Preset()->engine1.algo][encoder];
-                if (im.source != im.destination) {
-                    tft_->highlightIM(encoder, im.source, im.destination);
-                } else {
-                    tft_->highlightFeedback(encoder, im.source, im.destination);
-                }
-                imChangedCounter_[encoder] = 4;
             } else if (block == (uint8_t)Pfm3Block::OscMix) {
                 if (cell.isEmpty() || !cell.isAvailable()) {
                     return;
@@ -847,7 +869,11 @@ void EditorPfm3::readParamCell(int encoder, ParamCell& cell) {
         }
     }
 
-    const float value = ((float*)pfm3Preset())[flatIndex];
+    float value = ((float*)pfm3Preset())[flatIndex];
+    if (block == Pfm3Block::Mod && element == 5 && field == 0) {
+        // The engine clamps the feedback to 1.
+        value = fminf(value, 1.0f);
+    }
     readValue(info, value, cell);
 
     const OscillatorParams& osc = (&pfm3Preset()->osc1)[element];
@@ -950,6 +976,8 @@ void EditorPfm3::applyEngineTicks(uint16_t flatIndex, int ticks) {
     float maxValue = full->desc.max;
     if (pfm3ParamBlockOf(pid) == (uint8_t)Pfm3Block::LfoOsc && pfm3ParamFieldOf(pid) == 1) {
         maxValue = LFO_FREQ_MAX + 0.9f;
+    } else if (pid == pfm3Param(Pfm3Block::Mod, 5, 0)) {
+        maxValue = 1.0f;
     }
 
     float value = ((float*)pfm3Preset())[flatIndex];
@@ -1061,6 +1089,7 @@ EditorParamInfo EditorPfm3::paramInfoFor(int encoder) const {
 }
 
 void EditorPfm3::drawAlgorithm() {
+    showImLevels(tft_, pfm3Preset());
     tft_->drawAlgoTable(EditorPfm3Algo::table(pfm3Preset()->engine1.algo));
 }
 
@@ -1136,17 +1165,6 @@ void EditorPfm3::preparePage() {
 
 void EditorPfm3::slowTick() {
     for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        if (imChangedCounter_[e] > 0) {
-            imChangedCounter_[e]--;
-            if (imChangedCounter_[e] == 0) {
-                struct ModulationIndex im = EditorPfm3Algo::modulationIndex[(int)pfm3Preset()->engine1.algo][e];
-                if (im.source != im.destination) {
-                    tft_->eraseHighlightIM(e, im.source, im.destination);
-                } else {
-                    tft_->eraseHighlightFeedback(e, im.source, im.destination);
-                }
-            }
-        }
         if (mixChangedCounter_[e] > 0) {
             mixChangedCounter_[e]--;
             if (mixChangedCounter_[e] == 0) {
@@ -1154,6 +1172,8 @@ void EditorPfm3::slowTick() {
             }
         }
     }
+    // Changes that have no cell on this page, from MIDI for example
+    showImLevels(tft_, pfm3Preset());
     EditorParamPage::slowTick();
 }
 

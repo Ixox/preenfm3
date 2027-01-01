@@ -59,15 +59,32 @@ public:
             (oscState->mainFrequency * (matrix->getDestination(destFreq_) + matrix->getDestination(ALL_OSC_FREQ)) * .1f);
     }
 
-    // Once per block, before any sample: picks the level that suits the
-    // frequency of the note and keeps the phase when the table changes.
-    inline const struct WaveTable* selectWaveTable(struct OscState* oscState, float expHarm) {
+    // Once per block, before any sample: picks the table of the operator and
+    // keeps the phase when it changes.
+    // The frequency is the note with its ratio and pitch bend; the matrix and the
+    // FM do not count. The first table is used up to a limit, then each octave
+    // above takes the next one, with half the harmonics:
+    //   shape           first table up to   harmonics kept
+    //   saw, square     299 Hz              80, 40, 20, 10, 5, 2
+    //   sin zero, pos   1198 Hz             all, 10, 5, 2
+    //   user 1 to 6     187 Hz              all (128), 64, 32, 16, 8, 4, 2
+    // A modulator saw or square never has more than 20 harmonics (the others
+    // alias in FM): its first table is the 20 one, used up to 1198 Hz.
+    // Sine, sin square, noise and off have a single table.
+    inline const struct WaveTable* selectWaveTable(struct OscState* oscState, float expHarm, bool modulator) {
         const int shape = (int)oscillator_->shape;
         const struct WaveTable* waveTable = &waveTables[shape];
         const struct WaveLevels& levels = waveLevels[shape];
         const float frequency = fabsf(oscState->mainFrequency * expHarm);
         float maxFrequency = levels.maxFrequency;
-        for (int l = 0; l < levels.count && frequency > maxFrequency; l++) {
+        int firstLevel = 0;
+        if (modulator && (shape == OSC_SHAPE_SAW || shape == OSC_SHAPE_SQUARE)) {
+            // The 20 harmonics level, two steps down.
+            waveTable = &levels.tables[1];
+            maxFrequency *= 4.0f;
+            firstLevel = 2;
+        }
+        for (int l = firstLevel; l < levels.count && frequency > maxFrequency; l++) {
             waveTable = &levels.tables[l];
             maxFrequency *= 2.0f;
         }
@@ -188,6 +205,7 @@ public:
 
         float localLastValue0 = lastValue[0];
         float localLastValue1 = lastValue[1];
+        float prevValue = lastValue[3];
 
         // Optimisation to avoid multiple freqMultiplier in the loop
         float localEnvM = env * freqMultiplier;
@@ -199,7 +217,9 @@ public:
             iIndex &= max;
             fIndex += iIndex;
 
-            float newValue = readTable(wave, max, fIndex + localLastValue0 * phaseModulationAmplitude);
+            // Average of the last two outputs: a single one oscillates (noise) at high feedback
+            float newValue = readTable(wave, max, fIndex + (localLastValue0 + prevValue) * .5f * phaseModulationAmplitude);
+            prevValue = localLastValue0;
             // Get rid of DC offset
             localLastValue0 = newValue - localLastValue1 + .99525f * localLastValue0;
             localLastValue1 = newValue;
@@ -209,6 +229,7 @@ public:
         }
         lastValue[0] = localLastValue0;
         lastValue[1] = localLastValue1;
+        lastValue[3] = prevValue;
 
         // update env
         env += envInc * 32;

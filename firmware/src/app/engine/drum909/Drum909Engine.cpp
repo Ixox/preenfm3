@@ -14,8 +14,10 @@
 #include "DrumStep.h"
 #include "PersistenceMagic.h"
 #include "RandomTools.h"
+#include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
+#include "engine/common/EnginePlaces.h"
 
 extern "C" {
 #include "drum909.h"
@@ -28,8 +30,9 @@ static_assert(DRUM909_CONTEXT_808 == DR_KIT + 1, "Drum909Params contexts out of 
 // ALIGNED_PATCH_SIZE (1024) minus the 5-byte magic.
 static_assert(sizeof(Drum909Params) + 16 + sizeof(TimbreSharedParams) <= 1024 - 5, "Drum909 storage blob exceeds the preset payload");
 
-// One kit per timbre, off DTCMRAM (which is tight).
-static drum909_t drum909Kits_[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
+// Off DTCMRAM (which is tight).
+static drum909_t drum909Kits_[DRUM909_KITS] __attribute__((section(".ram_d1")));
+static EnginePlaces<Drum909Engine, DRUM909_KITS> drum909Places_;
 
 // Standard GM drum map; unknown notes are ignored.
 static int gmNoteToDrum(int note) {
@@ -129,11 +132,36 @@ void Drum909Engine::init(Timbre* timbre, SynthState* synthState) {
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
     carrier_ = nullptr;
-    kit_ = &drum909Kits_[timbreNumber_];
+    kit_ = nullptr;
+    drum909Places_.release(this);
 
-    drum909_init(kit_);
     initNewPreset();
     resetResampler();
+}
+
+bool Drum909Engine::isSelected() const {
+    return synthState_->mixerState_.instrumentState_[timbreNumber_].engine == SYNTH_ENGINE_DRUM909;
+}
+
+void Drum909Engine::placeLost() {
+    kit_ = nullptr;
+    __DMB();
+}
+
+// Without a free kit, the instrument is silent.
+void Drum909Engine::takeKit() {
+    if (timbre_->getEngine() != SYNTH_ENGINE_DRUM909) {
+        return;
+    }
+    bool isNew;
+    const int place = drum909Places_.take(this, isNew);
+    if (!isNew) {
+        return;
+    }
+    drum909_init(&drum909Kits_[place]);
+    resetResampler();
+    __DMB();
+    kit_ = &drum909Kits_[place];
 }
 
 void Drum909Engine::resetResampler() {
@@ -269,6 +297,7 @@ void Drum909Engine::randomizePreset(int operatorRandom, int envelopeTypeRandom, 
 }
 
 void Drum909Engine::afterNewParamsLoad() {
+    takeKit();
     applyParams();
 }
 
@@ -280,7 +309,7 @@ void Drum909Engine::bindVoice(Voice* voice) {
     voice->released_ = false;
 
     // A re-claim after a steal starts from a clean kit and resampler.
-    if (reClaim) {
+    if (reClaim && kit_ != nullptr) {
         drum909_init(kit_);
         applyParams();
         resetResampler();
@@ -361,7 +390,7 @@ int Drum909Engine::getDrumOfNote(uint8_t note) const {
 
 void Drum909Engine::noteOn(char note, char velocity) {
     const int drum = getDrumOfNote(note & 0x7f);
-    if (drum < 0 || timbre_->maxVoices_ == 0) {
+    if (drum < 0 || timbre_->maxVoices_ == 0 || kit_ == nullptr) {
         return;
     }
 
@@ -386,9 +415,11 @@ void Drum909Engine::noteOff(char note) {
 void Drum909Engine::killVoice(Voice* voice) {
     if (voice == carrier_) {
         carrier_ = nullptr;
-        drum909_init(kit_);
-        applyParams();
-        resetResampler();
+        if (kit_ != nullptr) {
+            drum909_init(kit_);
+            applyParams();
+            resetResampler();
+        }
     }
     voice->playing_ = false;
     voice->released_ = false;
@@ -407,6 +438,9 @@ void Drum909Engine::noteOffVoiceQuick(Voice* voice) {
 
 uint8_t Drum909Engine::voicesNextBlock() {
     reverbSend_ = false;
+    if (kit_ == nullptr) {
+        return 0;
+    }
     for (int drum = 0; drum < DR_NUM; drum++) {
         reverbSend_ |= kit_->send_rev[drum] > 0.0f;
     }
@@ -501,14 +535,20 @@ void Drum909Engine::engineParamChanged(int paramId, int context, float oldValue,
     if (context == DRUM909_CONTEXT_MODEL) {
         // The sound that plays goes on, the next hit has the new model.
         params_.model[paramId] = (uint8_t)value;
-        kit_->model[paramId] = (uint8_t)value;
+        if (kit_ != nullptr) {
+            kit_->model[paramId] = (uint8_t)value;
+        }
     } else if (context >= DRUM909_CONTEXT_808) {
         const int drum = context - DRUM909_CONTEXT_808;
         params_.pots808[drum][paramId] = (uint8_t)value;
-        drum808_set(&kit_->k808, drum909_808(drum), paramId, value);
+        if (kit_ != nullptr) {
+            drum808_set(&kit_->k808, drum909_808(drum), paramId, value);
+        }
     } else {
         params_.pots[context][paramId] = (uint8_t)value;
-        drum909_set(kit_, context, paramId, value);
+        if (kit_ != nullptr) {
+            drum909_set(kit_, context, paramId, value);
+        }
     }
 }
 

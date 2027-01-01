@@ -118,8 +118,12 @@ Rules:
   no limit. Set it to `1` when the engine owns a unique runtime (one core, one
   shared FX bus): the mixer then skips it once a timbre uses it, a loaded mixer
   demotes the extra timbres, and loading a preset of that engine on another
-  timbre is refused. Current values: JT8000 `1`, TB303 `2`, PreenSamp `4`
-  (its voice pool), everything else `0`.
+  timbre is refused. Current values: JT8000 `1`, 909 `2`, TB303 `2`, PreenSamp
+  `4` (its voice pool), everything else `0`. When each timbre needs a big memory,
+  reserve only `maxInstances` of them and use `EnginePlaces` in
+  [EnginePlaces.h](../firmware/src/app/engine/common/EnginePlaces.h), as
+  `Drum909Engine::takeKit()` does in
+  [Drum909Engine.cpp](../firmware/src/app/engine/drum909/Drum909Engine.cpp).
 - Both fields also drive the default mixer (no `mix.dfl`, or a newly created
   bank): each timbre takes the first engine, in `EngineList.def` order, that
   still has an instance left and, for a shared-pool engine, voices left in the
@@ -201,8 +205,26 @@ Most other `SynthEngine` methods have default no-op implementations and can be
 ignored until needed (`setParamValue`, `serializePfm3Preset`, `loadDx7Patch`,
 MIDI clock, LFO helpers, ...).
 
-Per-voice state: keep one static array indexed by `voice->slot()` and bind it
-from `bindVoice()`, like `Pfm3VoiceState` / the DX7 voice state.
+Per-voice state: the engines share one memory slot per voice, in
+[VoiceMemory.h](../firmware/src/app/engine/common/VoiceMemory.h). Do not add a static
+array.
+
+- `bindVoice()` calls `takeVoiceMemory(voice->slot(), SYNTH_ENGINE_...)` first. It returns
+  true when another engine had the voice: the slot is then filled with 0. If the state
+  has a constructor or virtual methods, build it there with a placement `new`, as
+  `dx7VoiceBind()` does in
+  [Dx7Engine.cpp](../firmware/src/app/engine/msfa/Dx7Engine.cpp).
+- `voiceMemory<MyVoiceState>(voice->slot())` gives the state.
+- The slot has the size of the largest engine of the build. If yours is larger, a
+  `static_assert` stops the build: change `VOICE_MEMORY_SIZE`.
+- Only use the slots of the voices of the timbre. After `killVoice()` the voice can go to
+  another engine. Do not clear all the slots in `init()`.
+- Notes are played in the audio interrupt, which can give a voice to another engine at any
+  time. Code of the main loop that changes voices (a parameter, a loaded preset) needs an
+  `AudioLock` ([AudioLock.h](../firmware/src/app/engine/common/AudioLock.h)),
+  taken again for each voice when the work is long, as
+  `Dx7SynthEngine::afterNewParamsLoad()` does in
+  [Dx7SynthEngine.cpp](../firmware/src/app/engine/msfa/Dx7SynthEngine.cpp).
 
 The engine owns its own parameter state. `Timbre` only owns
 `TimbreSharedParams` (arp, FX1/FX2, preset name); it never touches
@@ -352,6 +374,11 @@ Add `EditorNewEngine` and implement the required `EditorEngine` methods
   [setButtonColor()](../preen_lib/src/display/TftDisplay.cpp#L1199) makes the darker shades
   of the backgrounds, lines and dots from it. The header of the editor uses them too.
   `algoColor` is the colour of the operators, for an engine that draws an algorithm.
+  `oscilloColors` (`OscilloColors`) gives the colours of the oscilloscope box, the same
+  for all engines by default: `panel` for the inside of the box, 5% of `buttonColor` by
+  default, `panelBorder` for its border with 4x4 round corners, then the picture, the envelope points and the live sound behind a picture, each
+  a palette colour and a brightness in percent. `oscilloTraceColor` is the live sound when
+  it is shown alone, filled down to the middle line.
 - `getEngineMenu(page)` → menu for each engine page, or `nullptr`
 - `init(parent, synthState, tft)` → must call `parent->insertEditor(this)`
 - `drawEditorButton()`

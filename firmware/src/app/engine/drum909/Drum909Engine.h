@@ -18,6 +18,9 @@ constexpr uint32_t DRUM909_PRESET_MAGIC_V2 = 0x44393042; // "D90B"
 
 struct drum909;
 
+// Instruments that can use the 909 at the same time, one kit each.
+#define DRUM909_KITS 2
+
 /*
  * 9W9 TR-909 drum engine, with 808 models.
  *
@@ -88,11 +91,16 @@ public:
     bool loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) override;
 
 private:
+    template <class Engine, int PLACES> friend class EnginePlaces;
+
     // At most 30 samples left when a chunk is added.
     static const int kResampleRing = 64;
     static const int kResampleMask = 63;
     static const int kResampleChunk = 32;
 
+    bool isSelected() const;
+    void placeLost();
+    void takeKit();
     void applyParams();
     void setDefaults();
     void clampParams();
@@ -103,7 +111,7 @@ private:
     int timbreNumber_;
     Drum909Params params_;
     Voice* carrier_;
-    struct drum909* kit_;
+    struct drum909* kit_; // nullptr when the instrument has none
 
     // 44.1 kHz 909 -> PREENFM_FREQUENCY resampler state.
     float ringL_[kResampleRing];

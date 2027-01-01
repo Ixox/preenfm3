@@ -74,7 +74,6 @@ private:
     bool isInModulatorPage(uint8_t pageNumber);
 
     uint32_t pictureMillis_ = 0;
-    uint8_t imChangedCounter_[NUMBER_OF_ENCODERS];
     uint8_t mixChangedCounter_[NUMBER_OF_ENCODERS];
     uint8_t mixChangeOperatorNumber_[NUMBER_OF_ENCODERS];
     bool multipleEdition_;

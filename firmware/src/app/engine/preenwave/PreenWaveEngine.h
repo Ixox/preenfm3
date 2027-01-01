@@ -163,7 +163,6 @@ private:
     static const int kMaxHeld = 16;
     HeldNote held_[kMaxHeld];
     int heldCount_;
-    static PreenWaveVoice voiceStates_[MAX_NUMBER_OF_VOICES];
 
     // What the budget must know of each voice, by slot.
     struct VoiceUse {

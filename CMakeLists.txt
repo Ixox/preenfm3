@@ -235,6 +235,7 @@ add_custom_target(prod
     # JT-8000 and PreenSamp fill RAM_D2 above the default 95% budget.
     COMMAND ${PROD_CONFIGURE} -B "${PROD_DIR}/full"
         -DPRE_ENFM3_ENGINE_LIST=EngineList_prod.def -DPRE_ENFM3_MEMORY_THRESHOLD=100
+        -DPRE_ENFM3_PREENWAVE_LITE=ON
     COMMAND ${CMAKE_COMMAND} --build "${PROD_DIR}/full" ${PROD_BUILD}
     COMMAND ${PROD_CONFIGURE} -B "${PROD_DIR}/small"
         -DPRE_ENFM3_SMALL=ON -DPRE_ENFM3_ENGINE_LIST=EngineList_small.def

@@ -17,10 +17,14 @@
 #include "Pfm3PresetIO.h"
 #include "Pfm3StorageBlob.h"
 #include "RandomTools.h"
+#include "EditorPfm3Algo.h"
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
 #include "VoicePool.h"
+#include "engine/common/AudioLock.h"
+#include "engine/common/VoiceMemory.h"
+#include <new>
 
 extern volatile bool gPfm3ParamTablesValid;
 
@@ -46,22 +50,8 @@ float Preenfm3Engine::glidePhaseInc[13] = {1.0f / 2.0f,   1.0f / 5.0f,    1.0f /
 
 float Preenfm3Engine::mpeBitchBend[6] = {0.0f, 480.0f, 360.0f, 240.0f, 120.0f, 0.0f};
 
-Pfm3VoiceState Preenfm3Engine::pfm3VoiceStates_[MAX_NUMBER_OF_VOICES] __attribute__((section(".ram_d1")));
-
-Pfm3VoiceState& Preenfm3Engine::voiceState(int slot) {
-    return pfm3VoiceStates_[slot];
-}
-
 Pfm3VoiceState& Preenfm3Engine::pfm3State(Voice* voice) {
-    return pfm3VoiceStates_[voice->slot()];
-}
-
-void Preenfm3Engine::initVoiceState(int slot) {
-    Pfm3VoiceState& state = pfm3VoiceStates_[slot];
-    state.freqAi = state.freqAo = 0.0f;
-    state.freqBi = state.freqBo = 0.0f;
-    state.freqHarm = 1.0f;
-    state.targetFreqHarm = 0.0f;
+    return voiceMemory<Pfm3VoiceState>(voice->slot());
 }
 
 const float Preenfm3Engine::unisonPhase[MAX_UNISON_VOICES] = {.37f, .11f, .495f, .53f, .03f, .19f, .89f};
@@ -89,10 +79,6 @@ void Preenfm3Engine::init(Timbre* timbre, SynthState* synthState) {
     refreshContext();
     if (timbreNumber_ == 0) {
         validateParamTables();
-    }
-
-    for (int slot = 0; slot < MAX_NUMBER_OF_VOICES; slot++) {
-        initVoiceState(slot);
     }
 }
 
@@ -129,7 +115,11 @@ void Preenfm3Engine::afterNewParamsLoad() {
         env_[e].applyCurves();
     }
 
-    for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
+    for (int k = 0; k < MAX_NUMBER_OF_VOICES; k++) {
+        AudioLock lock;
+        if (k >= (int)timbre_->numberOfVoices_) {
+            break;
+        }
         afterParamsLoadVoice(timbre_->voices_[timbre_->voiceNumber_[k]]);
     }
 
@@ -337,6 +327,10 @@ void Preenfm3Engine::preenNoteOnUpdateMatrix(int voiceToUse, int note, int veloc
 }
 
 void Preenfm3Engine::bindVoiceState(Voice* voice) {
+    if (takeVoiceMemory(voice->slot(), SYNTH_ENGINE_PFM3)) {
+        Pfm3VoiceState* state = new (&pfm3State(voice)) Pfm3VoiceState();
+        state->freqHarm = 1.0f;
+    }
     resetPfm3VoiceState(voice);
     voice->currentTimbre_ = timbre_;
     Pfm3VoiceState& state = pfm3State(voice);
@@ -454,12 +448,21 @@ void Preenfm3Engine::noteOnVoiceWithoutPop(Voice* voice, short newNote, float ne
         voice->holdedByPedal_ = false;
 
         Pfm3VoiceState& state = pfm3State(voice);
-        env_[0].noteOffQuick(&state.envState1_);
-        env_[1].noteOffQuick(&state.envState2_);
-        env_[2].noteOffQuick(&state.envState3_);
-        env_[3].noteOffQuick(&state.envState4_);
-        env_[4].noteOffQuick(&state.envState5_);
-        env_[5].noteOffQuick(&state.envState6_);
+        if (unlikely(voice->pendingTimbre_ != nullptr)) {
+            env_[0].noteOffQuickNoLoop(&state.envState1_);
+            env_[1].noteOffQuickNoLoop(&state.envState2_);
+            env_[2].noteOffQuickNoLoop(&state.envState3_);
+            env_[3].noteOffQuickNoLoop(&state.envState4_);
+            env_[4].noteOffQuickNoLoop(&state.envState5_);
+            env_[5].noteOffQuickNoLoop(&state.envState6_);
+        } else {
+            env_[0].noteOffQuick(&state.envState1_);
+            env_[1].noteOffQuick(&state.envState2_);
+            env_[2].noteOffQuick(&state.envState3_);
+            env_[3].noteOffQuick(&state.envState4_);
+            env_[4].noteOffQuick(&state.envState5_);
+            env_[5].noteOffQuick(&state.envState6_);
+        }
         pfm3State(voice).newNotePlayed = false;
     }
 }
@@ -508,6 +511,7 @@ void Preenfm3Engine::noteOnVoice(Voice* voice, short newNote, float newNoteFrequ
     state.fdbLastValue[0] = 0.0f;
     state.fdbLastValue[1] = 0.0f;
     state.fdbLastValue[2] = 0.0f;
+    state.fdbLastValue[3] = 0.0f;
 
     state.velIm1 = params.engineIm1.modulationIndexVelo1 * (float)velocity * .0078125f;
     state.velIm2 = params.engineIm1.modulationIndexVelo2 * (float)velocity * .0078125f;
@@ -995,13 +999,19 @@ void Preenfm3Engine::renderVoice(Voice* voice) {
         pfm3State_.freqHarm = (exp2_harm[index] * (1.0f - fp) + exp2_harm[index + 1] * fp);
     }
 
+    // Operators that are heard: the algorithm table starts with its (MIX, operator) pairs.
+    uint32_t carriers = 0;
+    for (const uint8_t* entry = EditorPfm3Algo::table((int)pfm3Params().engine1.algo); entry[0] == MIX; entry += 2) {
+        carriers |= 1u << (entry[1] - 1);
+    }
+
     // Once per block; getNextSample() runs per sample.
-    const WaveTable* waveTable1 = osc_[0].selectWaveTable(&pfm3State_.oscState1_, pfm3State_.freqHarm);
-    const WaveTable* waveTable2 = osc_[1].selectWaveTable(&pfm3State_.oscState2_, pfm3State_.freqHarm);
-    const WaveTable* waveTable3 = osc_[2].selectWaveTable(&pfm3State_.oscState3_, pfm3State_.freqHarm);
-    const WaveTable* waveTable4 = osc_[3].selectWaveTable(&pfm3State_.oscState4_, pfm3State_.freqHarm);
-    const WaveTable* waveTable5 = osc_[4].selectWaveTable(&pfm3State_.oscState5_, pfm3State_.freqHarm);
-    const WaveTable* waveTable6 = osc_[5].selectWaveTable(&pfm3State_.oscState6_, pfm3State_.freqHarm);
+    const WaveTable* waveTable1 = osc_[0].selectWaveTable(&pfm3State_.oscState1_, pfm3State_.freqHarm, (carriers & 1) == 0);
+    const WaveTable* waveTable2 = osc_[1].selectWaveTable(&pfm3State_.oscState2_, pfm3State_.freqHarm, (carriers & 2) == 0);
+    const WaveTable* waveTable3 = osc_[2].selectWaveTable(&pfm3State_.oscState3_, pfm3State_.freqHarm, (carriers & 4) == 0);
+    const WaveTable* waveTable4 = osc_[3].selectWaveTable(&pfm3State_.oscState4_, pfm3State_.freqHarm, (carriers & 8) == 0);
+    const WaveTable* waveTable5 = osc_[4].selectWaveTable(&pfm3State_.oscState5_, pfm3State_.freqHarm, (carriers & 16) == 0);
+    const WaveTable* waveTable6 = osc_[5].selectWaveTable(&pfm3State_.oscState6_, pfm3State_.freqHarm, (carriers & 32) == 0);
 
     switch ((int)pfm3Params().engine1.algo) {
 
@@ -4492,7 +4502,7 @@ void Preenfm3Engine::glide() {
             }
         }
     } else {
-        if (timbre_->voiceNumber_[0] != -1 && pfm3State(timbre_->voices_[timbre_->voiceNumber_[0]]).gliding) {
+        if ((int)timbre_->numberOfVoices_ > 0 && pfm3State(timbre_->voices_[timbre_->voiceNumber_[0]]).gliding) {
             glideVoice(timbre_->voices_[timbre_->voiceNumber_[0]]);
         }
     }
@@ -4531,6 +4541,7 @@ void Preenfm3Engine::gateFx() {
 }
 
 void Preenfm3Engine::setMatrixSource(SourceEnum source, float value) {
+    AudioLock lock;
     for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
         pfm3State(timbre_->voices_[timbre_->voiceNumber_[k]]).matrix.setSource(source, value);
     }
@@ -4545,6 +4556,7 @@ void Preenfm3Engine::setMatrixSourceMPE(uint8_t channel, SourceEnum source, floa
 }
 
 void Preenfm3Engine::resetMatrixDestination(float oldValue) {
+    AudioLock lock;
     for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
         pfm3State(timbre_->voices_[timbre_->voiceNumber_[k]]).matrix.resetDestination(oldValue);
     }
@@ -4718,6 +4730,7 @@ void Preenfm3Engine::updateVoiceMatrix(Voice* voice, int note, int velocity) {
 }
 
 void Preenfm3Engine::lfoValueChange(int paramId, int field, float newValue) {
+    AudioLock lock;
     for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
         lfoValueChangeOnVoice(timbre_->voices_[timbre_->voiceNumber_[k]], (Pfm3Param)paramId, field, newValue);
     }
@@ -4831,6 +4844,7 @@ int Preenfm3Engine::getSeqStepPlayed(int which) {
     if (!isLfoUsed(5 + which)) {
         return -1;
     }
+    AudioLock lock;
     for (int k = 0; k < timbre_->numberOfVoices_; k++) {
         const int n = timbre_->voiceNumber_[k];
         if (n == timbre_->lastPlayedNote_) {

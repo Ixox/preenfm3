@@ -242,6 +242,14 @@ public:
         newState(env);
     }
 
+    // Voice of another timbre: the loop of this envelope must not restart it.
+    void noteOffQuickNoLoop(struct EnvData* env) {
+        env->envState = ENV_STATE_ON_QUICK_R;
+        env->previousStateValue = env->currentValue;
+        env->nextStateValue = stateTarget_[ENV_STATE_ON_QUICK_R];
+        env->currentPhase = 0;
+    }
+
     void noteOff(struct EnvData* env, Matrix* matrix) {
 
         float release = envTime_->releaseTime;

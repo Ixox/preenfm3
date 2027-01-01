@@ -52,6 +52,8 @@ struct EditorTheme {
     // Colour of the live audio oscilloscope trace. A shape, an envelope or a
     // LFO is drawn in buttonColor, with the trace in grey.
     TFT_COLOR oscilloTraceColor = COLOR_CYAN_LIGHT;
+    // Box of the oscilloscope and of its pictures
+    OscilloColors oscilloColors;
     // Level meter for the editor screen. Width 0 = no meter.
     Rect meterRect = {0, 0, 0, 0};
     MeterColors meterColors;

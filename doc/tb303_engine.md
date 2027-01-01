@@ -19,8 +19,7 @@ work is mostly vendoring DSP plus a `SynthEngine`/`EditorEngine` adapter.
 
 The one real blocker is **RAM**: Open303's band-limited wavetables are stored as
 two `double[12][2052]` sets (~394 KB), far beyond the free RAM. The decision is
-to store them as **shared `float` tables in flash** (full 2048 length),
-generated offline; see [Blockers](#blockers).
+to store them as **shared `float` tables in flash** (64 KB), generated offline; see [Blockers](#blockers).
 
 ## What it is
 
@@ -152,12 +151,12 @@ or a 303 waveform sketch is optional.
    (they only depend on the waveform, not on the instance), so they must be a
    single shared copy, not one per engine instance.
 
-   - **Type:** `double` → `float`. Halves the size (192 KB for two tables at full
-     `tableLength` 2048).
+   - **Type:** `double` → `float`, and shorter tables for the high notes: 64 KB for
+     both, see [Phase 1](#phase-1--offline-wavetable-generator-shared-const-float-in-flash).
    - **Storage:** `const` in flash, generated offline by a host tool that runs the
      existing `renderWaveform()`/`generateMipMap()`/FFT once and emits a header
      (same pattern as the 9W9 sample generator). At runtime the tables are read
-     directly from flash: **zero RAM cost**, full 2048 length kept, no init FFT.
+     directly from flash: **zero RAM cost**, no init FFT.
    - `MipMappedWaveTable` is patched to point at the shared `const float` table
      set instead of owning an in-RAM array. The generator must use the firmware
      sample rate (`PREENFM_FREQUENCY` = 47916 Hz) so the band limits match.
@@ -168,8 +167,8 @@ or a 303 waveform sketch is optional.
 2. **CPU load.** Internal oversampling (oscillator + filter at 2× or 4× the
    sample rate). The Cortex-M7 double FPU is slow, so the hot path was converted
    to `float` (Phase 7); the elliptic anti-alias filter stays `double`. The
-   **Oversmp** parameter (GLOBAL page) selects `Off` (1×, lightest; the resonant
-   filter aliases), `2×` (default, good CPU/quality balance) or `4×`. At `Off` the anti-alias filter is
+   **Oversmp** parameter (GLOBAL page) selects `Off` (1×, default,
+   lightest), `2×` (good CPU/quality balance) or `4×`. At `Off` the anti-alias filter is
    bypassed; at `2×` it uses a doubled-cutoff coefficient set so 2× and 4× share
    the same ~21.8 kHz band limit.
 3. **`std::list` in Open303.** `noteList` allocates on `noteOn` (control path,
@@ -187,7 +186,7 @@ factory, screens and persistence all come for free from `EngineList.def`.
 
 `tb303/CMakeLists.txt` globs `*.c`/`*.cc`/`*.cpp` for the vendored Open303 and
 drive sources, adds the `open303/` include dir, and runs the wavetable generator
-to emit a `const float` header (two tables, full 2048 length) shared by every
+to emit a `const float` header (two sets of tables) shared by every
 instance, mirroring the 9W9 generator in
 [drum909/CMakeLists.txt](../firmware/src/app/engine/drum909/CMakeLists.txt).
 
@@ -245,8 +244,10 @@ a note to a WAV) before touching the firmware.
 ### Phase 1 — Offline wavetable generator (shared `const float` in flash)
 
 The two tables are `waveTable1` (`SAW303`, fixed) and `waveTable2`
-(`SQUARE303`). One table set is `numTables (12) × (tableLength+4 = 2052)`
-floats = 96 KB; both = 192 KB, stored in flash, read by all six timbres.
+(`SQUARE303`). Open303 makes 12 levels of 2048 samples, one per octave, for each.
+The flash has the levels 1 to 9, one after the other: 2048 samples for the levels 1
+to 3, then half as many for each next level, plus one sample for the interpolation.
+One table set is 8,169 floats = 32 KB; both = 64 KB, read by all six timbres.
 
 Generator (`tb303/tools/gen_wavetables.cpp`, run by CMake into
 `build/.../generated/tb303/tb303_wavetables.h`):
@@ -259,8 +260,8 @@ Generator (`tb303/tools/gen_wavetables.cpp`, run by CMake into
 - Emit:
 
   ```c
-  static const float tb303SawTable[12][2052]   __attribute__((aligned(4)));
-  static const float tb303SquareTable[12][2052] __attribute__((aligned(4)));
+  static const float tb303SawTable[]    __attribute__((aligned(4)));
+  static const float tb303SquareTable[] __attribute__((aligned(4)));
   ```
 
 **Shaper Drive is dropped.** `fillWithSquare303()` uses `tanhShaperFactor`,
@@ -276,8 +277,8 @@ costs ~96 KB flash per step, so it is not worth it.
 Then patch `MipMappedWaveTable` so it does not own the arrays:
 
 - Replace `float prototypeTable[tableLength]` / `float tableSet[numTables][tableLength+4]`
-  with `const float (*tableSet)[tableLength+4]` plus a setter
-  `setTableSet(const float (*t)[tableLength+4])`.
+  with `const float* tableSet` plus a setter `setTableSet(const float* t)`.
+  `getValueLinear()` finds the start and the length of the level.
 - `Open303` points `waveTable1`/`waveTable2` at the two generated tables in its
   constructor (`setWaveTable1/2` + `setTableSet`), instead of calling
   `setWaveform(...)`. The `fillWith*()`/`generateMipMap()` path becomes
@@ -428,8 +429,43 @@ Phases 0–7 are done. What shipped:
   parameter is not in the editor, params or CC map.
 - **Memory** — the six `Tb303Engine` instances are placed in `.ram_d1`
   (`__attribute__((section(".ram_d1")))`), like the 909 kits; the tables are
-  ~192 KB of flash. Budget after adding the engine: DTCMRAM ~83%, RAM_D1 ~92%,
+  64 KB of flash. Budget after adding the engine: DTCMRAM ~83%, RAM_D1 ~92%,
   FLASH ~57%.
+
+## Displayed values
+
+`readParamCell()` in [EditorTb303.cpp](../firmware/src/app/engine/tb303/EditorTb303.cpp)
+shows the values the engine uses: Cutoff in kHz; Decay, VolDec, AccDec, Attack and
+Slide in ms or s; FbHpf and Tuning (the pitch of A4) in Hz; Volume in dB. Reso,
+EnvMd, Accent, Drive and Mix have no physical unit and go from 0 to 100. With Devil
+off, the greyed knobs show the fixed values of the engine. Keep these ranges up to
+date with `Tb303Engine`.
+
+## Filter picture
+
+On the parameter pages, the oscilloscope box shows a picture behind the live sound
+(`showFilter()` in [EditorTb303.cpp](../firmware/src/app/engine/tb303/EditorTb303.cpp),
+drawn by `paintTb303Filter()` in
+[Tb303Picture.cpp](../firmware/src/app/engine/tb303/Tb303Picture.cpp)):
+
+Cutoff, Reso, and FbHpf with Devil on, switch to the filter view. Decay, Devil, and
+VolDec, AccDec or Attack with Devil on, switch to the envelope view. The other knobs
+keep the current view. With Devil off, VolDec, AccDec, FbHpf, Attack and Slide are
+greyed out and their encoders do nothing; MIDI still stores their values. A page or
+instrument change brings back the filter.
+
+- **Filter** (default): the response at rest (bright), at the envelope peak of a
+  normal note (dim) and of an accented note (orange). Their three cutoff frequencies
+  are written on the left, in the center and on the right, in the same colours, in kHz without the unit. They
+  are limited to 200 Hz - 20 kHz, as in the filter of Open303.
+- **Envelope**: the cutoff over 2 seconds,
+  normal and accented, over the resting line. The white dotted line is the volume
+  of a held note (VolDec with Devil on, else fixed).
+
+The cutoff, envelope amount and times follow the formulas of Open303 and the
+ranges of `Tb303Engine`: keep `setFilterPicture()` up to date with them. The
+filter response itself is a simplified four pole low-pass, with a one pole highpass
+in its resonance loop (FbHpf with Devil on, else 150 Hz).
 
 ## Smoke test
 

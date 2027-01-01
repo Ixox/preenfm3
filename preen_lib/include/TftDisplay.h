@@ -35,16 +35,12 @@ enum {
     TFT_DRAW_ALGO,
     TFT_HIGHLIGHT_ALGO_OPERATOR,
     TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR,
-    TFT_HIGHTLIGHT_ALGO_IM,
-    TFT_ERASE_HIGHTLIGHT_ALGO_IM,
     TFT_CLEAR_ALGO_FG,
     TFT_DRAW_FILL_AREA,
     TFT_RESTART_REFRESH,
     TFT_PAUSE_REFRESH,
     TFT_WAITCYCLE,
     TFT_STANDARD_LAST_ACTION = TFT_WAITCYCLE,
-    TFT_HIGHLIGHT_ALGO_FEEDBACK,
-    TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK,
     TFT_DRAW_LOGO
 };
 
@@ -299,10 +295,6 @@ public:
     void drawLogoAt(const TftLogo* logo, uint8_t x, uint16_t y);
     void highlightOperator(int op);
     void eraseHighlightOperator(int op);
-    void highlightIM(uint8_t imNum, uint8_t opSource, uint8_t opDest);
-    void eraseHighlightIM(uint8_t imNum, uint8_t opSource, uint8_t opDest);
-    void highlightFeedback(uint8_t imNum, uint8_t opSource, uint8_t opDest);
-    void eraseHighlightFeedback(uint8_t imNum, uint8_t opSource, uint8_t opDest);
     void clearAlgoFG();
     void setCursoraddXY(uint8_t x, uint16_t y) {
         cursorX_ += x;

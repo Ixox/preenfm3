@@ -17,6 +17,14 @@
 
 constexpr uint32_t TB303_PRESET_MAGIC = 0x54333033; // "T303"
 
+// Instruments that can use the 303 at the same time, one synth each.
+#define TB303_SYNTHS 2
+
+struct Tb303Synth {
+    rosic::Open303 engine;
+    drive::Drive drive;
+};
+
 /*
  * Monophonic TB-303 acid engine (Open303 + Devilfish mods + drive).
  *
@@ -88,6 +96,11 @@ public:
     bool loadStorageBlob(const uint8_t* in, uint32_t size, uint32_t magic) override;
 
 private:
+    template <class Engine, int PLACES> friend class EnginePlaces;
+
+    bool isSelected() const;
+    void placeLost();
+    void takeSynth();
     void applyAllParams();
     void applyParam(int paramId);
     void applyDevilMods();
@@ -97,8 +110,7 @@ private:
     int timbreNumber_;
 
     Tb303Params params_;
-    rosic::Open303 engine_;
-    drive::Drive drive_;
+    Tb303Synth* synth_; // nullptr when the instrument has none
     Voice* carrier_;
 
     // Decay range depends on the Devilfish switch (stock vs Devilfish).

@@ -259,7 +259,7 @@ EditorPreenSamp::EditorPreenSamp() {
     theme_.meterRect.w = 15;
     theme_.meterRect.h = 80;
     theme_.meterVertical = true;
-    theme_.meterColors = {COLOR_STEEL_BLUE_DARK, COLOR_ORANGE, COLOR_RED};
+    theme_.meterColors = {COLOR_STEEL_BLUE_LIGHT, COLOR_ORANGE, COLOR_RED};
     theme_.oscilloTraceColor = COLOR_STEEL_BLUE;
 }
 

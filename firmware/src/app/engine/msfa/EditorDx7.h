@@ -63,9 +63,6 @@ private:
 
     void applyProgramChange();
 
-    uint8_t feedbackChangedCounter_;
-    uint8_t feedbackSource_;
-    uint8_t feedbackDest_;
     uint8_t copyOperator_[21];
     bool copyOperatorValid_;
 };

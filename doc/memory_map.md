@@ -93,7 +93,9 @@ The macro definitions are duplicated between `TftDisplay.h` and
    [originalEngine_](../firmware/src/app/synth/Timbre.cpp#L36), the settings
    that come back with the original engine of an instrument.
 5. **RAM_D2B** — CPU-only audio buffers for the global FX/reverb (delay,
-   predelay, diffusers). Write-through cacheable; no DMA touches this region.
+   predelay, diffusers). Write-through cacheable. The only DMA here is the SD card, for
+   the 1.6 KB of buffers of PreenWave with `PREENWAVE_LITE` (small and prod firmwares),
+   which invalidates the cache after a read.
 6. **RAM_D2C** — the SPI2/SD DMA and FatFs buffers. Non-cacheable, so no cache
    maintenance is needed (the safety property from the MPU work). Do not put
    per-sample lookup tables here.
@@ -165,11 +167,10 @@ Largest symbols per region, from
 |---|---|
 | 153,600 | `tftMemory` |
 | 49,152 | `Timbre::delayBuffer` (FX2, 6 × 2048 floats) |
-| 45,192 | `drum909Kits_` (9W9, 47,904 since the 808 models, see [Engine buffers](#engine-buffers)) |
+| 45,192 | `drum909Kits_` (9W9, 15,968 since there are two kits, see [Engine buffers](#engine-buffers)) |
 | 28,676 | `FxBus::delay1Buffer` |
-| 28,960 | `Preenfm3Engine::pfm3VoiceStates_` (20 × PFM3 voice state) |
+| 29,440 | `voiceMemory_` (20 voices × 1,472, shared by the engines; replaces one array per engine) |
 | 23,956 | `FxBus::delay2Buffer` |
-| 20,320 | `dx7VoiceStates` |
 | 16,616 | `tft` (`FirmwareTftDisplay`) |
 | 14,336 | `tftForeground` (28,512 at the time of the total above, which also had 28,000 for `tftBackground`, removed since) |
 | 8,192 | `Pfm3Lfo::invTab` |
@@ -202,6 +203,9 @@ with both engines has 572 B left in RAM_D2.
 | 6,144 | `pbRing` |
 | 5,844 | `FxBus::diffuserBuffer3` |
 | 4,324 | `FxBus::diffuserBuffer1` |
+
+With `PREENWAVE_LITE`, the SD card buffers of PreenWave (`readBuffer`, `wavFile`, `wavDir`,
+`wavInfo`) add 1,656 B.
 
 **RAM_D2C** — 26,800 B
 
@@ -246,27 +250,46 @@ JT8000 build for the JT8000 rows.
 
 | Engine | Biggest buffers | Bytes | Region |
 |---|---|---|---|
-| PFM3 | `pfm3VoiceStates_` (20 voices, shared), `Pfm3Lfo::invTab`, `pfm3Params_` | 42,624 | RAM_D1 |
+| PFM3 | `Pfm3Lfo::invTab`, `pfm3Params_` | 13,664 | RAM_D1 |
 | PFM3 | six waveform tables (`sinTable`, `sawTable`, `squareTable`, `sinPosTable`, `sinOrZeroTable`, `sinSquareTable`) | 25,604 | DTCM |
 | PFM3 | `userWaveform` (6 × 1024 floats), `Pfm3Env::incTab` | 30,980 | ITCM |
-| DX7 | `dx7VoiceStates` (20 voices, shared) | 20,320 | RAM_D1 |
 | DX7 | `sintab`, `exp2tab`, `lut` (MSFA fixed tables) | 20,484 | ITCM |
-| DRUM909 | `drum909Kits_` (six kits, one per timbre, 909 and 808 models) | 47,904 | RAM_D1 |
-| TB303 | `tb303Engines` (six instances) | 10,080 | RAM_D1 |
+| DRUM909 | `drum909Kits_` (two kits, 909 and 808 models) | 15,968 | RAM_D1 |
+| TB303 | `tb303Synths_` (two synths), `tb303Engines` (six instances) | 3,824 | RAM_D1 |
 | FMINI | `tracks` (one per timbre) | 10,368 | RAM_D1 |
-| BYOS | `ByosEngine::voiceStates_` | 480 | DTCM |
 | PREENSAMP | `sampStream` (4 voices × 2 halves), `sampPreloads` (one window per timbre), `recInputRing` (USB tap) | 65,536 | RAM_D2 |
 | JT8000 | `jpDelayPool` (1200 ms delay line, half rate) | 57,508 | RAM_D2 |
 | JT8000 | `jpCore` (`SynthCore` + `ParameterStore` + comb/FX pools) | 58,672 | RAM_D1 |
 
+PFM3, DX7, BYOS and PreenWave keep the state of their voices in the same memory,
+`voiceMemory_` in [VoiceMemory.cpp](../firmware/src/app/engine/common/VoiceMemory.cpp):
+a voice plays for one engine at a time. There is one slot per voice, as big as the
+largest state of the engines in the build:
+
+| Engine | State of a voice | Slot when it is the largest | 20 slots |
+|---|---|---|---|
+| PFM3 | 1,448 | 1,472 | 29,440 |
+| DX7 | 1,016 | 1,024 | 20,480 |
+| PreenWave | 536 | 544 | 10,880 |
+| BYOS | 24 | 32 | 640 |
+
+With one array per engine, the full firmware needed 20,304 B more. The totals of the
+snapshot above are from before.
+
+The 909 and the TB303 are limited to two timbres (`maxInstances`) and only have
+memory for two. A timbre takes its place when it selects the engine, and keeps it
+until another one needs it: `EnginePlaces::take()` in
+[EnginePlaces.h](../firmware/src/app/engine/common/EnginePlaces.h). This saved
+38,192 B of RAM_D1. The totals of the snapshot above are from before.
+
 PFM3 and DX7 are the only engines that place data in ITCM (PFM3's user
 waveforms and envelope table, MSFA's fixed FM tables). PFM3's waveform tables
 stay in DTCM because they are read every sample. The largest engine buffers are
-JT8000's `jpCore` (58,672 B) and DRUM909's kits (47,904 B) in RAM_D1, and
+JT8000's `jpCore` (58,672 B) and the shared `voiceMemory_` (29,440 B) in RAM_D1, and
 JT8000's delay pool (124,592 B) in RAM_D2.
 
 The six per-timbre engine instances are small (120 B for DX7 up to 7,008 B for
-DRUM909) and live in DTCM, except TB303, whose 10,080 B array is in RAM_D1 and
+DRUM909) and live in DTCM, except TB303, whose array is in RAM_D1 and
 is therefore listed above. The 20 shared `Voice` objects, `Timbre::delayBuffer`
 (the FX2 delay, 49,152 B) and the `FxBus` buffers belong to the firmware, not to
 an engine: they are present whatever the engine list.
@@ -278,8 +301,9 @@ Two independent limits, both hit by the current engine set:
 - **RAM_D2 is shared.** JT8000 (56.2 KB of delay line) and PreenSamp (68 KB of
   sample buffers) both need it. With both in the build, 572 B are left.
 - **RAM_D1 overflows without PreenSamp.** With PFM3, DX7, 9W9, TB303, FMINI,
-  BYOS and JT8000 the section needs 529,924 B in a 524,288 B region — 5,636 B
-  over, so the link fails.
+  BYOS and JT8000 the section needed 529,924 B in a 524,288 B region — 5,636 B
+  over, so the link failed. It was measured with six 909 kits and six 303 synths,
+  not again since there are two.
 
 Measured configurations:
 
@@ -288,6 +312,17 @@ Measured configurations:
 | PFM3 + JT8000 | 439,012 B (83.7 %) | 126,128 B (96.2 %) | fits, RAM_D2 is the tight one |
 | PFM3, PreenSamp, DX7, 9W9, TB303, FMINI, BYOS | 471,252 B (89.9 %) | 67,072 B (51.2 %) | fits, the snapshot above |
 | every engine | ≥ 529,924 B | — | does not fit: both limits above |
+
+The prod firmware (PFM3, PreenSamp, DX7, 909, TB303, JT8000, BYOS and PreenWave with
+`PREENWAVE_LITE`), measured on 2026-12-31:
+
+| Region | Used | Left |
+|---|---|---|
+| FLASH | 1,863,422 B | 100 KB |
+| RAM_D1 | 479,068 B | 44 KB |
+| DTCM | 121,320 B | 9 KB |
+| RAM_D2 | 130,660 B | 412 B |
+| RAM_D2B | 128,620 B | 2 KB |
 
 A build that wants all of them needs one of the two big buffers reduced: the
 JT delay from 650 ms to 325 ms frees 62 KB, or PreenSamp's stream halves
@@ -317,8 +352,8 @@ region, so the current budget is visible in every build.
 
 - **DTCM (79.03 %)** holds the six waveform tables and the hot per-sample
   state; ITCM has ~12 KB free for hot code and small tables.
-- **`Preenfm3Engine::pfm3VoiceStates_` lives in RAM_D1** (28,240 B for 20
-  voices). Only `OscState::index`/`frequency` are touched per sample; the lines
+- **The PFM3 voices live in RAM_D1**, in the shared `voiceMemory_` (29,440 B for
+  20 voices). Only `OscState::index`/`frequency` are touched per sample; the lines
   stay cache-resident. Moving it there cost 31.5 % → 31.7 % CPU at 10 voices
   (no FX) and freed 22.6 KB of DTCM at 16 voices.
 - **RAM_D2B is at 96 %**, the tightest region: the global reverb's buffers.

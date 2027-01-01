@@ -55,10 +55,6 @@ void TftDisplay::drawLogo(const TftLogo*) {}
 void TftDisplay::drawLogoAt(const TftLogo*, uint8_t, uint16_t) {}
 void TftDisplay::highlightOperator(int) {}
 void TftDisplay::eraseHighlightOperator(int) {}
-void TftDisplay::highlightIM(uint8_t, uint8_t, uint8_t) {}
-void TftDisplay::eraseHighlightIM(uint8_t, uint8_t, uint8_t) {}
-void TftDisplay::highlightFeedback(uint8_t, uint8_t, uint8_t) {}
-void TftDisplay::eraseHighlightFeedback(uint8_t, uint8_t, uint8_t) {}
 void TftDisplay::clearAlgoFG() {}
 void TftDisplay::printValueWithSpace(int) {}
 void TftDisplay::printFloatWithSpace(float) {}
@@ -78,6 +74,8 @@ void FirmwareTftDisplay::oscilloBgActionEnvelope() {}
 void FirmwareTftDisplay::oscilloBgActionLfo() {}
 void FirmwareTftDisplay::oscilloBgActionSteps(const StepPicture&, bool) {}
 void FirmwareTftDisplay::oscilloBgActionEffects(const EffectPicture&, bool) {}
+void FirmwareTftDisplay::oscilloBgActionPicture(OscilloPainter, const void*, int, bool) {}
+void FirmwareTftDisplay::setAlgoLinkLevels(const uint8_t (&)[6][6]) {}
 void FirmwareTftDisplay::oscilloBgActionClear() {}
 void FirmwareTftDisplay::oscilloBgSetEnvelope(float, float, float, float, float, float, float, float, int8_t, int8_t, int8_t, int8_t) {}
 void FirmwareTftDisplay::oscilloBgSetLfoEnvelope(float, float, float, float, float, float, float, float) {}

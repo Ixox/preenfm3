@@ -39,7 +39,7 @@ extern const EngineDescriptor drum909EngineDescriptor = {
     drum909Magics,
     2,
     0,
-    0,
+    DRUM909_KITS,
     drum909EngineFor,
     nullptr,
     nullptr,

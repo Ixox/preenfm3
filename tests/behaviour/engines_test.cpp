@@ -29,6 +29,7 @@
 #include "engine/preensamp/PreenSampRecorder.h"
 #include "engine/preensamp/PreenSampSample.h"
 #include "engine/preenwave/PreenWaveParams.h"
+#include "engine/tb303/Tb303Params.h"
 #include "usb_audio.h"
 #include "record_input.h"
 
@@ -294,6 +295,52 @@ TEST_CASE("pitch: BYOS") {
 }
 TEST_CASE("pitch: PREENWAVE") {
     checkPitch(SYNTH_ENGINE_PREENWAVE);
+}
+
+// Loudest frequency below the note, in dB below the note. A saw has nothing there:
+// it can only be aliasing.
+static double aliasingBelowNote(const std::vector<float>& audio, double noteHz) {
+    const size_t size = audio.size();
+    auto levelAt = [&](double hz) {
+        double re = 0, im = 0;
+        for (size_t i = 0; i < size; i++) {
+            const double window = 0.5 - 0.5 * std::cos(2 * M_PI * i / size);
+            re += audio[i] * window * std::cos(2 * M_PI * hz * i / kSampleRate);
+            im += audio[i] * window * std::sin(2 * M_PI * hz * i / kSampleRate);
+        }
+        return std::sqrt(re * re + im * im);
+    };
+    double loudest = 0;
+    for (double hz = 200; hz < noteHz * 0.9; hz += 4) {
+        loudest = std::max(loudest, levelAt(hz));
+    }
+    return 20 * std::log10(loudest / levelAt(noteHz));
+}
+
+TEST_CASE("engine TB303: high notes do not alias") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_TB303);
+    SynthEngine* engine = SynthEngineFactory::get(SYNTH_ENGINE_TB303, 0);
+    Tb303Params* params = (Tb303Params*)engine->getPatchMemory();
+    params->cutoff = 1.0f;
+    params->resonance = 0.0f;
+    params->envMod = 0.0f;
+    params->decay = 1.0f;
+    params->waveform = 0.0f;
+    params->driveMix = 0.0f;
+    for (int oversampling = 0; oversampling < 3; oversampling++) {
+        params->oversampling = (float)oversampling;
+        engine->patchMemoryChanged();
+        h.noteOn(82);
+        h.render(200);
+        h.clearAudio();
+        h.render(300);
+        const double noise = aliasingBelowNote(h.mono(), 440.0 * std::pow(2.0, 13 / 12.0));
+        CAPTURE(oversampling);
+        CHECK(noise < -70);
+        h.noteOff(82);
+        h.render(500);
+    }
 }
 
 TEST_CASE("engine PFM3: the parameter tables are valid") {
@@ -3297,4 +3344,161 @@ TEST_CASE("DX7 to PFM3: every algorithm sounds and stops") {
         h.render(300);
         CHECK(h.playingVoices() == 0);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Two instruments at most for the 909 and the 303, which have two kits and two synths.
+// ---------------------------------------------------------------------------
+
+static int instrumentsWith(SynthEngineType engine) {
+    int count = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        count += synth.getTimbre(t)->getEngine() == engine ? 1 : 0;
+    }
+    return count;
+}
+
+static void loadMixerWith(SynthEngineType engine, std::initializer_list<int> instruments) {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const bool selected = std::find(instruments.begin(), instruments.end(), t) != instruments.end();
+        MixerInstrumentState& instrument = synthState.mixerState_.instrumentState_[t];
+        instrument.engine = (uint8_t)(selected ? engine : SYNTH_ENGINE_PFM3);
+        instrument.numberOfVoices = selected ? 1 : 3;
+    }
+    synthState.enforceEngineInstances();
+    synthState.propagateAfterNewMixerLoad();
+}
+
+static double levelOfHit(SynthHarness& h, int timbre) {
+    h.render(1500);
+    h.clearAudio();
+    h.noteOn(36, 110, timbre + 1);
+    h.render(200);
+    h.noteOff(36, timbre + 1);
+    CHECK(h.allFinite());
+    return h.peak();
+}
+
+static void checkTwoInstruments(SynthEngineType engine) {
+    SynthHarness h;
+    CAPTURE((int)engine);
+    CHECK(SynthEngineFactory::maxInstances(engine) == 2);
+
+    loadMixerWith(engine, {2, 3});
+    CHECK(levelOfHit(h, 2) > 0.02);
+    CHECK(levelOfHit(h, 3) > 0.02);
+    CHECK_FALSE(synthState.canSelectEngine(engine, 0));
+
+    // The instrument 1 needs a place before the instrument 3 has left the engine.
+    h.noteOn(36, 110, 3);
+    h.noteOn(36, 110, 4);
+    h.render(10);
+    loadMixerWith(engine, {0, 1});
+    CHECK(levelOfHit(h, 0) > 0.02);
+    CHECK(levelOfHit(h, 1) > 0.02);
+
+    // One stays, the other one moves.
+    loadMixerWith(engine, {1, 5});
+    CHECK(levelOfHit(h, 1) > 0.02);
+    CHECK(levelOfHit(h, 5) > 0.02);
+
+    // Too many: the first two keep the engine.
+    loadMixerWith(engine, {0, 2, 3, 5});
+    CHECK(instrumentsWith(engine) == 2);
+    CHECK(synth.getTimbre(0)->getEngine() == engine);
+    CHECK(synth.getTimbre(2)->getEngine() == engine);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        CAPTURE(t);
+        CHECK(levelOfHit(h, t) > 0.005);
+    }
+
+    // The limit is not checked here: no sound without a place, and no crash.
+    h.setEngine(4, engine);
+    SynthEngineFactory::get(engine, 4)->engineParamChanged(0, 0, 0, 1.0f);
+    CHECK(levelOfHit(h, 4) == 0.0);
+    CHECK(levelOfHit(h, 0) > 0.02);
+}
+
+TEST_CASE("two instruments at most: 909") {
+    checkTwoInstruments(SYNTH_ENGINE_DRUM909);
+}
+
+TEST_CASE("two instruments at most: 303") {
+    checkTwoInstruments(SYNTH_ENGINE_TB303);
+}
+
+static std::vector<float> firstHit(SynthHarness& h, SynthEngineType engine) {
+    h.setEngine(0, engine);
+    h.clearAudio();
+    h.noteOn(36);
+    h.render(100);
+    h.noteOff(36);
+    return h.mono();
+}
+
+static void checkCleanPlace(SynthEngineType engine) {
+    SynthHarness h;
+    // The volumes start with a ramp.
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    h.noteOn(60);
+    h.render(300);
+    h.noteOff(60);
+    h.render(1000);
+    const std::vector<float> fresh = firstHit(h, engine);
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+
+    // Both places go to other instruments, with other settings and a note that still plays.
+    for (int t : {4, 5}) {
+        h.setEngine(t, engine);
+        for (int p = 0; p < 6; p++) {
+            SynthEngineFactory::get(engine, t)->engineParamChanged(p, 0, 0, 1.0f);
+        }
+        h.noteOn(36, 127, t + 1);
+    }
+    h.render(30);
+    h.setEngine(4, SYNTH_ENGINE_PFM3);
+    h.setEngine(5, SYNTH_ENGINE_PFM3);
+    h.render(200);
+
+    const std::vector<float> audio = firstHit(h, engine);
+    REQUIRE(audio.size() == fresh.size());
+    float difference = 0.0f;
+    for (size_t i = 0; i < audio.size(); i++) {
+        difference = std::max(difference, std::fabs(audio[i] - fresh[i]));
+    }
+    // The end of the volume ramp is still there, below 0.02 dB.
+    CHECK(difference < 0.005f);
+}
+
+TEST_CASE("two instruments at most: a 909 does not depend on the previous user of its kit") {
+    checkCleanPlace(SYNTH_ENGINE_DRUM909);
+}
+
+TEST_CASE("two instruments at most: a 303 does not depend on the previous user of its synth") {
+    checkCleanPlace(SYNTH_ENGINE_TB303);
+}
+
+TEST_CASE("two instruments at most: engines changed at random while notes play") {
+    SynthHarness h;
+    std::mt19937 random(11);
+    const SynthEngineType engines[] = {SYNTH_ENGINE_DRUM909, SYNTH_ENGINE_TB303, SYNTH_ENGINE_PFM3};
+    for (int i = 0; i < 400; i++) {
+        CAPTURE(i);
+        const int t = random() % NUMBER_OF_TIMBRES;
+        const SynthEngineType engine = engines[random() % 3];
+        if (synthState.canSelectEngine(engine, t)) {
+            changeEngine(t, engine);
+        }
+        for (int n = 0; n < 4; n++) {
+            h.noteOn(35 + random() % 16, 100, 1 + random() % NUMBER_OF_TIMBRES);
+        }
+        h.render(random() % 20);
+        REQUIRE(h.allFinite());
+        REQUIRE(instrumentsWith(SYNTH_ENGINE_DRUM909) <= 2);
+        REQUIRE(instrumentsWith(SYNTH_ENGINE_TB303) <= 2);
+        h.clearAudio();
+    }
+    loadMixerWith(SYNTH_ENGINE_DRUM909, {3, 4});
+    CHECK(levelOfHit(h, 3) > 0.02);
+    CHECK(levelOfHit(h, 4) > 0.02);
 }

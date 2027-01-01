@@ -25,8 +25,12 @@ static_assert(sizeof(preenWaveFactoryTables[0]) == PW_TABLE_SIZE * sizeof(int16_
               "gen_wavetables.py does not match PreenWaveDsp.h");
 
 static int16_t ramTable0[PW_TABLE_SIZE] __attribute__((section(".ram_d1")));
+#ifdef PREENWAVE_LITE
+static int16_t* const ramTables[PW_USER_TABLES] = {ramTable0};
+#else
 static int16_t ramTable1[PW_TABLE_SIZE] __attribute__((section(".ram_d2")));
 static int16_t* const ramTables[PW_USER_TABLES] = {ramTable0, ramTable1};
+#endif
 
 // Time without a change of file before it is loaded.
 static const uint32_t kSettleMillis = 300;
@@ -72,12 +76,18 @@ struct Loader {
 };
 static Loader loader = {-1, 0, false, 0, 0, 0, 0, false, 0, 0, {0.0f}};
 
-// The DMA of the SD card reaches RAM_D2, not the default memory.
-static FIL wavFile __attribute__((section(".ram_d2")));
-static DIR wavDir __attribute__((section(".ram_d2")));
-static FILINFO wavInfo __attribute__((section(".ram_d2")));
+// The DMA of the SD card reaches RAM_D2 and RAM_D2B, not the default memory.
+// RAM_D2 is full in the prod firmware.
+#ifdef PREENWAVE_LITE
+#define PW_SD_SECTION ".ram_d2b"
+#else
+#define PW_SD_SECTION ".ram_d2"
+#endif
+static FIL wavFile __attribute__((section(PW_SD_SECTION)));
+static DIR wavDir __attribute__((section(PW_SD_SECTION)));
+static FILINFO wavInfo __attribute__((section(PW_SD_SECTION)));
 // A multiple of all the sizes of sample.
-static uint8_t readBuffer[1536] __attribute__((section(".ram_d2"), aligned(32)));
+static uint8_t readBuffer[1536] __attribute__((section(PW_SD_SECTION), aligned(32)));
 
 // Complex numbers for the FFT, and one frame of the file.
 // Shared with the loads and saves of presets, also in the main loop: nothing

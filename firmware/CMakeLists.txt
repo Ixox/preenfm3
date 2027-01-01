@@ -89,6 +89,8 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT PRE_ENFM3_SMALL)
 endif()
 
 target_compile_options(preenfm3_firmware PRIVATE ${PRE_ENFM3_OPT_FLAGS})
+# No assert(): its error message would bring printf and malloc in.
+target_compile_definitions(preenfm3_firmware PRIVATE NDEBUG)
 
 if(PRE_ENFM3_FLASH_1MB)
     # Engine subdirectories build as libraries: set the defines directory-wide.

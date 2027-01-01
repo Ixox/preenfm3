@@ -155,9 +155,6 @@ public:
         return pfm3Params_[timbreNumber_];
     }
 
-    static Pfm3VoiceState& voiceState(int slot);
-    static void initVoiceState(int slot);
-
     void refreshContext();
 
 private:
@@ -203,7 +200,6 @@ private:
     int timbreNumber_;
     int stepSelect_[2];
     static Pfm3TimbreParams pfm3Params_[NUMBER_OF_TIMBRES];
-    static Pfm3VoiceState pfm3VoiceStates_[MAX_NUMBER_OF_VOICES];
     static float glidePhaseInc[13];
     static float mpeBitchBend[6];
     Osc osc_[6];

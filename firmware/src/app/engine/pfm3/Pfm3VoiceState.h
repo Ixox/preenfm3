@@ -60,7 +60,7 @@ struct Pfm3VoiceState {
     float env6ValueMem;
 
     float modulationIndex1, modulationIndex2, modulationIndex3, modulationIndex4, modulationIndex5;
-    float feedbackModulation, fdbLastValue[3];
+    float feedbackModulation, fdbLastValue[4];
     float mix1, mix2, mix3, mix4, mix5, mix6;
     float mix1Previous, mix2Previous, mix3Previous, mix4Previous, mix5Previous, mix6Previous;
     float pan1Left, pan2Left, pan3Left, pan4Left, pan5Left, pan6Left;

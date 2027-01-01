@@ -20,8 +20,11 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
+#include "engine/common/VoiceMemory.h"
 
-PreenWaveVoice PreenWaveEngine::voiceStates_[MAX_NUMBER_OF_VOICES] __attribute__((section(".ram_d1")));
+static inline PreenWaveVoice& voiceState(int slot) {
+    return voiceMemory<PreenWaveVoice>(slot);
+}
 
 static const char* const tableNames[PW_FACTORY_TABLES + 1] = {"Analog",   "Vowels", "Harmonics", "Glass", "Growl",
                                                               "Sync saw", "Organ",  "Bells",     "File"};
@@ -242,7 +245,6 @@ void PreenWaveEngine::init(Timbre* timbre, SynthState* synthState) {
     patch_.beatsPerBlock = 2.0f * kBeatsPerBlock; // 120 BPM
     initNewPreset();
     updatePatch();
-    memset(voiceStates_, 0, sizeof(voiceStates_));
     memset(use_, 0, sizeof(use_));
     memset(mpe_, 0, sizeof(mpe_));
 }
@@ -538,7 +540,8 @@ void PreenWaveEngine::updatePatch() {
 
 void PreenWaveEngine::bindVoice(Voice* voice) {
     voice->bindTimbre(timbre_);
-    memset(&voiceStates_[voice->slot()], 0, sizeof(PreenWaveVoice));
+    takeVoiceMemory(voice->slot(), SYNTH_ENGINE_PREENWAVE);
+    memset(&voiceState(voice->slot()), 0, sizeof(PreenWaveVoice));
     use_[voice->slot()].owner = nullptr;
 }
 
@@ -585,7 +588,7 @@ int PreenWaveEngine::voicesCost(const PreenWaveEngine* except, int& voices) cons
     for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
         const PreenWaveEngine* owner = use_[v].owner;
         if (owner != nullptr && owner != except) {
-            cost += owner->voiceCost(voiceStates_[v].copies[0], voiceStates_[v].copies[1]);
+            cost += owner->voiceCost(voiceState(v).copies[0], voiceState(v).copies[1]);
             voices++;
         }
     }
@@ -653,11 +656,11 @@ const PreenWaveVoice* PreenWaveEngine::lastVoice() const {
             last = v;
         }
     }
-    return last == -1 ? nullptr : &voiceStates_[last];
+    return last == -1 ? nullptr : &voiceState(last);
 }
 
 void PreenWaveEngine::fadeVoice(Voice* voice) {
-    preenWaveFade(voiceStates_[voice->slot()]);
+    preenWaveFade(voiceState(voice->slot()));
     use_[voice->slot()].owner = nullptr;
     // Timbre::allocateVoice() takes it first if it needs a voice.
     voice->released_ = true;
@@ -670,9 +673,9 @@ float PreenWaveEngine::noteFrequency(int note) const {
 void PreenWaveEngine::copyMpe(int slot) {
     if (use_[slot].channel >= 0) {
         const MpeChannel& mpe = mpe_[use_[slot].channel];
-        voiceStates_[slot].pressure = mpe.pressure;
-        voiceStates_[slot].bend = mpe.bend;
-        voiceStates_[slot].slide = mpe.slide;
+        voiceState(slot).pressure = mpe.pressure;
+        voiceState(slot).bend = mpe.bend;
+        voiceState(slot).slide = mpe.slide;
     }
 }
 
@@ -680,7 +683,7 @@ void PreenWaveEngine::startVoice(Voice* voice, int note, int velocity) {
     // Timbre can give a voice that still sounds: its last sample is brought to 0
     // under the new note, or it would click.
     VoiceUse& use = use_[voice->slot()];
-    const bool sounding = voice->isPlaying() && voiceStates_[voice->slot()].started;
+    const bool sounding = voice->isPlaying() && voiceState(voice->slot()).started;
     const float* last = voice->getSampleBlock() + (BLOCK_SIZE - 1) * 2;
     use.tailLeft = sounding ? last[0] : 0.0f;
     use.tailRight = sounding ? last[1] : 0.0f;
@@ -691,7 +694,7 @@ void PreenWaveEngine::startVoice(Voice* voice, int note, int velocity) {
 
     const float frequency = noteFrequency(note);
     const float gain = (float)velocity * (1.0f / 127.0f);
-    preenWaveStart(voiceStates_[voice->slot()], frequency * PREENFM_FREQUENCY_INVERSED, gain, (note - 60) * (1.0f / 60.0f),
+    preenWaveStart(voiceState(voice->slot()), frequency * PREENFM_FREQUENCY_INVERSED, gain, (note - 60) * (1.0f / 60.0f),
                    (int)params_.value[oscParam(0, PW_UNISON)], (int)params_.value[oscParam(1, PW_UNISON)]);
     copyMpe(voice->slot());
 
@@ -711,7 +714,7 @@ void PreenWaveEngine::releaseVoice(Voice* voice) {
     if (!voice->isPlaying()) {
         return;
     }
-    preenWaveRelease(voiceStates_[voice->slot()]);
+    preenWaveRelease(voiceState(voice->slot()));
     voice->released_ = true;
 }
 
@@ -787,7 +790,7 @@ Voice* PreenWaveEngine::monoVoice() const {
 void PreenWaveEngine::playMono(int note, int velocity, int channel, bool tied) {
     Voice* voice = monoVoice();
     const int slot = voice->slot();
-    const PreenWaveVoice& state = voiceStates_[slot];
+    const PreenWaveVoice& state = voiceState(slot);
     const float from = state.frequency * powf(2.0f, state.glide);
     if (mode_ == PW_LEGATO && tied && !voice->isReleased()) {
         moveVoice(voice, note, channel);
@@ -808,13 +811,13 @@ void PreenWaveEngine::moveVoice(Voice* voice, int note, int channel) {
     voice->note_ = (char)note;
     voice->noteFrequency_ = noteFrequency(note);
     voice->holdedByPedal_ = false;
-    voiceStates_[slot].frequency = voice->noteFrequency_ * PREENFM_FREQUENCY_INVERSED;
-    voiceStates_[slot].note = (note - 60) * (1.0f / 60.0f);
+    voiceState(slot).frequency = voice->noteFrequency_ * PREENFM_FREQUENCY_INVERSED;
+    voiceState(slot).note = (note - 60) * (1.0f / 60.0f);
 }
 
 // `tied`: another key was down.
 void PreenWaveEngine::startGlide(Voice* voice, float from, bool tied) {
-    PreenWaveVoice& state = voiceStates_[voice->slot()];
+    PreenWaveVoice& state = voiceState(voice->slot());
     const float time = params_.value[PW_GLIDE];
     const bool wanted = from > 0.0f && (tied || (int)params_.value[PW_GLIDE_ON] == PW_GLIDE_ALWAYS);
     preenWaveGlide(state, from, wanted ? 8.0f * time * time * time : 0.0f);
@@ -936,7 +939,7 @@ uint8_t PreenWaveEngine::voicesNextBlock() {
             voice->emptyBuffer();
             continue;
         }
-        if (preenWaveRender(voiceStates_[voice->slot()], patch_, voice->getSampleBlock())) {
+        if (preenWaveRender(voiceState(voice->slot()), patch_, voice->getSampleBlock())) {
             playing++;
         } else {
             silence(voice);
@@ -1129,9 +1132,9 @@ void PreenWaveEngine::setMatrixSourceMPE(uint8_t channel, SourceEnum source, flo
     for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
         // A released note keeps its pitch when the channel is used again.
         if (use_[v].owner == this && use_[v].channel == channel && !timbre_->voices_[v]->isReleased()) {
-            voiceStates_[v].pressure = mpe.pressure;
-            voiceStates_[v].bend = mpe.bend;
-            voiceStates_[v].slide = mpe.slide;
+            voiceState(v).pressure = mpe.pressure;
+            voiceState(v).bend = mpe.bend;
+            voiceState(v).slide = mpe.slide;
         }
     }
 }
@@ -1139,7 +1142,7 @@ void PreenWaveEngine::setMatrixSourceMPE(uint8_t channel, SourceEnum source, flo
 void PreenWaveEngine::setMatrixPolyAfterTouch(uint8_t note, float value) {
     for (int v = 0; v < MAX_NUMBER_OF_VOICES; v++) {
         if (use_[v].owner == this && timbre_->voices_[v]->getNote() == note) {
-            voiceStates_[v].pressure = value;
+            voiceState(v).pressure = value;
         }
     }
 }

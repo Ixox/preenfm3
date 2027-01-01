@@ -143,24 +143,21 @@ namespace rosic
       return 0.0;
 
     // from this increment, decide which table is to be used:
-    tableNumber  = ((int)EXPOFDBL(increment));
-    //tableNumber += 1;           // generate frequencies up to nyquist/2 on the highest note
-    tableNumber += 2;             // generate frequencies up to nyquist/4 on the highest note
-                                  // \todo: make this number adjustable from outside
+    // preenFM3: increment is a float here, so EXPOFFLT and not EXPOFDBL.
+    tableNumber  = ((int)EXPOFFLT(increment));
+    tableNumber += 1;             // harmonics up to nyquist/2 at least, never above nyquist
 
     // wraparound if necessary:
     while( phaseIndex>=tableLengthDbl )
       phaseIndex -= tableLengthDbl;
 
-    int    intIndex = floorInt(phaseIndex);
-    float frac     = phaseIndex  - (float) intIndex;
     // preenFM3: only read the table(s) that are heard.
     out1 = 0.0f;
     out2 = 0.0f;
     if( blend < 1.0f )
-      out1 = (1.0f-blend) * waveTable1->getValueLinear(intIndex, frac, tableNumber);
+      out1 = (1.0f-blend) * waveTable1->getValueLinear(phaseIndex, tableNumber);
     if( blend > 0.0f )
-      out2 =       blend  * waveTable2->getValueLinear(intIndex, frac, tableNumber);
+      out2 =       blend  * waveTable2->getValueLinear(phaseIndex, tableNumber);
 
     out2 *= 0.5f; // \todo: this is preliminary to scale the square in AciDevil we need to
                   // implement something more general here (like a kind of crest-compensation in 

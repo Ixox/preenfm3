@@ -24,7 +24,10 @@ the [presets](#presets), the [bank](#preset-bank) and the [tests](#tests).
 ## How the code works
 
 There is one `PreenWaveEngine` per instrument. The states of the voices
-(`PreenWaveVoice`) are shared, one for each voice of the synth.
+(`PreenWaveVoice`) are shared, one for each voice of the synth, in the memory that all
+the engines use for their voices
+([VoiceMemory.h](../firmware/src/app/engine/common/VoiceMemory.h)): `voiceState()` is only
+valid for a voice that PreenWave has.
 
 A value goes through three structures:
 
@@ -60,9 +63,9 @@ pitch and from the warp, reads two frames and mixes them.
 
 | Data | Size | Place |
 |---|---|---|
-| Levels 1 to 7 of a table | 54 KB | Flash, 8 tables |
+| Levels 1 to 7 of a table | 54 KB | Flash, 8 tables (2 in the small and prod firmwares) |
 | Level 0, 256 harmonics (`lowTable`) | 48 KB | Flash, only for Analog, Growl and Sync saw |
-| A .wav file, levels 1 to 7 | 54 KB | RAM, 2 files: one in RAM_D1, one in RAM_D2 |
+| A .wav file, levels 1 to 7 | 54 KB | RAM, 2 files: one in RAM_D1, one in RAM_D2. In the small and prod firmwares, one file, in RAM_D1 |
 
 `lowTable` is `nullptr` for the others: the oscillator then uses level 1. The factory
 tables are read directly from the flash.
@@ -112,7 +115,8 @@ picture. If not, the picture stays still when only this value changes.
   about 20 ms to follow their knobs (`towardsKnob()`).
 - **Pos moves by one frame per block at most**, in `renderOscillator()`: only two frames are
   read in a block.
-- **SD card:** only in the main loop. Its DMA reads in RAM_D2, not in the default memory.
+- **SD card:** only in the main loop. Its DMA writes in RAM_D2, or in RAM_D2B with
+  `PREENWAVE_LITE`, not in the default memory.
 - **`storageBuffer`** is shared with the loads and saves of the presets. The FFT of the .wav
   files uses it: nothing may stay in it from one frame to the next.
 - **CPU:** the cost is in the loops for each sample and each copy of the unison. They
@@ -159,10 +163,15 @@ tables, which have next to nothing above, and the .wav files have 128 at most: i
 240 KB of flash and 96 KB of RAM. On a very bright .wav file with the filter open, a
 note below C2 has less treble: a C1 has nothing above 4.2 kHz.
 
-The small firmware (`cmake --build build --target small`) only has Analog and
-Vowels, to save 422 KB of flash. A preset that uses another table plays Analog
-there. It keeps its own table: its name is still shown, and the full firmware
-plays it.
+The small and prod firmwares (`cmake --build build --target small`, or `prod`) only have
+Analog and Vowels, to save 422 KB of flash, and room for one .wav file instead of two. A
+preset that uses another table plays Analog there: 13 of the 37 factory presets. It keeps
+its own table: its name is still shown, and a normal build plays it. When a second .wav
+file is needed at the same time, the editor shows `no room`.
+
+Both use the define `PREENWAVE_LITE`, set in the
+[CMakeLists.txt](../firmware/src/app/engine/preenwave/CMakeLists.txt) of the engine. In the prod
+firmware, PreenWave takes 265 KB of flash, 55 KB of RAM_D1, 14 KB of DTCM and 2 KB of RAM_D2B.
 
 #### Warp
 

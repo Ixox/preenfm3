@@ -18,6 +18,7 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
+#include "engine/common/AudioLock.h"
 #include "msfa_init.h"
 
 uint8_t Dx7SynthEngine::packedPatch_[NUMBER_OF_TIMBRES][DX7_PACKED_PATCH_SIZE] __attribute__((section(".ram_d1")));
@@ -89,7 +90,11 @@ void Dx7SynthEngine::engineParamChanged(int paramId, int context, float oldValue
         return;
     }
 
-    for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
+    for (int k = 0; k < MAX_NUMBER_OF_VOICES; k++) {
+        AudioLock lock;
+        if (k >= (int)timbre_->numberOfVoices_) {
+            break;
+        }
         Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
         dx7VoiceUpdateParam(getDx7VoiceState(voice->slot()), paramId, context);
     }
@@ -272,7 +277,11 @@ bool Dx7SynthEngine::midiParamFeedback(int paramId, int context, float newValue,
 void Dx7SynthEngine::afterNewParamsLoad() {
     uint8_t* program = program_[timbreNumber_];
 
-    for (int k = 0; k < (int)timbre_->numberOfVoices_; k++) {
+    for (int k = 0; k < MAX_NUMBER_OF_VOICES; k++) {
+        AudioLock lock;
+        if (k >= (int)timbre_->numberOfVoices_) {
+            break;
+        }
         Voice* voice = timbre_->voices_[timbre_->voiceNumber_[k]];
         updateVoiceProgram(voice, program);
     }
@@ -341,6 +350,7 @@ void Dx7SynthEngine::keyUp(Voice* voice) {
 }
 
 void Dx7SynthEngine::bindVoice(Voice* voice) {
+    dx7VoiceBind(voice->slot());
     voice->bindTimbre(timbre_);
 }
 

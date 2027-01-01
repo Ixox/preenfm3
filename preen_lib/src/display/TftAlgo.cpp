@@ -22,7 +22,7 @@
 #define ALGO_W      TftAlgo::WIDTH
 #define ALGO_H      TftAlgo::HEIGHT
 #define ALGO_CELL   TftAlgo::OPERATOR_SIZE
-#define ALGO_MARGIN 4
+#define ALGO_MARGIN 3
 
 // Round to nearest, ties to even (same as Python's round() used by the
 // preview tool).
@@ -152,7 +152,7 @@ void TftAlgo::computeLayout() {
             topReserve = 7;
         }
         if (operatorMix_[op] == MIX && rowOf[op] == usedRows[usedRowCount - 1]) {
-            bottomReserve = 5;
+            bottomReserve = 7;
         }
     }
 

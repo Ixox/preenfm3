@@ -248,9 +248,6 @@ static const struct EditorMenu dx7OperMenu = {
 
 EditorDx7::EditorDx7() {
     copyOperatorValid_ = false;
-    feedbackChangedCounter_ = 0;
-    feedbackSource_ = 0;
-    feedbackDest_ = 0;
 
     theme_.titleBackgroundColor = COLOR_GRAY_DARK;
     theme_.titleTextColor = COLOR_WHITE;
@@ -264,12 +261,22 @@ EditorDx7::EditorDx7() {
     theme_.infoPopupTitle = COLOR_WHITE;
 
 
-    theme_.algoX = 4;
-    theme_.algoY = 160;
     theme_.algoColor = COLOR_GRAY_LIGHT;
-    theme_.oscilloX = 92;
-    theme_.oscilloY = 160;
-    theme_.oscilloW = 144;
+
+    theme_.oscilloX = 3;
+    theme_.oscilloY = 156;
+    theme_.oscilloW = 136;
+    theme_.oscilloH = 106;
+
+    theme_.algoX = 146;
+    theme_.algoY = 156;
+
+    theme_.meterVertical = true;
+    theme_.meterRect.x = 221;
+    theme_.meterRect.y = 159;
+    theme_.meterRect.w = 16;
+    theme_.meterRect.h = 100;
+    theme_.meterColors = {COLOR_GRAY_LIGHT, COLOR_YELLOW, COLOR_RED};
     theme_.oscilloTraceColor = COLOR_RED_LIGHT;
 }
 
@@ -358,7 +365,40 @@ void EditorDx7::readParamCell(int encoder, ParamCell& cell) {
     }
 }
 
+// The amount of the links of the algorithm, from the output level of the
+// operator that modulates: nothing up to 40, then the red range above 85.
+static void showModulationLevels(FirmwareTftDisplay* tft, const uint8_t* program) {
+    uint8_t levels[6][6];
+    for (int source = 0; source < 6; source++) {
+        const bool on = (program[155] >> (5 - source)) & 1;
+        const int output = program[(5 - source) * 21 + 16];
+        int level = 0;
+        if (on && output > 85) {
+            level = 128 + ((output > 99 ? 99 : output) - 85) * 127 / 14;
+        } else if (on && output > 40) {
+            level = 1 + (output - 40) * 127 / 45;
+        }
+        for (int destination = 0; destination < 6; destination++) {
+            levels[source][destination] = (uint8_t)level;
+        }
+    }
+    // The feedback loop has its own amount, from 0 to 7.
+    // Red at 6 and 7.
+    const int amount = program[135] & 7;
+    const uint8_t feedback = (uint8_t)(amount > 5 ? (amount == 6 ? 192 : 255) : amount * 128 / 5);
+    for (int op = 0; op < 6; op++) {
+        levels[op][op] = ((program[155] >> (5 - op)) & 1) ? feedback : 0;
+    }
+    uint8_t source = 0;
+    uint8_t destination = 0;
+    if (EditorDx7Algo::getFeedback(program[134], source, destination)) {
+        levels[source - 1][destination - 1] = ((program[155] >> (6 - source)) & 1) ? feedback : 0;
+    }
+    tft->setAlgoLinkLevels(levels);
+}
+
 void EditorDx7::drawAlgorithm() {
+    showModulationLevels(tft_, timbre()->getPatchMemory());
     tft_->drawAlgoTable(EditorDx7Algo::table(timbre()->getPatchMemory()[134]));
 }
 
@@ -440,6 +480,8 @@ void EditorDx7::newEngineParamValue(int& refreshStatus, int timbre, int paramId,
     (void)context;
     (void)oldValue;
 
+    showModulationLevels(tft_, this->timbre()->getPatchMemory());
+
     struct FullState* fullState = &synthState_->fullState_;
     if (fullState->mainPage < 0 || fullState->mainPage > 1 || paramId <= DX7_NONE || paramId >= DX7_PARAM_COUNT) {
         return;
@@ -447,27 +489,6 @@ void EditorDx7::newEngineParamValue(int& refreshStatus, int timbre, int paramId,
     const struct EditorPageButton* page = currentPage();
     if (page == nullptr) {
         return;
-    }
-
-    // Need to know where on the page the parameter is, to update it.
-    int slotPosition = -1;
-    for (int e = 0; e < NUMBER_OF_ENCODERS; e++) {
-        const EditorSlot slot = page->states[getButtonState(page)]->slots[e];
-        if (slot.id == paramId) {
-            slotPosition = e;
-            break;
-        }
-    }
-
-    if (paramId == DX7_FEEDBACK && slotPosition >= 0) {
-        uint8_t source = 0;
-        uint8_t dest = 0;
-        if (EditorDx7Algo::getFeedback(this->timbre()->getPatchMemory()[134], source, dest)) {
-            tft_->highlightFeedback(slotPosition, source, dest);
-            feedbackChangedCounter_ = 4;
-            feedbackSource_ = source;
-            feedbackDest_ = dest;
-        }
     }
 
     if (paramId >= DX7_EG_RATE_1 && paramId <= DX7_EG_LEVEL_4) {
@@ -579,12 +600,8 @@ void EditorDx7::refreshOscillatorOperatorEnvelope() {
 }
 
 void EditorDx7::slowTick() {
-    if (feedbackChangedCounter_ > 0) {
-        feedbackChangedCounter_--;
-        if (feedbackChangedCounter_ == 0) {
-            tft_->eraseHighlightFeedback(0, feedbackSource_, feedbackDest_);
-        }
-    }
+    // Changes that have no cell on this page, from MIDI for example
+    showModulationLevels(tft_, timbre()->getPatchMemory());
 }
 
 void EditorDx7::applyProgramChange() {

@@ -1205,46 +1205,6 @@ void TftDisplay::eraseHighlightOperator(int op) {
     tftActions_.insert(newAction);
 }
 
-void TftDisplay::highlightIM(uint8_t imNum, uint8_t opSource, uint8_t opDest) {
-    TFTAction newAction;
-    newAction.actionType = TFT_HIGHTLIGHT_ALGO_IM;
-    newAction.param1 = imNum;
-    newAction.param3 = 0;
-    newAction.param4 = opSource;
-    newAction.param5 = opDest;
-    tftActions_.insert(newAction);
-}
-
-void TftDisplay::eraseHighlightIM(uint8_t imNum, uint8_t opSource, uint8_t opDest) {
-    TFTAction newAction;
-    newAction.actionType = TFT_ERASE_HIGHTLIGHT_ALGO_IM;
-    newAction.param1 = imNum;
-    newAction.param3 = 0;
-    newAction.param4 = opSource;
-    newAction.param5 = opDest;
-    tftActions_.insert(newAction);
-}
-
-void TftDisplay::highlightFeedback(uint8_t imNum, uint8_t opSource, uint8_t opDest) {
-    TFTAction newAction;
-    newAction.actionType = TFT_HIGHLIGHT_ALGO_FEEDBACK;
-    newAction.param1 = imNum;
-    newAction.param3 = 0;
-    newAction.param4 = opSource;
-    newAction.param5 = opDest;
-    tftActions_.insert(newAction);
-}
-
-void TftDisplay::eraseHighlightFeedback(uint8_t imNum, uint8_t opSource, uint8_t opDest) {
-    TFTAction newAction;
-    newAction.actionType = TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK;
-    newAction.param1 = imNum;
-    newAction.param3 = 0;
-    newAction.param4 = opSource;
-    newAction.param5 = opDest;
-    tftActions_.insert(newAction);
-}
-
 void TftDisplay::restartRefreshTft() {
     TFTAction newAction;
     newAction.actionType = TFT_RESTART_REFRESH;

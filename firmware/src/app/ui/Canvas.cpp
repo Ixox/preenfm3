@@ -137,13 +137,29 @@ void Canvas::curveFill(int x, const float* y, int n, int base, CanvasColor color
     }
 }
 
-void Canvas::curveArea(int x, const float* y, int n, float base, CanvasColor color, float alpha) {
+void Canvas::curveArea(int x, const float* y, int n, float base, CanvasColor color, float alpha, int fade) {
     const int from = maxInt(0, x0_ - x), to = minInt(n, x1_ - x);
+
+    // One opacity for each row of the gradient
+    uint8_t levels[320];
+    if (fade > 0) {
+        for (int row = y0_; row < y1_; row++) {
+            const float t = minFloat(fabsf(row + 0.5f - base) / fade, 1.0f);
+            levels[row - top_] = (uint8_t)toAlpha32(alpha * (0.06f + 0.94f * t * (0.7f + 0.3f * t)));
+        }
+    }
+
     for (int i = from; i < to; i++) {
         const float middle = (y[i] + y[i + 1]) * 0.5f;
         const int ya = (int)(minFloat(middle, base) + 0.5f);
         const int yb = (int)(maxFloat(middle, base) + 0.5f);
-        fill(x + i, ya, 1, yb - ya, color, alpha);
+        if (fade > 0) {
+            for (int row = maxInt(ya, y0_); row < minInt(yb, y1_); row++) {
+                blend(x + i, row, color, levels[row - top_]);
+            }
+        } else {
+            fill(x + i, ya, 1, yb - ya, color, alpha);
+        }
     }
 }
 

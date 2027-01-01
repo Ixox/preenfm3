@@ -16,8 +16,7 @@
 #include "SynthState.h"
 #include "Timbre.h"
 #include "Voice.h"
-
-ByosVoiceState ByosEngine::voiceStates_[MAX_NUMBER_OF_VOICES] __attribute__((section(".ram_d1")));
+#include "engine/common/VoiceMemory.h"
 
 // Pitch-wheel range in semitones, both directions.
 static constexpr float kPitchBendRange = 2.0f;
@@ -43,11 +42,6 @@ void ByosEngine::init(Timbre* timbre, SynthState* synthState) {
     initNewPreset();
     pitchBend_ = 0.0f;
     bendFactor_ = 1.0f;
-
-    memset(voiceStates_, 0, sizeof(voiceStates_));
-    for (int slot = 0; slot < MAX_NUMBER_OF_VOICES; slot++) {
-        voiceStates_[slot].envStage = BYOS_ENV_IDLE;
-    }
 }
 
 void ByosEngine::initNewPreset() {
@@ -69,11 +63,12 @@ uint8_t* ByosEngine::getPatchMemory() {
 
 void ByosEngine::bindVoice(Voice* voice) {
     voice->bindTimbre(timbre_);
+    takeVoiceMemory(voice->slot(), SYNTH_ENGINE_BYOS);
     resetVoiceState(voice);
 }
 
 void ByosEngine::resetVoiceState(Voice* voice) {
-    ByosVoiceState& state = voiceStates_[voice->slot()];
+    ByosVoiceState& state = voiceMemory<ByosVoiceState>(voice->slot());
     state.phase = 0.0f;
     state.basePhaseInc = 0.0f;
     state.envLevel = 0.0f;
@@ -85,7 +80,7 @@ void ByosEngine::resetVoiceState(Voice* voice) {
 void ByosEngine::startVoice(Voice* voice, int note, int velocity, uint32_t index, float noteFrequency) {
     voice->resetVoiceState();
 
-    ByosVoiceState& state = voiceStates_[voice->slot()];
+    ByosVoiceState& state = voiceMemory<ByosVoiceState>(voice->slot());
     state.envLevel = 0.0f;
     state.envStage = BYOS_ENV_ATTACK;
     state.velocityGain = (float)velocity * (1.0f / 127.0f);
@@ -114,7 +109,7 @@ void ByosEngine::startVoice(Voice* voice, int note, int velocity, uint32_t index
 }
 
 void ByosEngine::releaseVoice(Voice* voice) {
-    ByosVoiceState& state = voiceStates_[voice->slot()];
+    ByosVoiceState& state = voiceMemory<ByosVoiceState>(voice->slot());
     if (params_.release <= 0.0f || state.envLevel <= 0.0f) {
         state.envLevel = 0.0f;
         state.envStage = BYOS_ENV_IDLE;
@@ -205,7 +200,7 @@ void ByosEngine::renderVoice(Voice* voice) {
         return;
     }
 
-    ByosVoiceState& state = voiceStates_[voice->slot()];
+    ByosVoiceState& state = voiceMemory<ByosVoiceState>(voice->slot());
     float* out = voice->getSampleBlock();
     const float width = clampf(params_.pwm, 0.01f, 0.99f);
     // An asymmetric pulse has a DC offset; remove it so the note does not

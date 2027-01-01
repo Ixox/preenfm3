@@ -37,9 +37,16 @@ kept in `open303/`. The vendored files keep their upstream SPDX headers.
 ## Wavetables (flash, shared)
 
 Open303's oscillator uses two band-limited wavetables (`SAW303`, `SQUARE303`),
-`12` mip levels × `2052` samples. They are identical for every timbre, so they
-are generated once by `tools/gen_wavetables.cpp` and stored as `const float` in
-flash (~192 KB), read by all instances.
+one level per octave: each one has half the harmonics of the one before. They are
+identical for every timbre, so they are generated once by `tools/gen_wavetables.cpp`
+and stored as `const float` in flash (64 KB), read by all instances.
+
+Open303 has 12 levels of 2048 samples. The flash has the levels 1 to 9: level 1 also
+plays the notes of level 0, and the last two are empty. The levels 1 to 3 have 2048
+samples, then each one has half the samples of the one before (32 for level 9).
+
+`BlendOscillator::getSample()` chooses the level from the pitch and the oversampling:
+the harmonics never go above half the internal sample rate, so the oscillator does not alias.
 
 - The firmware is built with `-DTB303_STATIC_TABLES`: `MipMappedWaveTable` then
   points at the shared tables (`setTableSet`) and the FFT/mipmap code is
@@ -57,7 +64,7 @@ All normalized `0..1` unless noted.
 | Page | Params |
 |---|---|
 | `303` | Cutoff, Reso, EnvMod, Decay, Accent, Volume |
-| `DEVIL` | Devil (on/off), NDecay, ADecay, FbHpf, Attack, Slide |
+| `DEVIL` | Devil (on/off), VolDec, AccDec, FbHpf, Attack, Slide |
 | `DRIVE` | Model (Soft/RAT), Drive, Mix |
 | `GLOBAL` | Wave, Tuning, Oversmp (Off/2x/4x) |
 
@@ -87,8 +94,8 @@ editor changes emit feedback via `midiParamFeedback()`.
 
 ## CPU
 
-The **Oversmp** parameter on the GLOBAL page selects `Off` (1x, lightest, the
-resonant filter aliases), `2x` (default, good balance) or `4x` (cleanest highs). The hot path
+The **Oversmp** parameter on the GLOBAL page selects `Off` (1x, default,
+lightest), `2x` (good balance) or `4x` (cleanest highs). The hot path
 (oscillator, ladder filter, envelopes, `Open303::getSample()`) runs in `float`;
 the elliptic anti-alias filter stays `double` (unstable in `float`). At `Off`
 the anti-alias filter is bypassed; at `2x` it uses a coefficient set with twice
@@ -96,4 +103,5 @@ the cutoff so 2x and 4x have the same ~21.8 kHz band limit.
 
 ## Memory
 
-The six engine instances live in `.ram_d1`. The wavetables are in flash.
+Two instruments at most can use the 303. The two synths (`Tb303Synth`) and the six
+engine instances, with the settings, live in `.ram_d1`. The wavetables are in flash.

@@ -18,6 +18,8 @@ extern "C" {
 #define WAVE_SAMPLES 512
 // 512 + 256 + 128 + 64: the levels follow each other in the same array.
 #define WAVE_LEVELS_SAMPLES 960
+// Saw and square have more harmonics, so one more level: ... + 32 + 16.
+#define WAVE_RICH_LEVELS_SAMPLES 1008
 
 // PFM3 oscillator shapes other than sine (the sine is shared, in synth/waves.c).
 extern float squareTable[];

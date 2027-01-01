@@ -40,6 +40,14 @@ public:
     // The Oscillator class uses a one table-per-octave multisampling to avoid aliasing. Each
     // successive table contains one half of the spectrum of the previous one.
 
+    // preenFM3: tables in flash. Table 0 is only for notes that table 1 can play, 10 and 11 are
+    // empty. From table 4, the length is halved with the spectrum.
+    static const int firstStaticTable = 1;
+    static const int lastStaticTable = 9;
+    static int staticTableShift(int tableIndex) {
+        return tableIndex > 3 ? tableIndex - 3 : 0;
+    }
+
     enum waveforms { SILENCE = 0, SINE, TRIANGLE, SQUARE, SAW, SQUARE303, SAW303 };
 
     //---------------------------------------------------------------------------------------------
@@ -62,7 +70,7 @@ public:
 
 #ifdef TB303_STATIC_TABLES
     /** Points this table at a shared, const, band-limited table set living in flash. */
-    void setTableSet(const float (*t)[tableLength + 4]) {
+    void setTableSet(const float* t) {
         tableSet = t;
     }
 
@@ -126,6 +134,26 @@ public:
     //---------------------------------------------------------------------------------------------
     // audio processing:
 
+#ifdef TB303_STATIC_TABLES
+    /** Returns the value at position 'phaseIndex' (0 to tableLength) of table 'tableIndex' with
+    linear interpolation. */
+    INLINE float getValueLinear(float phaseIndex, int tableIndex) {
+        // Start of the tables 1 to 9: each one has one more sample, for the interpolation.
+        static const unsigned short starts[] = {0, 2049, 4098, 6147, 7172, 7685, 7942, 8071, 8136};
+        static const float scales[] = {1.0f, 1.0f, 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f, 0.03125f, 0.015625f};
+        int n = tableIndex - firstStaticTable;
+        if (n < 0) {
+            n = 0;
+        } else if (n > lastStaticTable - firstStaticTable) {
+            n = lastStaticTable - firstStaticTable;
+        }
+        const float position = phaseIndex * scales[n];
+        const int integerPart = (int)position;
+        const float fractionalPart = position - (float)integerPart;
+        const float* samples = tableSet + starts[n] + integerPart;
+        return (1.0f - fractionalPart) * samples[0] + fractionalPart * samples[1];
+    }
+#else
     /** Returns the value at position 'integerPart+fractionalPart' of table 'tableIndex' with
     linear interpolation. */
     INLINE float getValueLinear(int integerPart, float fractionalPart, int tableIndex) {
@@ -147,6 +175,7 @@ public:
         float frac     = phaseIndex - (float)intIndex;
         return getValueLinear(intIndex, frac, tableIndex);
     }
+#endif
 
 protected:
 #ifndef TB303_STATIC_TABLES
@@ -173,7 +202,7 @@ protected:
     // embedded objects:
     FourierTransformerRadix2 fourierTransformer;
 #else
-    const float (*tableSet)[tableLength + 4];
+    const float* tableSet; // one table after the other
 #endif
 
     double symmetry;   // symmetry between 1st and 2nd half-wave

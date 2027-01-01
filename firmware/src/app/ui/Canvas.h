@@ -49,8 +49,9 @@ public:
                     float alpha = 1.0f);
     // Everything between the curve and `base`, below it.
     void curveFill(int x, const float* y, int n, int base, CanvasColor color, float alpha = 1.0f);
-    // Everything between the curve and `base`, above and below it.
-    void curveArea(int x, const float* y, int n, float base, CanvasColor color, float alpha = 1.0f);
+    // Everything between the curve and `base`, above and below it. With `fade`,
+    // it is a gradient: `alpha` at `fade` rows from `base`, almost nothing on it.
+    void curveArea(int x, const float* y, int n, float base, CanvasColor color, float alpha = 1.0f, int fade = 0);
     void disc(float x, float y, float radius, CanvasColor color, float alpha = 1.0f);
     // Part of a ring. Angles in turns: 0 is at the bottom, clockwise.
     void ring(float x, float y, float radius, float thickness, float from, float to, CanvasColor color);

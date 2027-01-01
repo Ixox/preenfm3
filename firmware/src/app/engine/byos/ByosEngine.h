@@ -91,7 +91,6 @@ private:
     ByosParams params_;
     float pitchBend_;  // -1..1
     float bendFactor_; // 2^(pitchBend * range / 12)
-    static ByosVoiceState voiceStates_[MAX_NUMBER_OF_VOICES];
 };
 
 #endif

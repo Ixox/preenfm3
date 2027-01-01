@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <random>
 
 #include "SynthEngineFactory.h"
 #include "SynthHarness.h"
+#include "engine/pfm3/Preenfm3Engine.h"
 
 static const int kPool = MAX_NUMBER_OF_VOICES;
 
@@ -282,6 +284,38 @@ TEST_CASE("steal: a chord takes several voices at once") {
     CHECK(h.heldVoices(1) == 0);
 }
 
+TEST_CASE("steal: a looped envelope of the taker does not keep the stolen note") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, kPool);
+    h.setEngine(1, SYNTH_ENGINE_PFM3, kPool);
+    // Operator 2 is a carrier in the first timbre, a looped modulator in the second.
+    Pfm3TimbreParams& loser = SynthEngineFactory::getPfm3(0)->pfm3Params();
+    loser.engine1.algo = ALGO2;
+    Pfm3TimbreParams& taker = SynthEngineFactory::getPfm3(1)->pfm3Params();
+    taker.engine1.algo = ALGO1;
+    taker.env2Time.releaseTime = 0.0f;
+    taker.env2Level.releaseLevel = 1.0f;
+    synth.afterNewParamsLoad(0);
+    synth.afterNewParamsLoad(1);
+    for (int i = 0; i < kPool; i++) {
+        h.noteOn(40 + i);
+        h.render(5);
+    }
+    REQUIRE(h.heldVoices(0) == kPool);
+
+    h.noteOn(80, 100, 2);
+    h.render(50);
+    CHECK(h.isNoteHeld(1, 80));
+    CHECK(h.heldVoices(0) == kPool - 1);
+
+    h.noteOff(80, 2);
+    for (int i = 0; i < kPool; i++) {
+        h.noteOff(40 + i);
+    }
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
+}
+
 TEST_CASE("steal: two timbres take voices at the same time") {
     SynthHarness h;
     h.setEngine(2, SYNTH_ENGINE_DX7, kPool);
@@ -453,6 +487,135 @@ TEST_CASE("steal: random playing with two PFM3 timbres") {
 TEST_CASE("steal: random playing with six PFM3 timbres") {
     playRandomly({SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3,
                   SYNTH_ENGINE_PFM3, SYNTH_ENGINE_PFM3});
+}
+
+// ---------------------------------------------------------------------------
+// The engines share the memory of the voices.
+// ---------------------------------------------------------------------------
+
+static const SynthEngineType kSharedMemoryEngines[] = {SYNTH_ENGINE_PFM3, SYNTH_ENGINE_DX7, SYNTH_ENGINE_BYOS, SYNTH_ENGINE_PREENWAVE};
+
+TEST_CASE("voice memory: the voices go from engine to engine") {
+    SynthHarness h;
+    // The volumes start with a ramp.
+    h.setEngine(0, SYNTH_ENGINE_PFM3, kPool);
+    h.noteOn(60);
+    h.render(300);
+    h.noteOff(60);
+    h.render(3000);
+
+    std::map<int, float> levels;
+    for (int pass = 0; pass < 4; pass++) {
+        // Another order each time, so that each engine follows all the other ones.
+        for (int i = 0; i < 4; i++) {
+            const SynthEngineType engine = kSharedMemoryEngines[pass % 2 == 0 ? i : (3 - i + pass) % 4];
+            CAPTURE(pass);
+            INFO(engineName(engine));
+            h.setEngine(0, engine, kPool);
+            h.render(20);
+            CHECK(h.playingVoices() == 0);
+
+            h.clearAudio();
+            h.noteOn(60);
+            h.render(200);
+            const float level = h.peak();
+            CHECK(level > 0.005f);
+            if (levels.count(engine) == 0) {
+                levels[engine] = level;
+            }
+            CHECK(level == doctest::Approx(levels[engine]).epsilon(0.05));
+
+            // All the voices, for the next engine.
+            for (int n = 0; n < kPool; n++) {
+                h.noteOn(40 + n);
+                h.render(1);
+            }
+            h.render(30);
+            CHECK(h.allFinite());
+        }
+    }
+}
+
+TEST_CASE("voice memory: an instrument forgets the voice that it has lost") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3, 1);
+    h.setEngine(1, SYNTH_ENGINE_DX7, kPool);
+    SynthEngine* pfm3 = SynthEngineFactory::get(SYNTH_ENGINE_PFM3, 0);
+    MatrixRowParams& row = static_cast<Preenfm3Engine*>(pfm3)->pfm3Params().matrixRowState12;
+    row.source = MATRIX_SOURCE_MODWHEEL;
+    row.dest1 = MAIN_GATE;
+    row.mul = 1.0f;
+
+    h.noteOn(60, 100, 1);
+    h.render(5);
+    pfm3->setMatrixSource(MATRIX_SOURCE_MODWHEEL, 0.5f);
+    h.render(20);
+    CHECK(pfm3->getMatrixDestination(MAIN_GATE) == doctest::Approx(0.5f));
+
+    for (int n = 0; n < kPool; n++) {
+        h.noteOn(40 + n, 100, 2);
+        h.render(2);
+    }
+    CHECK(h.heldVoices(1) == kPool);
+    CHECK(pfm3->getMatrixDestination(MAIN_GATE) == 0.0f);
+    h.render(100);
+    CHECK(h.allFinite());
+
+    // The instrument takes a voice back.
+    h.clearAudio();
+    h.noteOn(62, 100, 1);
+    h.render(5);
+    pfm3->setMatrixSource(MATRIX_SOURCE_MODWHEEL, 0.25f);
+    h.render(20);
+    CHECK(h.isNoteHeld(0, 62));
+    CHECK(pfm3->getMatrixDestination(MAIN_GATE) == doctest::Approx(0.25f));
+}
+
+TEST_CASE("voice memory: engines changed at random while notes play") {
+    SynthHarness h;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        h.setEngine(t, SYNTH_ENGINE_PFM3, kPool);
+    }
+    std::mt19937 random(5);
+    for (int i = 0; i < 2500; i++) {
+        CAPTURE(i);
+        const int t = random() % NUMBER_OF_TIMBRES;
+        switch (random() % 14) {
+        case 0:
+            // Without a pause: the voices may be waiting for another instrument.
+            h.setEngine(t, kSharedMemoryEngines[random() % 4], 1 + random() % kPool);
+            break;
+        case 1:
+            h.setMixerValue(t, MIXER_VALUE_NUMBER_OF_VOICES, (float)(random() % (synth.getTimbre(t)->getEngineMaxVoices() + 1)));
+            break;
+        case 2:
+            synth.allNoteOff(t);
+            break;
+        case 3:
+            synthState.initNewPreset(t);
+            break;
+        case 4: {
+            // Poly, mono or unison
+            Preenfm3Engine* pfm3 = static_cast<Preenfm3Engine*>(SynthEngineFactory::get(SYNTH_ENGINE_PFM3, t));
+            pfm3->pfm3Params().engine1.playMode = (float)(random() % 3);
+            pfm3->pfm3Params().engine1.glideSpeed = 5.0f;
+            break;
+        }
+        default:
+            h.noteOn(36 + random() % 48, 1 + random() % 127, t + 1);
+            break;
+        }
+        h.render(random() % 4);
+        if (i % 50 == 0) {
+            REQUIRE(h.allFinite());
+            h.clearAudio();
+        }
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        synth.allNoteOff(t);
+    }
+    h.render(6000);
+    CHECK(h.playingVoices() == 0);
 }
 
 // ---------------------------------------------------------------------------

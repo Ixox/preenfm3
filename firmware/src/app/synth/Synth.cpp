@@ -720,7 +720,6 @@ void Synth::reclampSharedVoices(int changedTimbre) {
 
 void Synth::afterNewMixerLoad() {
 
-    voicePool_.init();
     Timbre::forgetOriginalEngine();
 
     // Set to 0 before rebuilding all voices/timbre relation
@@ -728,6 +727,8 @@ void Synth::afterNewMixerLoad() {
         timbres_[timbre].clearActiveVoices();
         timbres_[timbre].numberOfVoicesChanged(0);
     }
+    // Only now: a note played before could take a voice that a timbre still uses.
+    voicePool_.init();
 
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         timbres_[timbre].setEngine((SynthEngineType)this->synthState_->mixerState_.instrumentState_[timbre].engine);

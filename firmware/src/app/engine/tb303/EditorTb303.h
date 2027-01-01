@@ -28,21 +28,25 @@ public:
     int getCommonPage(int page) const override;
     void displayEditorTitle() override;
     const TftLogo* getLogo() const override;
-    void drawAlgorithm() override;
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     void readParamCell(int encoder, ParamCell& cell) override;
     void encoderTurned(int encoder, int ticks) override;
     void buttonPressed(int button) override;
     void slowTick() override;
     void refreshOscilloBG() override;
+    void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
+    void newTimbre() override;
     EditorInfo getInfo() const override;
 
 private:
     int currentTimbre() const;
     Timbre* timbre();
+    // The filter picture of the parameter pages. `changedId` is -1 for none.
+    void showFilter(bool force, int changedId, float newValue);
 
-    // Static "303" label on the main page; only its colour cycles.
-    uint8_t algoColorPhase_ = 0;
+    // Cutoff over time instead of the filter response: an envelope knob was
+    // turned last.
+    bool sweepView_ = false;
 };
 
 #endif

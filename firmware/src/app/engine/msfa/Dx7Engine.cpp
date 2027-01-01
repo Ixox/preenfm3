@@ -15,6 +15,8 @@
  */
 
 #include "Dx7Engine.h"
+#include "engine/common/VoiceMemory.h"
+#include <new>
 #include "Dx7Params.h"
 #include "controllers.h"
 #include "dx7note.h"
@@ -74,11 +76,16 @@ struct Dx7VoiceState {
     Dx7VoiceState();
 };
 
-static Dx7VoiceState dx7VoiceStates[MAX_NUMBER_OF_VOICES] __attribute__((section(".ram_d1")));
 static Dx7TimbreState dx7TimbreStates[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
 
 Dx7VoiceState* getDx7VoiceState(int index) {
-    return dx7VoiceStates + index;
+    return &voiceMemory<Dx7VoiceState>(index);
+}
+
+void dx7VoiceBind(int index) {
+    if (takeVoiceMemory(index, SYNTH_ENGINE_DX7)) {
+        new (getDx7VoiceState(index)) Dx7VoiceState();
+    }
 }
 
 Dx7TimbreState* getDx7TimbreState(int index) {

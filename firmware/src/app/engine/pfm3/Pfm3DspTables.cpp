@@ -155,14 +155,22 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
             WAVE_LEVEL(table, 992, 16), WAVE_LEVEL(table, 1008, 8) \
     }
 
+#define RICH_LEVELS(table) \
+    { WAVE_LEVEL(table, 512, 256), WAVE_LEVEL(table, 768, 128), WAVE_LEVEL(table, 896, 64), WAVE_LEVEL(table, 960, 32), \
+        WAVE_LEVEL(table, 992, 16) }
+
 static const int kBuiltinLevels = 3;
+static const int kRichLevels = 5;
 static const int kUserLevels = 6;
 // Harmonics of a waveform reduced to WAVE_SAMPLES samples.
 static const int kUserHarmonics = 128;
 
-static const struct WaveTable builtinLevelTables[4][kBuiltinLevels] = {
-    BUILTIN_LEVELS(sawTable),
-    BUILTIN_LEVELS(squareTable),
+static const struct WaveTable richLevelTables[2][kRichLevels] = {
+    RICH_LEVELS(sawTable),
+    RICH_LEVELS(squareTable),
+};
+
+static const struct WaveTable builtinLevelTables[2][kBuiltinLevels] = {
     BUILTIN_LEVELS(sinOrZeroTable),
     BUILTIN_LEVELS(sinPosTable),
 };
@@ -172,17 +180,18 @@ static const struct WaveTable userLevelTables[6][kUserLevels] = {
     USER_LEVELS(userWaveform[3]), USER_LEVELS(userWaveform[4]), USER_LEVELS(userWaveform[5]),
 };
 
-// The saw and the square have 20 harmonics.
+// The saw and the square have 80 harmonics, the sine variants 20.
+#define RICH_MAX_FREQUENCY    (PREENFM_FREQUENCY * .5f / 80)
 #define BUILTIN_MAX_FREQUENCY (PREENFM_FREQUENCY * .5f / 20)
 #define USER_MAX_FREQUENCY    (PREENFM_FREQUENCY * .5f / kUserHarmonics)
 
 const struct WaveLevels waveLevels[NUMBER_OF_WAVETABLES] = {
     {nullptr, 0, 0, 0.0f}, // sine
+    {richLevelTables[0], kRichLevels, 40, RICH_MAX_FREQUENCY},
+    {richLevelTables[1], kRichLevels, 40, RICH_MAX_FREQUENCY},
+    {nullptr, 0, 0, 0.0f}, // sin square: a pure sine at twice the frequency
     {builtinLevelTables[0], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
     {builtinLevelTables[1], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
-    {nullptr, 0, 0, 0.0f}, // sin square: a pure sine at twice the frequency
-    {builtinLevelTables[2], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
-    {builtinLevelTables[3], kBuiltinLevels, 10, BUILTIN_MAX_FREQUENCY},
     {nullptr, 0, 0, 0.0f}, // noise
     {nullptr, 0, 0, 0.0f}, // off
     {userLevelTables[0], kUserLevels, 64, USER_MAX_FREQUENCY},

@@ -73,7 +73,8 @@ so each one is stored as several levels with fewer and fewer harmonics:
 
 | Shape | Samples per level | Harmonics kept |
 |---|---|---|
-| Saw, square, sin zero, sin pos | 512, 256, 128, 64 | all, 10, 5, 2 |
+| Saw, square | 512, 256, 128, 64, 32, 16 | all (80), 40, 20, 10, 5, 2 |
+| Sin zero, sin pos | 512, 256, 128, 64 | all, 10, 5, 2 |
 | User 1 to 6 | 512, 256, 128, 64, 32, 16, 8 | all, 64, 32, 16, 8, 4, 2 |
 
 The sine has one table of 2048 samples and the sin square one of 512.
@@ -81,8 +82,11 @@ The sine has one table of 2048 samples and the sin square one of 512.
 - `selectWaveTable()` in [Osc.h](../firmware/src/app/engine/pfm3/Osc.h) picks the
   level of each operator once per block, from the frequency of the note, the
   ratio and the pitch bend. The FM itself does not count: strong modulation still
-  creates its own aliasing. The first level is used up to 1.2 kHz (187 Hz for the
-  user waveforms), then each level covers one octave.
+  creates its own aliasing. The first level is used up to 299 Hz for saw and
+  square, 1.2 kHz for the sine variants and 187 Hz for the user waveforms, then
+  each level covers one octave.
+- A saw or square operator that is not heard (a modulator) never has more than
+  20 harmonics: more of them would alias in the FM.
 - The tables are read with linear interpolation, except for the noise.
 - `buildWaveLevels()` in
   [Pfm3DspTables.cpp](../firmware/src/app/engine/pfm3/Pfm3DspTables.cpp) computes

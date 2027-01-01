@@ -14,8 +14,8 @@
  * expose an opaque state plus free functions instead, so those headers (and
  * their std dependencies) are not pulled into most translation units.
  *
- * The state lives in dedicated RAM_D1 arrays instead of inside Voice/Timbre
- * (which are in DTCMRAM).
+ * The state of a voice is in the memory shared by the engines (VoiceMemory.h),
+ * the one of a timbre in a RAM_D1 array.
  */
 
 #ifndef DX7_ENGINE_H_
@@ -72,6 +72,8 @@ struct Dx7SysexMessage {
 };
 
 Dx7VoiceState* getDx7VoiceState(int index);
+// When a voice is given to the engine, before any other access to its state.
+void dx7VoiceBind(int index);
 Dx7TimbreState* getDx7TimbreState(int index);
 
 void dx7EngineInit();

@@ -142,6 +142,10 @@ void FirmwareTftDisplay::additionalActions() {
         currentAction_.actionType = 0;
         break;
     }
+    case TFT_DRAW_ALGO_LEVELS:
+        algoLevelsQueued_ = false;
+        drawAlgo();
+        break;
     case TFT_DRAW_METER:
         paintMeter(meters_[currentAction_.param1], currentAction_.param3 != 0);
         currentAction_.actionType = 0;
@@ -173,16 +177,6 @@ void FirmwareTftDisplay::additionalActions() {
         break;
     case TFT_ERASE_HIGHLIGHT_ALGO_OPERATOR:
         setOperatorHighlight(false);
-        drawAlgo();
-        break;
-    case TFT_HIGHTLIGHT_ALGO_IM:
-    case TFT_ERASE_HIGHTLIGHT_ALGO_IM:
-        setHighlight(highlightedIms_, currentAction_.actionType == TFT_HIGHTLIGHT_ALGO_IM);
-        drawAlgo();
-        break;
-    case TFT_HIGHLIGHT_ALGO_FEEDBACK:
-    case TFT_ERASE_HIGHLIGHT_ALGO_FEEDBACK:
-        setHighlight(highlightedFeedbacks_, currentAction_.actionType == TFT_HIGHLIGHT_ALGO_FEEDBACK);
         drawAlgo();
         break;
     }
@@ -231,6 +225,17 @@ void FirmwareTftDisplay::oscilloBgActionEffects(const EffectPicture& effects, bo
     if (force || picture_ != PICTURE_EFFECTS || memcmp(&effects_, &effects, sizeof(effects)) != 0) {
         effects_ = effects;
         queuePicture(PICTURE_EFFECTS);
+    }
+}
+
+void FirmwareTftDisplay::oscilloBgActionPicture(OscilloPainter paint, const void* data, int size, bool force) {
+    if (size > OSCILLO_PICTURE_BYTES) {
+        return;
+    }
+    if (force || picture_ != PICTURE_ENGINE || enginePainter_ != paint || memcmp(engineData_, data, size) != 0) {
+        enginePainter_ = paint;
+        memcpy(engineData_, data, size);
+        queuePicture(PICTURE_ENGINE);
     }
 }
 
@@ -289,27 +294,108 @@ static CanvasColor shadeOf(TFT_COLOR color, int percent) {
     return (CanvasColor)((r << 11) | (g << 5) | b);
 }
 
+// `percent` of a color, the rest is black.
+static CanvasColor dimmed(CanvasColor c, int percent) {
+    const uint32_t r = (c >> 11) * percent / 100;
+    const uint32_t g = ((c >> 5) & 0x3f) * percent / 100;
+    const uint32_t b = (c & 0x1f) * percent / 100;
+    return (CanvasColor)((r << 11) | (g << 5) | b);
+}
+
+// `percent` of the way from the color `from` to `to`.
+static CanvasColor mixed(CanvasColor from, CanvasColor to, int percent) {
+    const uint32_t keep = 100 - percent;
+    const uint32_t r = ((from >> 11) * keep + (to >> 11) * percent) / 100;
+    const uint32_t g = (((from >> 5) & 0x3f) * keep + ((to >> 5) & 0x3f) * percent) / 100;
+    const uint32_t b = ((from & 0x1f) * keep + (to & 0x1f) * percent) / 100;
+    return (CanvasColor)((r << 11) | (g << 5) | b);
+}
+
 CanvasColor FirmwareTftDisplay::pictureShade(int percent) const {
-    return shadeOf(oscilloPictureColor_, percent);
+    const OscilloShade& picture = oscilloColors_.picture;
+    const TFT_COLOR color = picture.color == COLOR_NONE ? oscilloPictureColor_ : picture.color;
+    return shadeOf(color, percent * picture.percent / 100);
+}
+
+CanvasColor FirmwareTftDisplay::oscilloShade(const OscilloShade& shade) const {
+    if (shade.color != COLOR_NONE) {
+        return shadeOf(shade.color, shade.percent);
+    }
+    const TFT_COLOR picture = oscilloColors_.picture.color;
+    return shadeOf(picture == COLOR_NONE ? oscilloPictureColor_ : picture, shade.percent);
+}
+
+// The panel color, with as many steps of green as of red and blue: a very dark
+// gray stays gray.
+CanvasColor FirmwareTftDisplay::panelShade() const {
+    const OscilloShade& panel = oscilloColors_.panel;
+    const TFT_COLOR color = panel.color == COLOR_NONE ? oscilloPictureColor_ : panel.color;
+    const uint32_t c = __builtin_bswap16(tftPalette565[color]);
+    const uint32_t r = (c >> 11) * panel.percent / 100;
+    const uint32_t g = ((c >> 6) & 0x1f) * panel.percent / 100;
+    const uint32_t b = (c & 0x1f) * panel.percent / 100;
+    return (CanvasColor)((r << 11) | (g << 6) | b);
+}
+
+// Top left round corner of the box, the three others are mirrored. For each
+// pixel, the coverage from 0 to 32 of the box and of what is inside its border.
+static const int CORNER_RADIUS = 4;
+static const uint8_t corner4x4[CORNER_RADIUS][CORNER_RADIUS][2] = {
+    {{0, 0}, {5, 0}, {22, 0}, {31, 0}},
+    {{5, 0}, {30, 1}, {32, 18}, {32, 30}},
+    {{22, 0}, {32, 18}, {32, 32}, {32, 32}},
+    {{31, 0}, {32, 30}, {32, 32}, {32, 32}},
+};
+
+// The box with its round corners and its border, of the oscilloscope and of the
+// algorithm.
+void FirmwareTftDisplay::drawBox(Canvas& canvas, int x, int y, int w, int h) {
+    const CanvasColor background = panelShade();
+    const CanvasColor border = oscilloColors_.panelBorder;
+    const CanvasColor around = shadeOf(oscilloAround_, 100);
+
+    canvas.fill(x, y, w, h, background);
+    canvas.fill(x + CORNER_RADIUS, y, w - 2 * CORNER_RADIUS, 1, border);
+    canvas.fill(x + CORNER_RADIUS, y + h - 1, w - 2 * CORNER_RADIUS, 1, border);
+    canvas.fill(x, y + CORNER_RADIUS, 1, h - 2 * CORNER_RADIUS, border);
+    canvas.fill(x + w - 1, y + CORNER_RADIUS, 1, h - 2 * CORNER_RADIUS, border);
+
+    for (int corner = 0; corner < 4; corner++) {
+        for (int row = 0; row < CORNER_RADIUS; row++) {
+            const int py = (corner & 2) ? y + h - 1 - row : y + row;
+            for (int col = 0; col < CORNER_RADIUS; col++) {
+                const int px = (corner & 1) ? x + w - 1 - col : x + col;
+                canvas.fill(px, py, 1, 1, around);
+                canvas.fill(px, py, 1, 1, border, corner4x4[row][col][0] / 32.0f);
+                canvas.fill(px, py, 1, 1, background, corner4x4[row][col][1] / 32.0f);
+            }
+        }
+    }
 }
 
 // Background, picture and live sound, directly in the memory of the screen.
 void FirmwareTftDisplay::drawOscillo() {
     const int x = oscilloX_, y = oscilloY_, w = oscilloW_, h = oscilloH_;
     Canvas canvas(tftMemory, y, y + h);
-    canvas.setClip(x, y, x + w, y + h);
-    canvas.fill(x, y, w, h, pictureShade(8));
+    drawBox(canvas, x, y, w, h);
+    // Inside the border
+    canvas.setClip(x + 1, y + 1, x + w - 1, y + h - 1);
     if (picture_ < PICTURE_STEPS) {
-        for (int k = 1; k < 4; k++) {
-            canvas.fill(x + w * k / 4, y, 1, h, pictureShade(16));
-        }
-        canvas.fill(x, y + h / 2, w, 1, pictureShade(25));
+        // The middle line
+        canvas.fill(x + 1, y + h / 2, w - 2, 1, pictureShade(100), 0.4f);
     }
 
     switch (picture_) {
     case PICTURE_NONE:
+        drawTraceArea(canvas);
         drawTrace(canvas, shadeOf(oscilloTraceColor_, 100), 1.6f, 1.0f);
         break;
+    case PICTURE_ENGINE: {
+        drawTrace(canvas, oscilloShade(oscilloColors_.ghostTrace), 1.2f, 0.4f);
+        const OscilloArea area = {x, y, w, h, pictureShade(100), pictureShade(60)};
+        enginePainter_(canvas, area, engineData_);
+        break;
+    }
     case PICTURE_STEPS: {
         const int pitch = w / 16;
         // Room for the cap above, and for the cursor below.
@@ -321,11 +407,11 @@ void FirmwareTftDisplay::drawOscillo() {
         break;
     case PICTURE_SHAPE:
     case PICTURE_LFO:
-        drawTrace(canvas, shadeOf(COLOR_WHITE, 100), 1.2f, 0.4f);
+        drawTrace(canvas, oscilloShade(oscilloColors_.ghostTrace), 1.2f, 0.4f);
         drawWave(canvas);
         break;
     case PICTURE_ENVELOPE:
-        drawTrace(canvas, shadeOf(COLOR_WHITE, 100), 1.2f, 0.4f);
+        drawTrace(canvas, oscilloShade(oscilloColors_.ghostTrace), 1.2f, 0.4f);
         drawEnvelope(canvas);
         break;
     }
@@ -335,6 +421,16 @@ void FirmwareTftDisplay::drawOscillo() {
 void FirmwareTftDisplay::drawTrace(Canvas& canvas, CanvasColor color, float thickness, float alpha) {
     const float middle = oscilloY_ + oscilloH_ / 2 + 0.5f;
     canvas.curveRange(oscilloX_, middle, oscilloLow_, oscilloHigh_, oscilloW_, thickness, color, alpha);
+}
+
+// The live sound filled down to the middle line.
+void FirmwareTftDisplay::drawTraceArea(Canvas& canvas) {
+    const float middle = oscilloY_ + oscilloH_ / 2 + 0.5f;
+    for (int i = 0; i < oscilloW_; i++) {
+        curve_[i] = middle - (oscilloLow_[i] + oscilloHigh_[i]) * 0.5f;
+    }
+    curve_[oscilloW_] = curve_[oscilloW_ - 1];
+    canvas.curveArea(oscilloX_, curve_, oscilloW_, middle, shadeOf(oscilloTraceColor_, 100), 0.6f, oscilloH_ / 2 - 5);
 }
 
 // The shape of an operator or a LFO, from -1 to 1 around the middle line.
@@ -349,7 +445,7 @@ void FirmwareTftDisplay::drawWave(Canvas& canvas) {
     for (int x = 0; x <= oscilloW_; x++) {
         curve_[x] = middle - curve_[x] * height;
     }
-    canvas.curveArea(oscilloX_, curve_, oscilloW_, middle, pictureShade(100), 0.25f);
+    canvas.curveArea(oscilloX_, curve_, oscilloW_, middle, pictureShade(100), 0.65f, (int)height);
     canvas.curve(oscilloX_, curve_, oscilloW_, 1.8f, pictureShade(100));
 }
 
@@ -483,15 +579,16 @@ void FirmwareTftDisplay::drawEnvelope(Canvas& canvas) {
     for (int x = 0; x <= columns; x++) {
         curve_[x] = base - envelopeLevel(x / scale) * height;
     }
-    canvas.curveArea(left, curve_, columns, base, color, 0.25f);
+    canvas.curveArea(left, curve_, columns, base, color, 0.65f, (int)height);
     for (int s = 0; s < 3; s++) {
         const float y = base - oscilParams2_[s] * height;
         canvas.fill(left + (int)(oscilParams1_[s] * scale), (int)y, 1, (int)(base - y), color, 0.3f);
     }
     canvas.curve(left, curve_, columns, 1.8f, color);
-    canvas.disc(left, base, 2.2f, canvasRgb(0xffffff));
+    const CanvasColor point = oscilloShade(oscilloColors_.point);
+    canvas.disc(left, base, 2.2f, point);
     for (int s = 0; s < 4; s++) {
-        canvas.disc(left + oscilParams1_[s] * scale, base - oscilParams2_[s] * height, 2.2f, canvasRgb(0xffffff));
+        canvas.disc(left + oscilParams1_[s] * scale, base - oscilParams2_[s] * height, 2.2f, point);
     }
 
     if (displayScale) {
@@ -504,16 +601,25 @@ void FirmwareTftDisplay::drawEnvelope(Canvas& canvas) {
         text[length++] = (char)('0' + number % 10);
         text[length++] = 's';
         text[length] = 0;
-        canvas.textRight(text, oscilloX_ + oscilloW_ - 3, oscilloY_ + 2, pictureShade(80));
+        canvas.textRight(text, oscilloX_ + oscilloW_ - 6, oscilloY_ + 3, pictureShade(80));
+    }
+}
+
+void FirmwareTftDisplay::setAlgoLinkLevels(const uint8_t (&levels)[6][6]) {
+    if (memcmp(algoLevels_, levels, sizeof(algoLevels_)) == 0) {
+        return;
+    }
+    memcpy(algoLevels_, levels, sizeof(algoLevels_));
+    if (algoShown_ && !algoLevelsQueued_) {
+        algoLevelsQueued_ = true;
+        TFTAction newAction;
+        newAction.actionType = TFT_DRAW_ALGO_LEVELS;
+        tftActions_.insert(newAction);
     }
 }
 
 void FirmwareTftDisplay::clearHighlights() {
     highlightedOperators_ = 0;
-    for (int op = 0; op < 6; op++) {
-        highlightedIms_[op] = 0;
-        highlightedFeedbacks_[op] = 0;
-    }
 }
 
 // The operator of the current action goes from 0 to 5.
@@ -524,42 +630,51 @@ void FirmwareTftDisplay::setOperatorHighlight(bool on) {
     }
 }
 
-// The operators of the current action go from 1 to 6, 0 when there is no link.
-void FirmwareTftDisplay::setHighlight(uint8_t* destinations, bool on) {
-    const int source = currentAction_.param4;
-    const int destination = currentAction_.param5;
-    if (source < 1 || source > 6 || destination < 1 || destination > 6) {
-        return;
+// A link is dark gray without modulation, then blue, thicker and brighter, and it
+// turns red in the upper range.
+void FirmwareTftDisplay::drawAlgoLink(Canvas& canvas, const AlgoLink& link) {
+    const int level = algoLevels_[link.source - 1][link.destination - 1];
+    const CanvasColor blue = shadeOf(COLOR_LOGO_BLUE, 100);
+    const CanvasColor purple = canvasRgb(0xa000a0);
+    const CanvasColor base = link.type == IMSYNC ? purple : blue;
+    float thickness = 1.1f;
+    CanvasColor color = canvasRgb(0x383a3e);
+    if (level > 128) {
+        thickness = 2.1f;
+        color = mixed(base, canvasRgb(0xff3c28), (level - 128) * 100 / 127);
+    } else if (level > 0) {
+        // Full brightness a bit before the end of the blue range
+        const int percent = 30 + level * 70 / 115;
+        thickness += level / 128.0f;
+        color = dimmed(base, percent > 100 ? 100 : percent);
     }
-    const uint8_t bit = (uint8_t)(1 << (destination - 1));
-    if (on) {
-        destinations[source - 1] |= bit;
-    } else {
-        destinations[source - 1] &= (uint8_t)~bit;
-    }
-}
-
-void FirmwareTftDisplay::drawAlgoLink(Canvas& canvas, const AlgoLink& link, CanvasColor color) {
-    static const float THICKNESS = 1.8f;
     const float size = TftAlgo::OPERATOR_SIZE;
     const float half = size / 2;
-    const float x0 = algoX_ + tftAlgo_->getX(link.source), y0 = algoY_ + tftAlgo_->getY(link.source);
-    const float x1 = algoX_ + tftAlgo_->getX(link.destination), y1 = algoY_ + tftAlgo_->getY(link.destination);
+    const float x0 = algoLeft() + tftAlgo_->getX(link.source), y0 = algoTop() + tftAlgo_->getY(link.source);
+    const float x1 = algoLeft() + tftAlgo_->getX(link.destination), y1 = algoTop() + tftAlgo_->getY(link.destination);
 
     if (link.type != FEEDBACK) {
-        canvas.line(x0 + half, y0 + size - 1, x1 + half, y1, THICKNESS, color);
+        canvas.line(x0 + half, y0 + size - 1, x1 + half, y1, thickness, color);
     } else if (link.source == link.destination) {
         // The operator hides the bottom left of the ring
-        canvas.ring(x0 + 14.5f, y0 + 2.5f, 6.3f, THICKNESS, 0.0f, 1.0f, color);
+        const float scale = size / 18.0f;
+        canvas.ring(x0 + 14.5f * scale, y0 + 2.5f * scale, 6.0f * scale, thickness, 0.0f, 1.0f, color);
     } else {
         // Around the operators, by the right side
-        const float rightLimit = algoX_ + TftAlgo::WIDTH - 2;
+        const float rightLimit = algoLeft() + TftAlgo::WIDTH - 4;
         const float right = x0 + size + 2.5f < rightLimit ? x0 + size + 2.5f : rightLimit;
         const float points[8][2] = {{x0 + size, y0 + half}, {right - 2, y0 + half}, {right, y0 + half - 2}, {right, y1 - 2},
                                     {right - 2, y1 - 4},    {x1 + half + 2, y1 - 4}, {x1 + half, y1 - 2},    {x1 + half, y1}};
         for (int i = 0; i < 7; i++) {
-            canvas.line(points[i][0], points[i][1], points[i + 1][0], points[i + 1][1], THICKNESS, color);
+            canvas.line(points[i][0], points[i][1], points[i + 1][0], points[i + 1][1], thickness, color);
         }
+    }
+}
+
+// A small arrow under a carrier: its sound goes to the output.
+static void drawOutputArrow(Canvas& canvas, int centerX, int y, CanvasColor color) {
+    for (int row = 0; row < 3; row++) {
+        canvas.fill(centerX - 2 + row, y + row, 5 - 2 * row, 1, color);
     }
 }
 
@@ -569,42 +684,49 @@ void FirmwareTftDisplay::drawAlgo() {
     if (!algoShown_) {
         return;
     }
-    Canvas canvas(tftMemory, algoY_, algoY_ + TftAlgo::HEIGHT);
-    canvas.setClip(algoX_, algoY_, algoX_ + TftAlgo::WIDTH, algoY_ + TftAlgo::HEIGHT);
+    // The box has the top and the height of the oscilloscope.
+    const int boxX = algoX_, boxY = oscilloY_;
+    const int boxW = ALGO_PANEL_W, boxH = oscilloH_;
+    Canvas canvas(tftMemory, boxY, boxY + boxH);
     const CanvasColor black = canvasRgb(0x000000);
     const CanvasColor yellow = canvasRgb(0xffff00);
-    const CanvasColor red = canvasRgb(0xff0000);
     const CanvasColor purple = canvasRgb(0xa000a0);
-    canvas.fill(algoX_, algoY_, TftAlgo::WIDTH, TftAlgo::HEIGHT, black);
+    const CanvasColor color = shadeOf(algoColor_, 100);
+    const CanvasColor background = panelShade();
+    drawBox(canvas, boxX, boxY, boxW, boxH);
+    // Inside the border
+    canvas.setClip(boxX + 1, boxY + 1, boxX + boxW - 1, boxY + boxH - 1);
 
-    // The highlighted links go over the others
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; i < tftAlgo_->getNumberOfLinks(); i++) {
-            const AlgoLink& link = tftAlgo_->getLink(i);
-            const uint8_t* destinations = link.type == FEEDBACK ? highlightedFeedbacks_ : highlightedIms_;
-            const int highlighted = (destinations[link.source - 1] >> (link.destination - 1)) & 1;
-            if (highlighted == pass) {
-                drawAlgoLink(canvas, link, highlighted ? yellow : (link.type == IMSYNC ? purple : red));
-            }
+    uint8_t linkedBelow = 0;
+    for (int i = 0; i < tftAlgo_->getNumberOfLinks(); i++) {
+        const AlgoLink& link = tftAlgo_->getLink(i);
+        if (link.type != FEEDBACK) {
+            linkedBelow |= (uint8_t)(1 << (link.source - 1));
         }
+        drawAlgoLink(canvas, link);
     }
 
-    const float size = TftAlgo::OPERATOR_SIZE;
+    const int size = TftAlgo::OPERATOR_SIZE;
     for (int op = 1; op <= 6; op++) {
         if (!tftAlgo_->hasOperator(op)) {
             continue;
         }
-        const int x = algoX_ + tftAlgo_->getX(op), y = algoY_ + tftAlgo_->getY(op);
+        const int x = algoLeft() + tftAlgo_->getX(op), y = algoTop() + tftAlgo_->getY(op);
         const int type = tftAlgo_->getType(op);
         if ((highlightedOperators_ >> (op - 1)) & 1) {
-            canvas.roundBox(x - 1.6f, y - 1.6f, size + 3.2f, size + 3.2f, 5.5f, 1.4f, yellow, black);
+            canvas.roundBox(x - 1.6f, y - 1.6f, size + 3.2f, size + 3.2f, 5.5f, 1.4f, yellow, background);
         }
-        // The carriers are brighter, and filled
-        const CanvasColor border = type == OPERATORSYNC ? purple : shadeOf(algoColor_, type == MIX ? 100 : 66);
-        const CanvasColor inside = type == MIX ? shadeOf(algoColor_, 20) : black;
-        canvas.roundBox(x + 0.3f, y + 0.3f, size - 0.6f, size - 0.6f, 4.0f, 1.7f, border, inside);
+        // The carriers are filled
+        const bool carrier = type == MIX;
+        const CanvasColor border = type == OPERATORSYNC ? purple : (carrier ? color : shadeOf(algoColor_, 66));
+        canvas.roundBox(x + 0.3f, y + 0.3f, size - 0.6f, size - 0.6f, 4.0f, 1.7f, border, carrier ? color : background);
         const char number[2] = {(char)('0' + op), 0};
-        canvas.text(number, x + 5, y + 4, yellow);
+        canvas.text(number, x + (size - 8) / 2, y + (size - 12) / 2 + 1, carrier ? black : yellow);
+        if (carrier) {
+            // Beside the link when one leaves the bottom of the carrier
+            const bool linked = (linkedBelow >> (op - 1)) & 1;
+            drawOutputArrow(canvas, x + (linked ? 3 : size / 2), y + size, color);
+        }
     }
-    setDirtyArea(algoY_, TftAlgo::HEIGHT);
+    setDirtyArea(boxY, boxH);
 }

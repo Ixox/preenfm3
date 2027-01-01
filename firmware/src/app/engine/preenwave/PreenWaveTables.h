@@ -15,15 +15,20 @@
 #include "PreenWaveParams.h"
 
 /*
- * The wavetables: 8 in flash (2 in the small firmware), and the .wav files of the user.
+ * The wavetables: 8 in flash, and the .wav files of the user. With PREENWAVE_LITE
+ * (small and prod firmwares): 2 in flash, and one file in RAM instead of 2.
  *
  * A file has frames of 2048 samples, the format of Serum. It is converted to the
- * layout of the factory tables in one of the 2 places in RAM. The places are
+ * layout of the factory tables in one of the places in RAM. The places are
  * shared by all the instruments: a file used twice is loaded once.
  */
 #define PW_TABLE_DIR   "0:/pfm3/wavetbl"
 #define PW_MAX_FILES   64
+#ifdef PREENWAVE_LITE
+#define PW_USER_TABLES 1
+#else
 #define PW_USER_TABLES 2
+#endif
 
 // Copies the names of the .wav files, without extension. Main loop only.
 int preenWaveScanFiles();
