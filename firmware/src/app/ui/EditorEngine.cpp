@@ -34,15 +34,48 @@ void EditorEngine::displayEditorTitle() {
     tft_->print(title, getTheme().titleTextColor, getTheme().titleBackgroundColor);
 }
 
+void EditorEngine::drawLiteTag(TftDisplay* tft, int bottom) {
+    const int w = 4 * Font_Small.stepX + 8;
+    const int h = Font_Small.height + 2;
+    const int x = TFT_WIDTH - 5 - w;
+    const int y = bottom - h;
+    // Round corners.
+    tft->fillArea(x + 2, y, w - 4, h, COLOR_ORANGE);
+    tft->fillArea(x + 1, y + 1, 1, h - 2, COLOR_ORANGE);
+    tft->fillArea(x + w - 2, y + 1, 1, h - 2, COLOR_ORANGE);
+    tft->fillArea(x, y + 2, 1, h - 4, COLOR_ORANGE);
+    tft->fillArea(x + w - 1, y + 2, 1, h - 4, COLOR_ORANGE);
+    tft->setCharColor(COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_ORANGE);
+    tft->setCursorInPixel(x + 4, y + 1);
+    tft->printSmallChars("LITE");
+    tft->setCharBackgroundColor(COLOR_BLACK);
+}
+
 void EditorEngine::requestParamCell(int encoder) {
     if (slotForEncoder(encoder).kind == EditorSlotKind::Empty) {
         return;
     }
     // The first row has the lines of the matrix under it.
-    tft_->drawCanvas(this, (uint8_t)encoder, (uint16_t)ParamCell::top(encoder), encoder < 3 ? ParamCell::PITCH_Y : ParamCell::HEIGHT);
+    tft_->drawCanvas(this, (uint8_t)encoder, (uint16_t)(ParamCell::top(encoder) - ParamCell::TILE_MARGIN),
+                     encoder < 3 ? ParamCell::PITCH_Y + ParamCell::TILE_MARGIN : ParamCell::TILE_HEIGHT);
+}
+
+void EditorEngine::drawPageInfo() {
+    tft_->drawCanvas(this, ZONE_PAGE_INFO, PAGE_MARK_Y, PAGE_MARK_H);
 }
 
 void EditorEngine::paintCanvas(int zone, Canvas& canvas) {
+    if (zone == ZONE_PAGE_INFO) {
+        const EditorTheme& theme = getTheme();
+        char text[16];
+        if (getPageInfo(text)) {
+            canvas.fill(Canvas::WIDTH - 124, PAGE_MARK_Y, 124, PAGE_MARK_H - 1, canvasShade(theme.backgroundColor, 100));
+            canvas.textRight(text, Canvas::WIDTH - 4, PAGE_TITLE_Y + 3, canvasShade(COLOR_GRAY_LIGHT, 100));
+        }
+        canvas.fill(PAGE_MARK_X + PAGE_MARK_W, PAGE_MARK_Y + PAGE_MARK_H - 1, Canvas::WIDTH, 1, canvasShade(theme.buttonColor, 50));
+        return;
+    }
     if (zone >= NUMBER_OF_ENCODERS) {
         return;
     }

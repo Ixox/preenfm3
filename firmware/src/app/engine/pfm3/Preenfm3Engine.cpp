@@ -64,7 +64,7 @@ void Preenfm3Engine::init(Timbre* timbre, SynthState* synthState) {
     synthState_ = synthState;
     timbreNumber_ = timbre->getTimbreNumber();
     pfm3Preset_ = &pfm3Presets_[timbreNumber_];
-    applyPfm3Preset(preenMainPreset);
+    applyPfm3Preset(newPresetParams);
     stepSelect_[0] = 0;
     stepSelect_[1] = 0;
     hexter_ = &hexter;
@@ -4666,11 +4666,9 @@ void Preenfm3Engine::paramChanged(Pfm3Param id, float oldValue, float newValue) 
     case Pfm3Block::LfoOsc:
     case Pfm3Block::LfoEnv1:
     case Pfm3Block::LfoEnv2:
-    case Pfm3Block::LfoSeq: {
-        uint16_t flat = pfm3FlatIndex(id);
-        lfoValueChange(flat / PFM3_PARAMS_PER_ROW, flat % PFM3_PARAMS_PER_ROW, newValue);
+    case Pfm3Block::LfoSeq:
+        lfoValueChange((int)id, field, newValue);
         break;
-    }
     case Pfm3Block::Performance:
         setMatrixSource((SourceEnum)(MATRIX_SOURCE_CC1 + field), newValue);
         break;

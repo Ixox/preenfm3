@@ -23,12 +23,32 @@ static const int kTextX = 4, kValueDy = 15, kBarDy = 36, kBarW = 70, kBarH = 3;
 static const int kLargeChars = 7;
 
 // The colors of the palette have their bytes swapped for the panel.
-static CanvasColor shadeOf(TFT_COLOR color, int percent) {
+CanvasColor canvasShade(TFT_COLOR color, int percent) {
     const uint32_t c = __builtin_bswap16(tftPalette565[color]);
     const uint32_t r = (c >> 11) * percent / 100;
     const uint32_t g = ((c >> 5) & 0x3f) * percent / 100;
     const uint32_t b = (c & 0x1f) * percent / 100;
     return (CanvasColor)((r << 11) | (g << 5) | b);
+}
+
+static const int kPanelRadius = 4;
+
+// Each pixel once, except in the corners: they are mixed with the background.
+void paintPanel(Canvas& canvas, int x, int y, int w, int h, CanvasColor border, CanvasColor fill) {
+    static const int k = kPanelRadius;
+    for (int corner = 0; corner < 4; corner++) {
+        const int cx = corner & 1 ? x + w - k : x, cy = corner & 2 ? y + h - k : y;
+        canvas.setClip(cx, cy, cx + k, cy + k);
+        canvas.roundBox(x, y, w, h, k, 1.0f, border, fill);
+    }
+    canvas.setClip(x, y, x + w, y + h);
+    canvas.fill(x + k, y, w - 2 * k, 1, border);
+    canvas.fill(x + k, y + 1, w - 2 * k, k - 1, fill);
+    canvas.fill(x, y + k, 1, h - 2 * k, border);
+    canvas.fill(x + 1, y + k, w - 2, h - 2 * k, fill);
+    canvas.fill(x + w - 1, y + k, 1, h - 2 * k, border);
+    canvas.fill(x + k, y + h - k, w - 2 * k, k - 1, fill);
+    canvas.fill(x + k, y + h - 1, w - 2 * k, 1, border);
 }
 
 static void copyTrimmed(char* out, int size, const char* in) {
@@ -171,20 +191,32 @@ void ParamCell::paintValue(Canvas& canvas, int x, int y, bool centered, CanvasCo
 
 void ParamCell::paint(Canvas& canvas, int encoder, TFT_COLOR color, TFT_COLOR background, TFT_COLOR changed) const {
     const int x = left(encoder), y = top(encoder);
-    canvas.setClip(x, y, x + PITCH_X, y + HEIGHT);
-    canvas.fill(x, y, PITCH_X, HEIGHT, shadeOf(background, 100));
+    const int tileY = y - TILE_MARGIN;
+    const CanvasColor tile = canvasShade(color, 6);
+    canvas.setClip(x, tileY, x + PITCH_X, tileY + TILE_HEIGHT);
+    // The background only where the tile does not cover it.
+    static const int kTileW = 77;
+    const CanvasColor back = canvasShade(background, 100);
+    canvas.fill(x, tileY, 1, TILE_HEIGHT, back);
+    canvas.fill(x + 1 + kTileW, tileY, PITCH_X - 1 - kTileW, TILE_HEIGHT, back);
+    for (int corner = 0; corner < 4; corner++) {
+        canvas.fill(corner & 1 ? x + 1 + kTileW - kPanelRadius : x + 1, corner & 2 ? tileY + TILE_HEIGHT - kPanelRadius : tileY,
+                    kPanelRadius, kPanelRadius, back);
+    }
+    paintPanel(canvas, x + 1, tileY, kTileW, TILE_HEIGHT, tile, tile);
+    canvas.setClip(x, tileY, x + PITCH_X, tileY + TILE_HEIGHT);
     canvas.text(name_, x + kTextX, y, available_ && !readOnly_ ? kName : kNameOff);
     if (!available_) {
         return;
     }
     const bool hasChanged = changed != COLOR_NONE;
-    const CanvasColor lit = shadeOf(changed, 100);
+    const CanvasColor lit = canvasShade(changed, 100);
     if (readOnly_) {
         paintValue(canvas, x + kTextX, y + kValueDy, false, kNameOff);
         return;
     }
-    paintValue(canvas, x + kTextX, y + kValueDy, false, wrong_ ? shadeOf(COLOR_RED, 100) : (hasChanged ? lit : kWhite));
-    paintBar(canvas, x + kTextX, y + kBarDy, kBarW, kBarH, hasChanged ? lit : shadeOf(color, 100));
+    paintValue(canvas, x + kTextX, y + kValueDy, false, wrong_ ? canvasShade(COLOR_RED, 100) : (hasChanged ? lit : kWhite));
+    paintBar(canvas, x + kTextX, y + kBarDy, kBarW, kBarH, hasChanged ? lit : canvasShade(color, 100));
 }
 
 void ParamCell::paintMatrix(Canvas& canvas, int encoder, bool linked, TFT_COLOR color, TFT_COLOR background, TFT_COLOR changed) const {
@@ -192,31 +224,31 @@ void ParamCell::paintMatrix(Canvas& canvas, int encoder, bool linked, TFT_COLOR 
     static const int kBoxW = 77, kBoxH = 39, kJoinX = 160, kLinkDy = 19;
     const int x = left(encoder), y = top(encoder);
     const bool hasChanged = changed != COLOR_NONE;
-    const CanvasColor lit = shadeOf(changed, 100);
-    const CanvasColor link = shadeOf(color, 75);
+    const CanvasColor lit = canvasShade(changed, 100);
+    const CanvasColor link = canvasShade(color, 75);
     const CanvasColor join = linked ? link : kLine;
 
     if (encoder == 1) {
         const int middle = x + 39;
         canvas.setClip(78, y, 162, y + PITCH_Y);
-        canvas.fill(78, y, 84, PITCH_Y, shadeOf(background, 100));
+        canvas.fill(78, y, 84, PITCH_Y, canvasShade(background, 100));
         canvas.textCentered(name_, middle, y, kName);
         canvas.fill(78, y + kLinkDy, 84, 2, link);
         canvas.fill(kJoinX, y + kLinkDy + 2, 2, PITCH_Y, join);
-        paintBar(canvas, x, y + kLinkDy - 2, 76, 6, hasChanged ? lit : shadeOf(color, 100));
+        paintBar(canvas, x, y + kLinkDy - 2, 76, 6, hasChanged ? lit : canvasShade(color, 100));
         paintValue(canvas, middle, y + kLinkDy + 7, true, hasChanged ? lit : kWhite);
         return;
     }
 
     const int from = encoder == 5 ? kJoinX : x;
     canvas.setClip(from, y, x + PITCH_X, y + HEIGHT);
-    canvas.fill(from, y, x + PITCH_X - from, HEIGHT, shadeOf(background, 100));
+    canvas.fill(from, y, x + PITCH_X - from, HEIGHT, canvasShade(background, 100));
     if (encoder == 5) {
         canvas.fill(kJoinX, y, 2, kLinkDy + 2, join);
         canvas.fill(kJoinX, y + kLinkDy, 4, 2, join);
     }
     const bool used = !isNone();
-    canvas.roundBox(x + 1, y, kBoxW, kBoxH, 5.0f, 1.0f, used ? link : kLine, shadeOf(used ? color : background, used ? 20 : 100));
+    canvas.roundBox(x + 1, y, kBoxW, kBoxH, 5.0f, 1.0f, used ? link : kLine, canvasShade(used ? color : background, used ? 20 : 100));
     canvas.textCentered(name_, x + 39, y + 5, used ? kName : kNameOff);
     paintValue(canvas, x + 39, y + 20, true, hasChanged ? lit : (used ? kWhite : kNameOff));
 }

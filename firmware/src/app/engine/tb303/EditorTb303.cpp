@@ -233,22 +233,21 @@ EditorTb303::EditorTb303() {
     theme_.titleBackgroundColor = COLOR_YELLOW;
     theme_.titleTextColor = COLOR_BLACK;
 
-    theme_.pageLabelBackground = COLOR_YELLOW;
-    theme_.pageLabelColor = COLOR_BLACK;
-
     theme_.buttonColor = COLOR_YELLOW;
 
 
     theme_.infoPopupTitle = COLOR_GREEN_LIGHT;
 
-    // Same gap on the sides of the oscilloscope and of the meter.
-    theme_.oscilloX = 16;
-    theme_.oscilloW = 176;
+    // Same places as PreenSamp.
+    theme_.oscilloX = 8;
+    theme_.oscilloY = 156;
+    theme_.oscilloW = 200;
+    theme_.oscilloH = 106;
 
     theme_.meterVertical = true;
-    theme_.meterRect.x = 208;
-    theme_.meterRect.y = 160;
-    theme_.meterRect.w = 16;
+    theme_.meterRect.x = 217;
+    theme_.meterRect.y = 159;
+    theme_.meterRect.w = 15;
     theme_.meterRect.h = 100;
     theme_.meterColors = {COLOR_YELLOW, COLOR_ORANGE, COLOR_RED};
     theme_.oscilloTraceColor = COLOR_YELLOW;

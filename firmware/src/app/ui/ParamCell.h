@@ -13,6 +13,12 @@
 #include "Canvas.h"
 #include "TftDisplay.h"
 
+// A palette color at `percent` of its brightness.
+CanvasColor canvasShade(TFT_COLOR color, int percent);
+// Box with round corners of 4 pixels and a border of one pixel. Much faster than
+// Canvas::roundBox() for a large box. Changes the clip.
+void paintPanel(Canvas& canvas, int x, int y, int w, int h, CanvasColor border, CanvasColor fill);
+
 /*
  * What an editor shows for one encoder: a name, a value, and a bar that gives
  * the place of the value in its range. An editor fills it in
@@ -22,6 +28,8 @@ class ParamCell {
 public:
     // Under the title, and above the pictures of all the editors.
     static const int PITCH_X = 81, TOP = 55, PITCH_Y = 49, HEIGHT = 40;
+    // The tile behind a cell starts a bit above it.
+    static const int TILE_MARGIN = 2, TILE_HEIGHT = 43;
 
     static int left(int encoder) {
         return encoder % 3 * PITCH_X;

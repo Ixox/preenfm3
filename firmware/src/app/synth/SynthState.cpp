@@ -266,6 +266,13 @@ void SynthState::initNewPreset(int timbre) {
     restoreTestNote();
 }
 
+// A preset changed the engine: same number of voices as with the Mixer.
+static void setVoicesOfNewEngine(SynthState* synthState, int timbre) {
+    synthState->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_NUMBER_OF_VOICES,
+                                                   (float)synthState->mixerState_.instrumentState_[timbre].numberOfVoices,
+                                                   (float)synthState->getTimbre(timbre)->getEngineInitialVoices());
+}
+
 bool SynthState::loadPreset(int timbre, PFM3File const* bank, int patchNumber) {
     // Refused before anything is touched: the page auditions a preset as soon as
     // its slot is selected, and a preset whose engine already runs on another
@@ -282,10 +289,14 @@ bool SynthState::loadPreset(int timbre, PFM3File const* bank, int patchNumber) {
     propagateNoteOff();
     propagateBeforeNewParamsLoad(timbre);
 
+    const SynthEngineType oldEngine = timbres_[timbre].getEngine();
     bool loaded = storage_->getPatchBank()->loadPatch(bank, patchNumber, &timbres_[timbre]);
 
     if (loaded) {
         mixerState_.instrumentState_[timbre].engine = timbres_[timbre].getEngine();
+        if (timbres_[timbre].getEngine() != oldEngine) {
+            setVoicesOfNewEngine(this, timbre);
+        }
     }
 
     propagateAfterNewParamsLoad(timbre);
@@ -369,9 +380,13 @@ void SynthState::loadDx7Patch(int timbre, PFM3File const* bank, int patchNumber)
         if (type == SYNTH_ENGINE_INVALID) {
             type = SynthEngineFactory::defaultType();
         }
+        const SynthEngineType oldEngine = timbres_[timbre].getEngine();
         mixerState_.instrumentState_[timbre].engine = (uint8_t)type;
         timbres_[timbre].setEngine(type);
         timbres_[timbre].loadDx7Patch(packed);
+        if (type != oldEngine) {
+            setVoicesOfNewEngine(this, timbre);
+        }
     }
 
     propagateAfterNewParamsLoad(timbre);
@@ -450,6 +465,9 @@ void SynthState::buttonLongPressed(int button) {
         break;
     case SYNTH_MODE_EDITOR:
         displayEditor_->buttonLongPressed(currentTimbre_, button);
+        break;
+    case SYNTH_MODE_MENU:
+        displayMenu_->buttonLongPressed(button);
         break;
     default:
         break;

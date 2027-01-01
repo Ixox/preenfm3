@@ -54,6 +54,13 @@ Only `menu` and `page` load a page (a new set of bottom buttons and encoder
 slots). `selector`, `action`, `mode` and `inactive` do not change the page;
 they select a target or trigger an action.
 
+### Page title
+
+Every editor page has its title under the header, in white, with a mark and a line in the
+colour of the engine. PreenSamp adds the name and the length of the sample on the right.
+Each parameter is on a dark tile, except on the matrix page of PreenFM3. PreenWave draws its
+own pages.
+
 ### Page button behaviour
 
 On an editor page, pressing a page button:
@@ -138,6 +145,23 @@ button, numbered 1..5. Button 6 repeats the last choice.
 
 Load and save pages: encoder 1 picks the file, encoder 4 the slot, button 1
 confirms. On save pages the slot name is orange: it will be replaced.
+
+Name pages (the last page of a save, `Files > Create`, `Files > Rename`): a keyboard on
+the screen. Encoder 2 goes to the key on the left or right, encoder 3 changes the row: the
+key is written at the cursor at once. Encoder 1 moves in the name without any change, and
+the keyboard goes to the letter found there. On a space it stays on the last key.
+
+| # | Button | Action |
+|--:|--------|--------|
+| 1 | Save | Saves. Does nothing while the name is empty |
+| 2 | ABC/abc | Capitals, small letters, symbols. The letter at the cursor changes too |
+| 3 | Clear | Replaces the character at the cursor by a space. **Long press**: empties the name |
+| 4 | Delete | Removes the character at the cursor. After the end of the name, the one before |
+| 5 | Insert | Adds a space at the cursor; the last character is lost when the name is full |
+| 6 | Type | Writes the key and goes to the next character, for the same letter twice |
+
+Back leaves without saving. See `NameEditor` in
+[NameEditor.cpp](../firmware/src/app/ui/NameEditor.cpp).
 
 Instrument -/+ only work in the menu on `Preset` and its sub-pages, which show
 the instrument and preset name. On `Load`, `DX7` and `Random > Preset`, the
@@ -628,26 +652,23 @@ until the record action is pressed.
 Encoder 1 is `Source`: `USB`, `Inst 1` to `Inst 6`, except the instruments that
 use PreenSamp, or `Mix` (all the other instruments, with their pan and the reverb). Encoder 2 is `Bars`: `Off`, `1`, `2`, `4` or `8` bars of the
 sequencer, which the disc starts if it is stopped. Encoder 3 is `Chan`: `Mono` or `Ster`. Both are fixed
-during a take. The name of the take, or of the next one, is on the right of the page name. The meter and
+during a take. The name of the take, or of the next one, is on the right of the page title. The meter and
 the waveform show the source, before and during a take.
 
-One status line under the waveform: `WAIT USB` / `WAITING` / `WAIT BAR` / `REC m:ss` / `SD ERR`
+One status line at the bottom of the box of the waveform: `WAIT USB` / `WAITING` / `WAIT BAR` / `REC m:ss` / `SD ERR`
 in green (`Press Record` when idle), then `DROP n` in red when frames were lost
 during the current take. Only switches 1 and 2 do anything here; the
 `Name` sub-page is reachable **only** through a kept take, never from this row.
 
-**Name page.** Encoder 0 selects the character, encoder 3 changes it. All six
-buttons are action buttons (black fill, green border, white text) and none is a
-page selector:
+**Name page.** The keyboard of the menus (see 2.2), with capitals, digits, space,
+`-` and `_` only. It is at the place of the waveform and the level meter. An SD error
+or dropped samples are written above the buttons. Button 2 is different:
 
 | # | Button | Action |
 |--:|--------|--------|
-| 1 | Switch 1 | **Save**: rename the take and return to the Record page |
+| 1 | Switch 1 | **Save**: rename the take and open `Sound > Sample` |
 | 2 | Switch 2 | **Cancel**: delete the take and return to the Record page |
-| 3 | Switch 3 | space |
-| 4 | Switch 4 | `0` |
-| 5 | Switch 5 | `A` |
-| 6 | Switch 6 | next character |
+| 3-6 | Switch 3 to 6 | **Clear**, **Delete**, **Insert**, **Type** |
 
 The page opens with the name of the take already filled in.
 

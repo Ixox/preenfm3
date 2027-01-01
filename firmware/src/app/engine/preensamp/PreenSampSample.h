@@ -24,7 +24,7 @@
 #define PREENSAMP_STREAM_HALF    2048 // 4 KiB per half, per voice (8 KiB/voice)
 
 // Waveform overview (min/max per column). Matches the oscillo width.
-#define PREENSAMP_OVERVIEW_COLS 124
+#define PREENSAMP_OVERVIEW_COLS 190
 
 // Max bytes read from SD per main-loop iteration across all voices, so one
 // refill call cannot stall the UI. Larger than the old 512-frame cap so a

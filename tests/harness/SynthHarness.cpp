@@ -1,4 +1,6 @@
 #include "SynthHarness.h"
+#include "PersistenceMagic.h"
+#include "Pfm3FlashFormat.h"
 
 #include <algorithm>
 #include <cmath>
@@ -96,12 +98,41 @@ SynthHarness::SynthHarness() : samples_(0), sequencerMs_(0), renderDebt_(0) {
     synthState.propagateAfterNewMixerLoad();
 }
 
+// The tests measure pitch, channels and levels: on PFM3 they need one centred
+// sine without effects, not the sound of the "New preset" menu.
+static void loadPlainPfm3Sound(int timbre) {
+    Pfm3Preset plain = newPresetParams;
+    plain.engine1.algo = ALGO1;
+    plain.engineIm1 = {0, 0, 0, 0};
+    plain.engineIm2 = {0, 0, 0, 0};
+    plain.engineIm3 = {0, 0, 0, 0};
+    plain.engineMix1 = {1, 0, 1, 0};
+    plain.engineMix2 = {1, 0, 1, 0};
+    plain.engineMix3 = {1, 0, 1, 0};
+    const float ratio[] = {1, 1, 2, 4, 6, 2.5f};
+    for (int o = 0; o < 6; o++) {
+        (&plain.osc1)[o] = {OSC_SHAPE_SIN, OSC_FT_KEYBOARD, ratio[o], 0};
+        (&plain.env1Time)[o] = {o == 0 ? .07f : 0, .3f, 0, .4f};
+        (&plain.env1Level)[o] = {1, 1, 1, 0};
+    }
+    plain.effect2 = {FILTER2_OFF, .5f, .5f, 1};
+    plain.reverbSend = 0;
+
+    static uint32_t slot[256];
+    pfm3ParamsToFlash(&plain, (struct FlashSynthParams*)slot);
+    synth.getTimbre(timbre)->loadStorageBlob((const uint8_t*)slot, sizeof(slot) - 5, PRESET_CURRENT_VERSION);
+    synth.afterNewParamsLoad(timbre);
+}
+
 void SynthHarness::setEngine(int timbre, SynthEngineType engine, int voices) {
     MixerInstrumentState& instrument = synthState.mixerState_.instrumentState_[timbre];
     const uint8_t old = instrument.engine;
     instrument.engine = (uint8_t)engine;
     synthState.propagateNewMixerValue(MIXER_VALUE_ENGINE, (uint8_t)timbre, old, (float)engine);
     synthState.initNewPreset(timbre);
+    if (engine == SYNTH_ENGINE_PFM3) {
+        loadPlainPfm3Sound(timbre);
+    }
     setMixerValue(timbre, MIXER_VALUE_NUMBER_OF_VOICES, (float)(voices > 0 ? voices : synth.getTimbre(timbre)->getEngineInitialVoices()));
 }
 

@@ -193,15 +193,16 @@ const struct Pfm3Preset preenMainPreset  = {
 };
 
 const struct Pfm3Preset newPresetParams  = {
-        { ALGO1, 8, 1, 4} ,
+        // Warm electric key: 3 pairs, two of them detuned left and right
+        { ALG12, 8, 1, 4} ,
         // Modulation
-        { 0, 0, 0.0, 0 },
-        { 0, 0, 0.0, 0 } ,
-        { 0, 0, 0.0, 0} ,
+        { 0.7, 1.4, 0.6, 1.2 },
+        { 0.6, 1.0, 0, 0 } ,
+        { 0, 0, 0.12, 0} ,
         // Mix / Pan
-        { 1, 0, 1, 0} ,
-        { 1, 0, 1, 0} ,
-        { 1, 0, 1, 0} ,
+        { 0.8, -0.45, 1, 0} ,
+        { 0.8, 0.45, 1, 0} ,
+        { 0.18, 0, 1, 0} ,
         // Arpeggiator
         { 0.0, 90.0, 0.0, 1.0} ,
         { 1.0, 12.0, 14.0, 0.0} ,
@@ -209,26 +210,26 @@ const struct Pfm3Preset newPresetParams  = {
         // FX
         { 0, 0.5, 0.5, 1.0} ,
         // Oscillator
-        { OSC_SHAPE_SIN,  OSC_FT_KEYBOARD , 1.0, 0} ,
+        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 1, -0.05} ,
+        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 1, 0} ,
+        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 1, 0.05} ,
         { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 1, 0} ,
         { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 2, 0} ,
-        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 4, 0} ,
-        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 6, 0} ,
-        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 2.5, 0} ,
+        { OSC_SHAPE_SIN, OSC_FT_KEYBOARD , 7, 0} ,
         // Enveloppe: 6 time rows (attack, decay, sustain, release), then 6
         // level rows. EnvelopeTimeMemory comes first in Pfm3Preset.
-        { .07, .3, 0, .4 },
-        { 0, .3, 0, .4 },
-        { 0, .3, 0, .4 },
-        { 0, .3, 0, .4 },
-        { 0, .3, 0, .4 },
-        { 0, .3, 0, .4 },
-        { 1, 1, 1, 0 },
-        { 1, 1, 1, 0 },
-        { 1, 1, 1, 0 },
-        { 1, 1, 1, 0 },
-        { 1, 1, 1, 0 },
-        { 1, 1, 1, 0 },
+        { 0, .7, 5, .35 },
+        { 0, .5, 3, .3 },
+        { 0, .7, 5, .35 },
+        { 0, .5, 3, .3 },
+        { 0, .3, 1.5, .3 },
+        { 0, .15, .5, .15 },
+        { 1, .6, .15, 0 },
+        { 1, .55, .2, 0 },
+        { 1, .6, .15, 0 },
+        { 1, .55, .2, 0 },
+        { 1, .35, 0, 0 },
+        { 1, .2, 0, 0 },
 
         // Modulation matrix
         { MATRIX_SOURCE_PITCHBEND, 1.0, ALL_OSC_FREQ_HARM, 0} ,
@@ -270,8 +271,10 @@ const struct Pfm3Preset newPresetParams  = {
         { 1, 0, 1, 0} ,
         { 1, 0, 1, 0} ,
         // Effect 2
-        { 0, 0.5, 0.5, 1.0} ,
+        { FILTER2_CHORUS, 0.25, 0.2, 0.3} ,
         "Default",
-        ARP_ADVANCED_DEFAULT
+        ARP_ADVANCED_DEFAULT,
+        // Reverb send
+        0.06
 };
 // clang-format on

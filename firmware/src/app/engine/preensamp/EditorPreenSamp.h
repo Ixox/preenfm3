@@ -34,16 +34,24 @@ public:
     void drawAlgorithm() override;
     void displayEditorTitle() override;
     const TftLogo* getLogo() const override;
+#ifdef PREENSAMP_LITE
+    bool isLite() const override {
+        return true;
+    }
+#endif
     void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) override;
     void readParamCell(int encoder, ParamCell& cell) override;
     void encoderTurned(int encoder, int ticks) override;
     void newEngineParamValue(int& refreshStatus, int timbre, int paramId, int context, float oldValue, float newValue) override;
     void buttonPressed(int button) override;
+    void buttonLongPressed(int instrument, int button) override;
     void slowTick() override;
     void mainLoopTask() override;
     void preparePage() override;
     void refreshOscilloBG() override;
     bool getMeterGeometry(int timbre, Rect& rect) override;
+    bool getPageInfo(char* text) const override;
+    void paintCanvas(int zone, Canvas& canvas) override;
     bool wantsLiveOscillo() const override {
         return false; // the sampler draws its own sample waveform instead.
     }
@@ -52,11 +60,16 @@ public:
 private:
     Timbre* timbre();
     void readActionCell(int action, ParamCell& cell);
-    void clearWaveArea();
-    void drawWaveColumn(int col);
-    void drawWaveform();
-    void drawMarkers();
-    void eraseMarkerColumn(int x);
+
+    enum { ZONE_WAVE = ZONE_EDITOR, ZONE_RECORD_BOX, ZONE_RECORD_STATUS, ZONE_RECORD_SCOPE };
+    void requestWave(bool force);
+    CanvasColor panelColor() const;
+    void paintWave(Canvas& canvas);
+    void paintMarker(Canvas& canvas, int marker, int x, CanvasColor color);
+    void paintVoicesBlocked(Canvas& canvas);
+    void paintRecordScope(Canvas& canvas);
+    void setStatus(const char* text, TFT_COLOR color, const char* warning = "");
+    void paintStatus(Canvas& canvas);
 
     // Sample menu (Name / Record pages).
     void enterNamePage();
@@ -69,7 +82,6 @@ private:
     void cancelNamedTake(int mainPage);
     void commitRename();
     void drawRecordStatus();
-    void drawRecordFile();
     void openNamePage();
     bool isRecordSource(int source) const;
     void prepareRecordMonitor();
@@ -86,7 +98,6 @@ private:
     void showMessage(const char* text);
     bool onRecordMainPage() const;
     void drawEmptyValue();
-    void drawVoicesBlocked();
 
     NameEditor nameEditor_;
     char nameBuffer_[9] = {0};
@@ -96,6 +107,9 @@ private:
     // + drops). -1 forces a repaint, which preparePage() uses after the page is
     // cleared.
     int lastStatusValue_ = -1;
+    char statusText_[23] = "";
+    char statusWarning_[16] = ""; // in red after the text
+    TFT_COLOR statusColor_ = COLOR_GREEN;
     PreenSampPeakSearch peakSearch_;
     // Last Snap, to undo it.
     uint32_t snapFrom_ = 0;
@@ -111,18 +125,18 @@ private:
     uint32_t heldPeakMs_ = 0;
     int lastPeakText_ = 0;
     uint8_t recordScopeX_ = 0;
+    float recordScopeLevel_ = 0.0f;
     bool recordScopeShown_ = false;
     PreenSampRecorderState lastRecState_ = PREENSAMP_REC_IDLE;
     // Page key (menu << 4 | editPage) last prepared; 0xFF = nothing yet, so the
     // first draw counts as a page entry.
     uint8_t lastPreparedPage_ = 0xFF;
 
+    bool waveQueued_ = false;   // the box of the waveform waits in the TFT queue
     bool waveformDirty_ = true; // needs (re)draw / overview refresh
     uint16_t lastLoadGen_ = 0;  // last sampLoadGeneration() seen
     uint8_t lastVoices_ = 0;    // last voice count seen: a stereo sample can lower it
     enum { MARKER_START, MARKER_END, MARKER_LOOP_START, MARKER_COUNT };
-    int lastMarkerX_[MARKER_COUNT] = {-1, -1, -1}; // previous marker columns (to erase on move)
-    uint8_t lastMarkerW_[MARKER_COUNT] = {1, 1, 1}; // marker widths actually painted
 
     // Sample view (Sound/Trim). View state only: never stored in the preset.
     void resetView();
@@ -133,7 +147,6 @@ private:
     void applyZoom(int ticks);
     int viewAnchor();
     uint32_t markerFrame(int marker);
-    void forgetMarkers();
     bool followCursor();
     void fitView(uint32_t s, uint32_t e);
     void zoomToSelection();

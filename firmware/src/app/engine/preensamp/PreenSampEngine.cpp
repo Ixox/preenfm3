@@ -775,14 +775,30 @@ uint8_t PreenSampEngine::getMaxVoices() const {
 // The sample, the setting or the voices of the other timbres may have changed.
 void PreenSampEngine::updateStereo() {
     if (!sampTimbreUsesEngine(timbreNumber_)) {
+        loweredTo_ = 0;
         return;
     }
     stereo_ = wantsStereo() && placesLeft() >= 2;
     const int voices = synthState_->mixerState_.instrumentState_[timbreNumber_].numberOfVoices;
     const int maxVoices = getMaxVoices();
+    if (voices != loweredTo_) {
+        loweredTo_ = 0; // changed by the user
+    }
+    int newVoices = voices;
     if (voices > maxVoices) {
+        newVoices = maxVoices;
+        if (stereo_) {
+            voicesBefore_ = loweredTo_ != 0 ? voicesBefore_ : (uint8_t)voices;
+            loweredTo_ = (uint8_t)maxVoices;
+        }
+    } else if (loweredTo_ != 0 && !wantsStereo()) {
+        // Back to mono: as many as before, if the other timbres left them.
+        newVoices = voicesBefore_ < maxVoices ? voicesBefore_ : maxVoices;
+        loweredTo_ = 0;
+    }
+    if (newVoices != voices) {
         synthState_->propagateNewMixerValueFromExternal(timbreNumber_, MIXER_VALUE_NUMBER_OF_VOICES, (float)voices,
-                                                        (float)maxVoices);
+                                                        (float)newVoices);
     }
     const bool canPlay = synthState_->mixerState_.instrumentState_[timbreNumber_].numberOfVoices > 0;
     sampSetPreloads(timbreNumber_, canPlay ? placesPerVoice() : 0);

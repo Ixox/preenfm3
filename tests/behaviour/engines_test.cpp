@@ -398,6 +398,55 @@ TEST_CASE("engine PFM3: a high saw does not alias") {
     }
 }
 
+// Times the sound jumps between the side and the center.
+static int panJumps(SynthHarness& h, double ms) {
+    h.clearAudio();
+    h.render(ms);
+    const size_t count = h.output(0).size();
+    const size_t window = 480;
+    int jumps = 0;
+    bool wasPanned = false;
+    for (size_t start = 0; start + window <= count; start += window) {
+        const float difference = rmsDb(h.output(0).data() + start, window) - rmsDb(h.output(1).data() + start, window);
+        const bool panned = std::fabs(difference) > 10.0f;
+        if (start > 0 && panned != wasPanned) {
+            jumps++;
+        }
+        wasPanned = panned;
+    }
+    return jumps;
+}
+
+TEST_CASE("engine PFM3: the step sequencer follows a new BPM") {
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PFM3);
+    Preenfm3Engine* engine = SynthEngineFactory::getPfm3(0);
+    REQUIRE(engine != nullptr);
+    Pfm3Preset preset = *engine->getPfm3Preset();
+    MatrixRowParams* rows = &preset.matrixRowState1;
+    memset(rows, 0, MATRIX_SIZE * sizeof(MatrixRowParams));
+    preset.matrixRowState1.source = MATRIX_SOURCE_LFOSEQ1;
+    preset.matrixRowState1.mul = 6.0f;
+    preset.matrixRowState1.dest1 = ALL_PAN;
+    preset.lfoSeq1.bpm = 60;
+    preset.lfoSeq1.gate = 1.0f;
+    for (int s = 0; s < 16; s++) {
+        preset.lfoSteps1.steps[s] = (s & 1) ? 15 : 0;
+    }
+    engine->applyPfm3Preset(preset);
+    synth.afterNewParamsLoad(0);
+    h.noteOn(60);
+    h.render(200);
+    const int slow = panJumps(h, 2000);
+    REQUIRE(slow > 2);
+
+    // The same write as the encoder.
+    const int bpm = pfm3FlatIndex(pfm3Param(Pfm3Block::LfoSeq, 0, 0));
+    synth.getTimbre(0)->setParamValue(bpm, 60.0f, 200.0f);
+    h.render(200);
+    CHECK(panJumps(h, 2000) > slow * 2);
+}
+
 TEST_CASE("engine PFM3: a voice forgets the modulation of the previous preset") {
     SynthHarness h;
     h.setEngine(0, SYNTH_ENGINE_PFM3);
@@ -1377,7 +1426,7 @@ TEST_CASE("PreenSamp: a stereo voice counts for two") {
     CHECK(synth.getTimbre(0)->getEngineMaxVoices() == 2);
     setStereo(0, false);
     h.render(50);
-    CHECK(voicesOf(0) == 2); // the user raises it
+    CHECK(voicesOf(0) == 4); // as before the stereo sample
     h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 3);
 
     // One place left: the other timbres do not lose anything.
@@ -1399,6 +1448,49 @@ TEST_CASE("PreenSamp: a stereo voice counts for two") {
     CHECK(sampEngine(1)->placesPerVoice() == 2);
     CHECK(synth.getTimbre(0)->getEngineMaxVoices() == 2);
     CHECK(voicesOf(0) == 2);
+}
+
+TEST_CASE("PreenSamp: the voices come back after a stereo sample") {
+    fakeCardSetSample("STEREO.WAV", wavFile(2, 40000, twoTones));
+    SynthHarness h;
+    h.setEngine(0, SYNTH_ENGINE_PREENSAMP);
+    h.setEngine(1, SYNTH_ENGINE_PREENSAMP);
+    h.setMixerValue(1, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 3);
+    loadCardSample(0);
+    for (int k = 0; k < 3; k++) {
+        setStereo(0, true);
+        h.render(50);
+        CHECK(voicesOf(0) == 1);
+        setStereo(0, false);
+        h.render(50);
+        CHECK(voicesOf(0) == 3);
+    }
+
+    // The other timbre took a voice meanwhile.
+    setStereo(0, true);
+    h.render(50);
+    h.setMixerValue(1, MIXER_VALUE_NUMBER_OF_VOICES, 2);
+    setStereo(0, false);
+    h.render(50);
+    CHECK(voicesOf(0) == 2);
+    CHECK(voicesOf(1) == 2);
+    // A voice given back later is not taken.
+    h.setMixerValue(1, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    h.render(50);
+    CHECK(voicesOf(0) == 2);
+
+    // Changed by hand with a stereo sample: kept.
+    h.setMixerValue(1, MIXER_VALUE_NUMBER_OF_VOICES, 0);
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 4);
+    setStereo(0, true);
+    h.render(50);
+    CHECK(voicesOf(0) == 2);
+    h.setMixerValue(0, MIXER_VALUE_NUMBER_OF_VOICES, 1);
+    h.render(50);
+    setStereo(0, false);
+    h.render(50);
+    CHECK(voicesOf(0) == 1);
 }
 
 TEST_CASE("PreenSamp: loading a sample under a held note") {

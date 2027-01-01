@@ -447,8 +447,9 @@ refill moving the window under the head: it costs a sample or two, is masked by
 the envelope, and does not raise the alarm.
 
 `EditorPreenSamp::slowTick()` shows the **peak** of the last window as a single
-percentage at `getStatusMessagePosY()` in small chars (`SD Load: 12%`), then
-resets it. It is only repainted when the value changes. Colour: green < 50,
+percentage at the bottom of the box of the waveform, in small chars (`SD Load: 12%`),
+then resets it. Nothing is shown at 0 %, nor on the Arp/Fx page. It is only repainted
+when the value changes. Colour: green < 50,
 yellow < 90, red ≥ 90.
 
 A healthy loop stays in the low single digits; a rising or red value means the
@@ -461,6 +462,10 @@ Two main-menu pages (bottom buttons): **Sound** and **Record**. The **Sound** me
 has these buttons, in this order: **Sample**, **Trim**, **Env**, **Mod** and
 **Arp/Fx**. The last one opens the page shared with the other engines; leaving it
 goes back to **Sound**.
+
+The `prod` firmware writes LITE over the logo, in the Mixer and on the main page
+(`PREENSAMP_LITE`, `drawLiteTag()` in
+[EditorEngine.cpp](../firmware/src/app/ui/EditorEngine.cpp)). Nothing else changes.
 
 **Sound → Sample**
 
@@ -478,8 +483,9 @@ With `Stereo` `On`, the two channels of a stereo file are played left and right.
 `Off`, they are mixed to mono, as in the older firmwares.
 
 - **A stereo voice counts for two** of the four shared voices: one timbre can play two
-  notes in stereo. `Voices` is lowered when it has to be. Back to mono, it is raised by
-  hand.
+  notes in stereo. `Voices` is lowered when it has to be. Back to mono, it gets its
+  number back, or what the other timbres left. A number changed by hand meanwhile is kept
+  (`updateStereo()` in [PreenSampEngine.cpp](../firmware/src/app/engine/preensamp/PreenSampEngine.cpp)).
 - A new stereo sample is `On`. With only one voice left by the other timbres it stays
   `Off`, and turning it `On` shows `1 voice left`.
 - A preset saved with `On` keeps it. With only one voice left it plays in mono, until the
@@ -616,7 +622,7 @@ playing. The values travel as `float`, so they are exact up to 16.7 million fram
 (8.7 minutes at 32 kHz), then in steps of 2.
 
 One encoder detent moves a marker by about one pixel of the **visible window**
-(`step = viewFrames / 124`), so the resolution follows the zoom: at the maximum zoom,
+(`step = viewFrames / 190`), so the resolution follows the zoom: at the maximum zoom,
 one detent is one frame.
 
 When the length of the file changes, for example when it is sent again by the console,
@@ -693,7 +699,7 @@ page stays put.
 | E2 | **Bars**: `Off` (at power-on), `1`, `2`, `4` or `8`. Not saved, and fixed during a take. See *Bars* |
 | E3 | **Chan**: `Mono` (at power-on) or `Ster`. Not saved, and fixed during a take |
 
-The name of the take, or of the next one, is on the right of the page name. It follows the highest
+The name of the take, or of the next one, is on the right of the page title. It follows the highest
 `RECnnnnn` of the card, up to `REC99999`. The `samples` folder is created at the
 first take if the card does not have it.
 
@@ -743,17 +749,19 @@ From USB, the delay of the computer is not corrected.
 [buildFir()](../firmware/src/app/engine/preensamp/PreenSampRecorder.cpp#L78), removes what is above 16 kHz: without it, the
 bright sounds come back as false lower notes.
 
-**Name sub-page.** All six buttons are action buttons (black fill, green border,
-white text) and none is a page selector:
+**Name sub-page.** A keyboard on the screen, see `NameEditor` in
+[NameEditor.cpp](../firmware/src/app/ui/NameEditor.cpp): E2 and E3 choose a key, which is
+written at the cursor at once, and E1 moves in the name. It is at the place of the waveform and the level meter, which come back when
+the page is left. None of the buttons is a page selector:
 
 | # | Button | Action |
 |--:|--------|--------|
-| 1 | Switch 1 | **Save**: rename the take, then back to the Record page |
+| 1 | Switch 1 | **Save**: rename the take, then open `Sound > Sample`. An empty name keeps `RECnnnnn` |
 | 2 | Switch 2 | **Cancel**: delete the take, then back to the Record page |
-| 3 | Switch 3 | space |
-| 4 | Switch 4 | `0` |
-| 5 | Switch 5 | `A` |
-| 6 | Switch 6 | next character |
+| 3 | Switch 3 | **Clear**: replace the character at the cursor by a space. Long press: empty the name |
+| 4 | Switch 4 | **Delete**: the character at the cursor, or the one before after the end of the name |
+| 5 | Switch 5 | **Insert**: a space at the cursor |
+| 6 | Switch 6 | **Type**: write the key and go to the next character, for the same letter twice |
 
 Save and Cancel only act on the take just recorded. If its file could not be
 loaded, the page opens on nothing, so another sample can never be renamed or
@@ -763,10 +771,10 @@ deleted by mistake.
 change and re-enters the Record page, which rebuilds its status lines, blink and
 action buttons.
 
-One status line under the waveform is owned by the page, in the small font at
-`getStatusMessagePosY()`: `WAIT USB` (the computer sends nothing), `WAITING` (no
+One status line at the bottom of the box of the waveform is owned by the page, in the
+small font, see `setStatus()`: `WAIT USB` (the computer sends nothing), `WAITING` (no
 sound yet), `REC m:ss` or `SD ERR` in green, followed by `DROP n` in red when the
-tap lost frames during the current take.
+tap lost frames during the current take. On the Name page it is above the buttons.
 
 The page keeps the tap attached while it is open
 ([sampRecorderMonitor()](../firmware/src/app/engine/preensamp/PreenSampRecorder.cpp#L626)), so the meter works between the takes.
@@ -782,12 +790,21 @@ The selected name is shown under E1 (first 5 chars, big font).
 
 **Waveform instead of the live oscilloscope.** The PreenSamp engine returns
 `wantsLiveOscillo() == false`, so `ScreenEditor::refreshOscilloBG()` disables the
-live audio trace. `EditorPreenSamp::drawAlgorithm()` paints a static min/max
-waveform (blue) of the **visible window** in the oscillo rect, with
-**yellow = start**, **red = end**, **green = loop start** (when Loop is `On`), and
+live audio trace. `EditorPreenSamp::paintWave()` paints a static min/max
+waveform (blue) of the **visible window** in a box of 200 x 106 pixels. What is before the
+start and after the end is dark, and the loop has a lighter background. Each marker is a
+line with a flag: **red = start**, **green = end**, **yellow = loop start** (when Loop is
+`On`), and
 the anchored marker (the zoom pivot) drawn 2 px wide. When the loop start is on the
-start, the yellow line hides it. The shared Arp/Fx pages show the steps or the
+start, the red line hides it. The shared Arp/Fx pages show the steps or the
 effects at this place instead.
+
+The whole box is painted at once by `paintCanvas()`, from the current state.
+`requestWave()` asks for it, and does nothing when it is already waiting in the TFT queue.
+
+The right of the page title shows the name of the sample and its length in seconds, see
+`getPageInfo()` in
+[EditorPreenSamp.cpp](../firmware/src/app/engine/preensamp/EditorPreenSamp.cpp).
 
 **Sample view (zoom / scroll).** The view is state of the editor, never stored in
 the preset: `zoomX10_` (10 = 1.0x), `viewStart_`, `viewAnchor_` (start,
@@ -808,7 +825,7 @@ turned `Off` while it is the loop start, the zoom goes back to the start marker.
   window per crossing, and the cursor sweeps across the plot.
 - A new sample resets the view to 1.0x on the full file.
 
-The overview (`int16_t overviewMin/Max[124]` plus `overviewStart`/`overviewFrames`
+The overview (`int16_t overviewMin/Max[190]` plus `overviewStart`/`overviewFrames`
 in `PreenSampSample`) covers the **visible window**, not the whole file, so the
 plot keeps one column per pixel at any zoom. It is built **lazily by
 `mainLoopTask()`** (thread mode), a few columns per call: for each column it seeks

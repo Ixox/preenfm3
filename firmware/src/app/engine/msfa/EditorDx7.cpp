@@ -252,14 +252,10 @@ EditorDx7::EditorDx7() {
     theme_.titleBackgroundColor = COLOR_GRAY_DARK;
     theme_.titleTextColor = COLOR_WHITE;
 
-    theme_.pageLabelBackground = COLOR_GRAY_LIGHT;
-    theme_.pageLabelColor = COLOR_BLACK;
-
     theme_.buttonColor = COLOR_GRAY_LIGHT;
 
 
     theme_.infoPopupTitle = COLOR_WHITE;
-
 
     theme_.algoColor = COLOR_GRAY_LIGHT;
 

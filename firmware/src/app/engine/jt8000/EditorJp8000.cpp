@@ -314,9 +314,6 @@ EditorJp8000::EditorJp8000() {
     theme_.titleBackgroundColor = COLOR_STEEL_BLUE;
     theme_.titleTextColor = COLOR_CREAM;
 
-    theme_.pageLabelBackground = COLOR_STEEL_BLUE;
-    theme_.pageLabelColor = COLOR_CREAM;
-
     theme_.buttonColor = COLOR_STEEL_BLUE_LIGHT;
 
 
@@ -325,16 +322,17 @@ EditorJp8000::EditorJp8000() {
     theme_.infoPopupTitle = COLOR_YELLOW;
     theme_.infoPopupText = COLOR_WHITE;
 
-    theme_.paramX = 6;
-
-    theme_.oscilloX = 20;
-    theme_.oscilloW = 152;
+    // Same places as PreenSamp.
+    theme_.oscilloX = 8;
+    theme_.oscilloY = 156;
+    theme_.oscilloW = 200;
+    theme_.oscilloH = 106;
     theme_.oscilloTraceColor = COLOR_YELLOW;
 
     theme_.meterVertical = true;
-    theme_.meterRect.x = 204;
-    theme_.meterRect.y = 160;
-    theme_.meterRect.w = 16;
+    theme_.meterRect.x = 217;
+    theme_.meterRect.y = 159;
+    theme_.meterRect.w = 15;
     theme_.meterRect.h = 100;
     theme_.meterColors = {COLOR_YELLOW, COLOR_ORANGE, COLOR_RED};
 }

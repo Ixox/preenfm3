@@ -299,20 +299,18 @@ void ScreenEditor::refreshEditorByStep(int& refreshStatus, int& endRefreshStatus
             drawMeter();
             break;
         case 20: {
-            const EditorTheme& theme = editor->getTheme();
-            const EditorTheme& engineTheme = engineEditor->getTheme();
-            const TFT_COLOR background = engineTheme.backgroundColor;
-            const TFT_COLOR labelBackground = engineTheme.pageLabelBackground;
-            const int pageLabelY = engineTheme.paramY;
-            const TFT_COLOR labelColor = labelBackground != COLOR_NONE ? labelBackground : background;
+            const EditorTheme& theme = engineEditor->getTheme();
+            const TFT_COLOR background = theme.backgroundColor;
+            const int top = EditorEngine::PAGE_MARK_Y;
             tft_->pauseRefresh();
-            tft_->fillArea(0, 40, 240, ParamCell::top(3) + ParamCell::HEIGHT - 40, background);
-            tft_->fillArea(0, pageLabelY - 1, 240, Font_Large.height + 1, labelColor);
-            tft_->setCursorInPixel(engineTheme.paramX, pageLabelY);
-            tft_->setCharBackgroundColor(labelColor);
-            tft_->setCharColor(theme.pageLabelColor);
+            tft_->fillArea(0, top, 240, ParamCell::top(3) - ParamCell::TILE_MARGIN + ParamCell::TILE_HEIGHT - top, background);
+            tft_->fillArea(EditorEngine::PAGE_MARK_X, top, EditorEngine::PAGE_MARK_W, EditorEngine::PAGE_MARK_H, theme.buttonColor);
+            tft_->setCursorInPixel(EditorEngine::PAGE_TITLE_X, EditorEngine::PAGE_TITLE_Y);
+            tft_->setCharBackgroundColor(background);
+            tft_->setCharColor(COLOR_WHITE);
             editor->printPageHeader();
             tft_->print(page->states[editor->getButtonState(page)]->stateLabel);
+            editor->drawPageInfo();
             editor->preparePage();
             break;
         }

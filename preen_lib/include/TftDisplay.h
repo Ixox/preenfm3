@@ -112,6 +112,9 @@ enum TFT_COLOR {
     COLOR_LOGO_BLUE_DARK,
     COLOR_LOGO_BLUE_VERY_DARK,
 
+    // Blue of the PreenSamp logo
+    COLOR_SAMP_BLUE,
+
     // Purple
     COLOR_PURPLE_DARK,
     COLOR_PURPLE,

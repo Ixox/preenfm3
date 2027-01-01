@@ -166,8 +166,12 @@ note below C2 has less treble: a C1 has nothing above 4.2 kHz.
 The small and prod firmwares (`cmake --build build --target small`, or `prod`) only have
 Analog and Vowels, to save 422 KB of flash, and room for one .wav file instead of two. A
 preset that uses another table plays Analog there: 13 of the 37 factory presets. It keeps
-its own table: its name is still shown, and a normal build plays it. When a second .wav
-file is needed at the same time, the editor shows `no room`.
+its own table: its name is still shown, and a normal build plays it. The lite
+[preset bank](#preset-bank) has no such preset. When a second .wav file is needed at the
+same time, the editor shows `no room`.
+
+With `PREENWAVE_LITE`, the Mixer writes LITE over the logo (`drawLiteTag()` in
+[EditorEngine.cpp](../firmware/src/app/ui/EditorEngine.cpp)).
 
 Both use the define `PREENWAVE_LITE`, set in the
 [CMakeLists.txt](../firmware/src/app/engine/preenwave/CMakeLists.txt) of the engine. In the prod
@@ -433,10 +437,17 @@ presets are in `SOUNDS`, their volumes in `VOLUMES`, and the layout of a slot is
 of the file.
 
 ```sh
-python3 scripts/gen_preenwave_bank.py    # writes build/PreenWav.bnk
+python3 scripts/gen_preenwave_bank.py           # writes build/PreenWav.bnk
+python3 scripts/gen_preenwave_bank.py --lite    # writes build/PW_LITE.BNK
 ```
 
-- On the card, it is `/pfm3/PREENWAV.BNK`. For the simulator, copy it to `simulator/sdcard/pfm3/`.
+`--lite` makes the bank for a firmware that only has Analog and Vowels: the 24 sounds of
+`SOUNDS` that use no other table, and the 8 of `LITE_SOUNDS`, which are only in this bank.
+It stops with an error if a sound of `LITE_SOUNDS` uses another table. The bank also plays
+on a normal build.
+
+- On the card, they are `/pfm3/PREENWAV.BNK` and `/pfm3/PW_LITE.BNK`. For the simulator,
+  copy them to `simulator/sdcard/pfm3/`.
 - The script has its own copy of the names and of the order of the parameters: change it
   with the firmware.
 - `COMMON` has the connections added to every sound. `velocity_cutoff` changes the amount of

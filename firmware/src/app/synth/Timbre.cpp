@@ -386,14 +386,20 @@ void Timbre::init(SynthState* synthState, int timbreNumber) {
     SynthEngineFactory::init(this, synthState);
     engineImpl_ = SynthEngineFactory::get(engine_, timbreNumber_);
     clampVoicesToEngineMax();
-    sharedParams().engineArp1 = preenMainPreset.engineArp1;
-    sharedParams().engineArp2 = preenMainPreset.engineArp2;
-    sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
-    sharedParams().effect1 = preenMainPreset.effect1;
-    sharedParams().effect2 = preenMainPreset.effect2;
-    memcpy(sharedParams().presetName, preenMainPreset.presetName, sizeof(sharedParams().presetName));
-    // Engines that name their default patch override the PFM3 placeholder (PFM3
-    // returns "" and keeps "Pfm3 Sound").
+#if ENGINE_ENABLED_PFM3
+    const Pfm3Preset& start = engine_ == SYNTH_ENGINE_PFM3 ? newPresetParams : preenMainPreset;
+#else
+    const Pfm3Preset& start = preenMainPreset;
+#endif
+    sharedParams().engineArp1 = start.engineArp1;
+    sharedParams().engineArp2 = start.engineArp2;
+    sharedParams().engineArpUserPatterns = start.engineArpUserPatterns;
+    sharedParams().effect1 = start.effect1;
+    sharedParams().effect2 = start.effect2;
+    sharedParams().reverbSend = start.reverbSend;
+    memcpy(sharedParams().presetName, start.presetName, sizeof(sharedParams().presetName));
+    // Engines that name their default patch override this name (PFM3 returns ""
+    // and keeps it).
     {
         const char* engineDefault = engineImpl_->getStorageDefaultName();
         if (engineDefault != nullptr && engineDefault[0] != 0) {
@@ -485,6 +491,7 @@ void Timbre::resetSharedSettings() {
     sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
     sharedParams().effect1 = preenMainPreset.effect1;
     sharedParams().effect2 = preenMainPreset.effect2;
+    sharedParams().reverbSend = preenMainPreset.reverbSend;
 }
 
 void Timbre::clampVoicesToEngineMax() {
@@ -509,6 +516,7 @@ void Timbre::loadDx7Patch(const uint8_t* packedPatch) {
     sharedParams().engineArpUserPatterns = preenMainPreset.engineArpUserPatterns;
     sharedParams().effect1 = preenMainPreset.effect1;
     sharedParams().effect2 = preenMainPreset.effect2;
+    sharedParams().reverbSend = preenMainPreset.reverbSend;
 
     engineImpl_->loadDx7Patch(packedPatch);
     presetReplaced();

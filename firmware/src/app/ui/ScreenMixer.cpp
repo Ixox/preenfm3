@@ -949,6 +949,9 @@ void ScreenMixer::showEngineLogo(int timbre) {
     tft_->fillArea(0, y + MIXER_LOGO_LINE_H / 2, 240, height - MIXER_LOGO_LINE_H, background);
     if (logo != nullptr) {
         tft_->drawLogoAt(logo, (uint8_t)((240 - logo->width) / 2), (uint16_t)(y + (height - logo->height) / 2));
+        if (editor->isLite()) {
+            EditorEngine::drawLiteTag(tft_, y + height - MIXER_LOGO_LINE_H / 2 - 3);
+        }
         return;
     }
     const char* title = editor->getTitleText();

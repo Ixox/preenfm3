@@ -33,6 +33,11 @@ public:
     SynthEngineType getEngineType() const override;
     const char* getTitleText() const override;
     const TftLogo* getLogo() const override;
+#ifdef PREENWAVE_LITE
+    bool isLite() const override {
+        return true;
+    }
+#endif
     const struct EditorMenu* getEngineMenu(int page) const override;
     bool drawsWholeScreen() const override;
     void drawWholeScreen() override;

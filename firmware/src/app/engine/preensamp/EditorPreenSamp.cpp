@@ -26,7 +26,6 @@
 
 static int appendLiteral(char* buf, int n, const char* text);
 static int appendDec(char* buf, int n, uint32_t value);
-static void padStatus(char* buf, int& n, int width);
 
 // Font_Large custom glyph (index 98) used as the Record action button label.
 #define PREENSAMP_GLYPH_RECORD 130
@@ -42,8 +41,8 @@ enum PreenSampAction : uint8_t {
 };
 
 // Name field: the Name page draws the take name here (large font, 10 px per char).
-#define NAME_FIELD_X 8
-#define NAME_FIELD_Y 56
+// Below the header and the values, down to the buttons.
+#define PICTURE_AREA_Y (ParamCell::top(3) - ParamCell::TILE_MARGIN + ParamCell::TILE_HEIGHT)
 static const char* const sampInfoLines[] = {
     "4 voices, 2 in stereo",
     "",
@@ -65,13 +64,16 @@ static const char* const sampInfoLines[] = {
 #define REC_METER_Y 124
 #define REC_METER_W 224
 #define REC_METER_H 12
-#define REC_FILE_X  148
-#define REC_SCOPE_X 20
-#define REC_SCOPE_W 200
 // Values of lastPeakText_ that are not dB.
 #define PEAK_TEXT_CLIP    1
 #define PEAK_TEXT_SILENCE -100
 #define PEAK_TEXT_NONE    -1000
+
+// Waveform inside its box, one pixel for each column of the overview.
+static const int kWaveInset = 5;
+static const int kWaveW = PREENSAMP_OVERVIEW_COLS;
+// Status line, at the bottom of the box.
+static const int kStatusH = 14;
 
 // Above the six buttons of the main page, so it is only reached from Sound.
 static const int PREENSAMP_PAGE_ARP_FX = 6;
@@ -243,24 +245,22 @@ EditorPreenSamp::EditorPreenSamp() {
     theme_.titleTextColor = COLOR_WHITE;
     theme_.titleBackgroundColor = COLOR_BLACK;
 
-    theme_.infoPopupTitle = COLOR_STEEL_BLUE;
+    theme_.infoPopupTitle = COLOR_SAMP_BLUE;
 
-    theme_.pageLabelColor = COLOR_STEEL_BLUE;
+    theme_.buttonColor = COLOR_SAMP_BLUE;
 
-    theme_.buttonColor = COLOR_STEEL_BLUE_LIGHT;
+    theme_.oscilloX = 8;
+    theme_.oscilloY = 156;
+    theme_.oscilloW = kWaveW + 2 * kWaveInset;
+    theme_.oscilloH = 106;
 
-    theme_.oscilloX = 40;
-    theme_.oscilloY = 160;
-    theme_.oscilloW = 124;
-    theme_.oscilloH = 80;
-
-    theme_.meterRect.x = 185;
-    theme_.meterRect.y = 160;
+    theme_.meterRect.x = 217;
+    theme_.meterRect.y = 159;
     theme_.meterRect.w = 15;
-    theme_.meterRect.h = 80;
+    theme_.meterRect.h = 100;
     theme_.meterVertical = true;
-    theme_.meterColors = {COLOR_STEEL_BLUE_LIGHT, COLOR_ORANGE, COLOR_RED};
-    theme_.oscilloTraceColor = COLOR_STEEL_BLUE;
+    theme_.meterColors = {COLOR_SAMP_BLUE, COLOR_ORANGE, COLOR_RED};
+    theme_.oscilloTraceColor = COLOR_SAMP_BLUE;
 }
 
 void EditorPreenSamp::init(ScreenEditor* parent, SynthState* synthState, FirmwareTftDisplay* tft) {
@@ -303,54 +303,177 @@ Timbre* EditorPreenSamp::timbre() {
     return synthState_->getTimbre(currentTimbre());
 }
 
-void EditorPreenSamp::clearWaveArea() {
-    tft_->fillArea(theme_.oscilloX, theme_.oscilloY, theme_.oscilloW, theme_.oscilloH, COLOR_BLACK);
+// Draws the box of the waveform again. Once is enough when it is already waiting in
+// the queue, except with `force`: the screen has been cleared after it.
+void EditorPreenSamp::requestWave(bool force) {
+    if (synthState_->fullState_.mainPage == PREENSAMP_PAGE_ARP_FX || recordPageActive_ || nameEditor_.isActive()) {
+        return;
+    }
+    if (!force && waveQueued_ && tft_->getNumberOfPendingActions() > 0) {
+        return;
+    }
+    waveQueued_ = true;
+    tft_->drawCanvas(this, ZONE_WAVE, theme_.oscilloY, theme_.oscilloH);
 }
 
-void EditorPreenSamp::drawWaveColumn(int x) {
-    const int w = theme_.oscilloW;
-    const int col = x * PREENSAMP_OVERVIEW_COLS / w;
-    int mn = sampOverviewMin(currentTimbre(), col);
-    int mx = sampOverviewMax(currentTimbre(), col);
-    const int mid = theme_.oscilloY + theme_.oscilloH / 2;
-    const int half = theme_.oscilloH / 2;
-    // Once the overview is complete, normalize so quiet samples fill the view.
-    // Incremental columns (still building) are drawn with the raw full scale.
-    // Scale with the window's peak as soon as it is known, including while the
-    // window is still being built (overviewPeak keeps the previous value and
-    // grows during the build), so the trace never collapses to the raw scale.
-    int scale = 128;
-    const int peak = sampOverviewPeak(currentTimbre());
-    if (peak > 0) {
-        scale = peak;
+void EditorPreenSamp::paintCanvas(int zone, Canvas& canvas) {
+    const int x = theme_.oscilloX, y = theme_.oscilloY, w = theme_.oscilloW, h = theme_.oscilloH;
+    switch (zone) {
+    case ZONE_WAVE:
+    case ZONE_RECORD_BOX:
+        canvas.fill(x, y, w, h, canvasShade(theme_.backgroundColor, 100));
+        paintPanel(canvas, x, y, w, h, theme_.oscilloColors.panelBorder, panelColor());
+        canvas.setClip(x + 1, y + 1, x + w - 1, y + h - 1);
+        if (zone == ZONE_WAVE) {
+            waveQueued_ = false;
+            if (timbre()->getEngineMaxVoices() == 0) {
+                paintVoicesBlocked(canvas);
+                break;
+            }
+            paintWave(canvas);
+        }
+        if (synthState_->fullState_.mainPage >= 0) {
+            paintStatus(canvas);
+        }
+        break;
+    case ZONE_RECORD_STATUS:
+        if (!nameEditor_.isActive()) {
+            canvas.fill(x + kWaveInset, y + h - kStatusH - 2, kWaveW, kStatusH, panelColor());
+        } else {
+            canvas.fill(0, NameEditor::STATUS_Y, TFT_WIDTH, kStatusH, canvasShade(theme_.backgroundColor, 100));
+        }
+        paintStatus(canvas);
+        break;
+    case ZONE_RECORD_SCOPE:
+        paintRecordScope(canvas);
+        break;
+    default:
+        nameEditor_.paintCanvas(zone, canvas);
+        EditorEngine::paintCanvas(zone, canvas);
+        break;
     }
-    int yTop = mid - (mx * half / scale);
-    int yBot = mid - (mn * half / scale);
-    if (yTop > yBot) {
-        int t = yTop;
-        yTop = yBot;
-        yBot = t;
-    }
-    const int yMin = theme_.oscilloY;
-    const int yMax = theme_.oscilloY + theme_.oscilloH - 1;
-    if (yTop < yMin) {
-        yTop = yMin;
-    }
-    if (yBot > yMax) {
-        yBot = yMax;
-    }
-    int h = yBot - yTop + 1;
-    if (h < 1) {
-        h = 1;
-    }
-    tft_->fillArea(theme_.oscilloX + x, yTop, 1, h, COLOR_STEEL_BLUE_LIGHT);
 }
 
-void EditorPreenSamp::drawWaveform() {
-    const int w = theme_.oscilloW;
-    for (int x = 0; x < w; x++) {
-        drawWaveColumn(x);
+CanvasColor EditorPreenSamp::panelColor() const {
+    return canvasShade(theme_.buttonColor, theme_.oscilloColors.panel.percent);
+}
+
+// The waveform of the view: what is not played is dark, the loop has a lighter
+// background.
+void EditorPreenSamp::paintWave(Canvas& canvas) {
+    const PreenSampSample& sample = sampData(currentTimbre());
+    if (!sample.loaded || sample.frames == 0) {
+        return;
     }
+    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
+    const bool loop = params->loopMode != PREENSAMP_LOOP_ONESHOT;
+    const int left = theme_.oscilloX + kWaveInset;
+    const int top = theme_.oscilloY + 4, height = theme_.oscilloH - 8;
+    const int middle = theme_.oscilloY + theme_.oscilloH / 2;
+    const int half = height / 2 - 4;
+    const int start = xForFrame(markerFrame(MARKER_START));
+    const int end = xForFrame(markerFrame(MARKER_END));
+    const int loopStart = xForFrame(markerFrame(MARKER_LOOP_START));
+
+    canvas.setClip(left, theme_.oscilloY + 1, left + kWaveW, theme_.oscilloY + theme_.oscilloH - 1);
+    if (loop && end > loopStart) {
+        const int from = loopStart < 0 ? 0 : loopStart;
+        canvas.fill(left + from, top, (end < kWaveW ? end : kWaveW) - from, height, canvasShade(theme_.buttonColor, 18));
+    }
+    canvas.fill(left, middle, kWaveW, 1, canvasShade(theme_.buttonColor, 30));
+
+    // The loudest column fills the height. While the overview is built, the peak only grows.
+    const int peak = sample.overviewPeak > 0 ? sample.overviewPeak : 32767;
+    const int columns = sample.overviewValid ? kWaveW : sample.overviewNextCol;
+    const CanvasColor played = canvasShade(theme_.buttonColor, 100);
+    const CanvasColor cut = canvasShade(theme_.buttonColor, 35);
+    for (int x = 0; x < columns; x++) {
+        const int high = sampOverviewMax(currentTimbre(), x) * half / peak;
+        const int low = sampOverviewMin(currentTimbre(), x) * half / peak;
+        canvas.fill(left + x, middle - high, 1, high - low + 1, x >= start && x <= end ? played : cut);
+    }
+
+    // The start last: it hides the loop start when both are the same.
+    if (loop) {
+        paintMarker(canvas, MARKER_LOOP_START, loopStart, canvasShade(COLOR_YELLOW, 100));
+    }
+    paintMarker(canvas, MARKER_END, end, canvasShade(COLOR_GREEN, 100));
+    paintMarker(canvas, MARKER_START, start, canvasShade(COLOR_RED_LIGHT, 100));
+}
+
+// A line with a flag. The marker followed by the zoom is 2 pixels wide.
+void EditorPreenSamp::paintMarker(Canvas& canvas, int marker, int x, CanvasColor color) {
+    if (x < 0 || x >= kWaveW) {
+        return;
+    }
+    const int width = marker == viewAnchor() ? 2 : 1;
+    if (x + width > kWaveW) {
+        x = kWaveW - width;
+    }
+    const int px = theme_.oscilloX + kWaveInset + x;
+    const int top = theme_.oscilloY + 4;
+    canvas.fill(px, top, width, theme_.oscilloH - 8, color);
+    for (int row = 0; row < 7; row++) {
+        const int length = 2 * (row < 4 ? row + 1 : 7 - row);
+        canvas.fill(marker == MARKER_END ? px - length : px + width, top + row, length, 1, color);
+    }
+}
+
+void EditorPreenSamp::setStatus(const char* text, TFT_COLOR color, const char* warning) {
+    if (strcmp(text, statusText_) == 0 && strcmp(warning, statusWarning_) == 0 && color == statusColor_) {
+        return;
+    }
+    strncpy(statusText_, text, sizeof(statusText_) - 1);
+    strncpy(statusWarning_, warning, sizeof(statusWarning_) - 1);
+    statusColor_ = color;
+    if (nameEditor_.isActive()) {
+        tft_->drawCanvas(this, ZONE_RECORD_STATUS, NameEditor::STATUS_Y, kStatusH);
+    } else if (recordPageActive_) {
+        tft_->drawCanvas(this, ZONE_RECORD_STATUS, theme_.oscilloY + theme_.oscilloH - kStatusH - 2, kStatusH);
+    } else {
+        requestWave(false);
+    }
+}
+
+// `statusWarning_` is in red after the text.
+void EditorPreenSamp::paintStatus(Canvas& canvas) {
+    const int length = (int)strlen(statusText_), warning = (int)strlen(statusWarning_);
+    if (length + warning == 0) {
+        return;
+    }
+    const int w = (length + (warning > 0 ? warning + 2 : 0)) * Font_Small.stepX;
+    const int x = theme_.oscilloX + (theme_.oscilloW - w) / 2;
+    const bool onNamePage = nameEditor_.isActive();
+    const int y = onNamePage ? NameEditor::STATUS_Y : theme_.oscilloY + theme_.oscilloH - kStatusH - 2;
+    canvas.fill(x - 3, y, w + 6, kStatusH, onNamePage ? canvasShade(theme_.backgroundColor, 100) : panelColor());
+    canvas.text(statusText_, x, y + 1, canvasShade(statusColor_, 100));
+    canvas.text(statusWarning_, x + (length + 2) * Font_Small.stepX, y + 1, canvasShade(COLOR_RED_LIGHT, 100));
+}
+
+// Name of the sample without its extension, and its length. On the Record page, name
+// of the take, or of the next one.
+bool EditorPreenSamp::getPageInfo(char* text) const {
+    const bool record = onRecordMainPage() && editPage_ == 0;
+    const char* name = record ? sampRecorderNextName() : sampSampleName(sampCurrentSample(currentTimbre()));
+    int n = 0;
+    while (n < 8 && name[n] != 0 && name[n] != '.') {
+        text[n] = name[n];
+        n++;
+    }
+    const PreenSampSample& sample = sampData(currentTimbre());
+    if (!record && sample.loaded && sample.sampleRate > 0) {
+        const uint64_t length = (uint64_t)sample.frames * 10u / sample.sampleRate;
+        const uint32_t tenths = length < 99999u ? (uint32_t)length : 99999u;
+        text[n++] = ' ';
+        n = appendDec(text, n, tenths / 10u);
+        if (tenths < 1000u) {
+            text[n++] = '.';
+            text[n++] = (char)('0' + tenths % 10u);
+        }
+        text[n++] = 's';
+    }
+    text[n] = 0;
+    return true;
 }
 
 // --- Sample view (zoom / scroll) ------------------------------------------
@@ -368,8 +491,8 @@ uint32_t EditorPreenSamp::viewFrames() const {
         return 1;
     }
     uint32_t vf = (uint32_t)(((uint64_t)n * 10u) / zoomX10_);
-    if (vf < (uint32_t)theme_.oscilloW) {
-        vf = (uint32_t)theme_.oscilloW;
+    if (vf < (uint32_t)kWaveW) {
+        vf = (uint32_t)kWaveW;
     }
     if (vf > n) {
         vf = n;
@@ -393,7 +516,7 @@ void EditorPreenSamp::clampView() {
 int EditorPreenSamp::xForFrame(uint32_t frame) const {
     const uint32_t vf = viewFrames();
     const int64_t rel = (int64_t)frame - (int64_t)viewStart_;
-    return (int)((rel * theme_.oscilloW) / (int64_t)vf);
+    return (int)((rel * kWaveW) / (int64_t)vf);
 }
 
 // Marker followed by the zoom.
@@ -418,25 +541,19 @@ uint32_t EditorPreenSamp::markerFrame(int marker) {
     return frame < n ? frame : (n > 0 ? n - 1 : 0);
 }
 
-void EditorPreenSamp::forgetMarkers() {
-    for (int m = 0; m < MARKER_COUNT; m++) {
-        lastMarkerX_[m] = -1;
-    }
-}
-
 void EditorPreenSamp::scheduleOverview() {
     overviewPending_ = true;
     overviewDueMs_ = HAL_GetTick() + 80;
 }
 
 void EditorPreenSamp::afterViewChange() {
-    drawAlgorithm(); // clear + repaint from the previous envelope (preview)
+    requestWave(false); // from the previous envelope, until the new one is built
     scheduleOverview();
 }
 
 // One sample per pixel: there is nothing more to see beyond.
 uint32_t EditorPreenSamp::maxZoomX10() const {
-    const uint32_t w = (uint32_t)theme_.oscilloW;
+    const uint32_t w = (uint32_t)kWaveW;
     const uint32_t z = (uint32_t)(((uint64_t)sampData(currentTimbre()).frames * 10u + w - 1) / w);
     return z > 10 ? z : 10;
 }
@@ -580,56 +697,10 @@ bool EditorPreenSamp::followCursor() {
     return true;
 }
 
-void EditorPreenSamp::drawMarkers() {
-    const PreenSampParams* params = (const PreenSampParams*)timbre()->getPatchMemory();
-    const int w = theme_.oscilloW;
-    const int anchor = viewAnchor();
-    int x[MARKER_COUNT];
-    int width[MARKER_COUNT];
-
-    for (int m = 0; m < MARKER_COUNT; m++) {
-        x[m] = xForFrame(markerFrame(m));
-        if (x[m] < 0 || x[m] >= w || (m == MARKER_LOOP_START && params->loopMode == PREENSAMP_LOOP_ONESHOT)) {
-            x[m] = -1;
-        }
-        // The anchored marker (the zoom pivot) is drawn 2 px wide.
-        width[m] = (m == anchor) ? 2 : 1;
-        if (x[m] + width[m] > w) {
-            x[m] = w - width[m];
-        }
-        // Erase the previous marker columns (markers span the full height, so the
-        // whole column is cleared, then the stored waveform bar is repainted).
-        if (lastMarkerX_[m] >= 0 && (lastMarkerX_[m] != x[m] || lastMarkerW_[m] != width[m])) {
-            for (int i = 0; i < lastMarkerW_[m]; i++) {
-                eraseMarkerColumn(lastMarkerX_[m] + i);
-            }
-        }
-    }
-
-    // The loop start first: it is under the start marker when both are the same.
-    static const uint8_t order[MARKER_COUNT] = {MARKER_LOOP_START, MARKER_START, MARKER_END};
-    static const TFT_COLOR colors[MARKER_COUNT] = {COLOR_YELLOW, COLOR_RED, COLOR_GREEN};
-    for (int k = 0; k < MARKER_COUNT; k++) {
-        const int m = order[k];
-        if (x[m] >= 0) {
-            tft_->fillArea(theme_.oscilloX + x[m], theme_.oscilloY, width[m], theme_.oscilloH, colors[m]);
-        }
-        lastMarkerX_[m] = x[m];
-        lastMarkerW_[m] = (uint8_t)width[m];
-    }
-}
-
-void EditorPreenSamp::eraseMarkerColumn(int x) {
-    tft_->fillArea(theme_.oscilloX + x, theme_.oscilloY, 1, theme_.oscilloH, COLOR_BLACK);
-    drawWaveColumn(x);
-}
-
 // A timbre whose PreenSamp maximum is 0 has no voice left in the shared pool:
 // the framework mutes it (numberOfVoices forced to 0). Say so where the waveform
 // would be, with the line telling where the allocation can be changed.
-void EditorPreenSamp::drawVoicesBlocked() {
-    // Small font is 8 px wide and the waveform area is 160 px: 19 characters
-    // per line, hence the wrap.
+void EditorPreenSamp::paintVoicesBlocked(Canvas& canvas) {
     static const char* const lines[] = {
         "All 4 voices are",
         "already taken.",
@@ -638,45 +709,18 @@ void EditorPreenSamp::drawVoicesBlocked() {
         "allocation in the",
         "Mixer.",
     };
-    const int x = theme_.oscilloX;
-    const int y = theme_.oscilloY;
-
-    tft_->fillArea(theme_.oscilloX, theme_.oscilloY, theme_.oscilloW, theme_.oscilloH, COLOR_BLACK);
-    tft_->setCharBackgroundColor(COLOR_BLACK);
     for (int i = 0; i < 6; i++) {
-        tft_->setCharColor(i < 2 ? COLOR_YELLOW : COLOR_WHITE);
-        tft_->setCursorInPixel(x, y + i * 14);
-        tft_->printSmallChars(lines[i]);
+        canvas.text(lines[i], theme_.oscilloX + 24, theme_.oscilloY + 14 + i * 14, canvasShade(i < 2 ? COLOR_YELLOW : COLOR_WHITE, 100));
     }
-
-    forgetMarkers();
 }
 
 void EditorPreenSamp::drawAlgorithm() {
-    if (synthState_->fullState_.mainPage == PREENSAMP_PAGE_ARP_FX) {
-        return; // the shared pages draw their picture at this place
-    }
-    clearWaveArea();
-    forgetMarkers();
     if (recordPageActive_) {
+        tft_->drawCanvas(this, ZONE_RECORD_BOX, theme_.oscilloY, theme_.oscilloH);
         return;
     }
-    if (timbre()->getEngineMaxVoices() == 0) {
-        drawVoicesBlocked();
-        return;
-    }
-    if (sampOverviewValid(currentTimbre())) {
-        drawWaveform();
-        drawMarkers();
-    } else {
-        // Show the columns built so far (incremental).
-        const int w = theme_.oscilloW;
-        int upto = sampData(currentTimbre()).overviewNextCol;
-        int xe = upto * w / PREENSAMP_OVERVIEW_COLS;
-        for (int x = 0; x < xe; x++) {
-            drawWaveColumn(x);
-        }
-    }
+    // Not on the shared pages: they draw their picture at this place.
+    requestWave(true);
 }
 
 const TftLogo* EditorPreenSamp::getLogo() const {
@@ -689,22 +733,20 @@ const TftLogo* EditorPreenSamp::getLogo() const {
 
 void EditorPreenSamp::displayEditorTitle() {
 #ifdef IMAGE_PREENSAMP
-    // 240x100 band in the theme colour (COLOR_STEEL_BLUE = 0x383c55) with the
-    // logo centred inside it.
-    tft_->fillArea(0, 40, 240, 100, COLOR_STEEL_BLUE);
     tft_->drawLogoAt(&preensampLogo, (uint8_t)((240 - preensampLogo.width) / 2),
                      40 + (100 - preensampLogo.height) / 2);
+    if (isLite()) {
+        drawLiteTag(tft_, 143); // the other pages clear the rows above 145
+    }
 #else
     EditorEngine::displayEditorTitle();
 #endif
 }
 
 void EditorPreenSamp::drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) {
-    // Name page: a pure action keypad. Save and Cancel act on the take, the
-    // other four edit the character, so none of them is a page selector.
+    // Name page: no page selector.
     if (nameEditor_.isActive() && button <= BUTTON_SWITCH_6) {
-        static const char* const labels[6] = {"Save", "Cancel", "' '", "'0'", "'A'", ">"};
-        tft_->drawButton((uint8_t)button, BUTTON_TYPE_ACTION, labels[button], theme_.buttonColor);
+        nameEditor_.drawButton(tft_, button, theme_.buttonColor);
         return;
     }
     // Sample, Env and Trim pages: switch 6 is an action, not a page selector.
@@ -993,7 +1035,7 @@ void EditorPreenSamp::readActionCell(int action, ParamCell& cell) {
 void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
     if (nameEditor_.isActive()) {
         nameEditor_.encoderTurned(encoder, ticks);
-        nameEditor_.drawName(tft_);
+        nameEditor_.drawEdit(tft_, this);
         return;
     }
     const EditorSlot slot = slotForEncoder(encoder);
@@ -1250,7 +1292,7 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
         if (frames == 0) {
             return;
         }
-        step = (int)(viewFrames() / (uint32_t)theme_.oscilloW);
+        step = (int)(viewFrames() / (uint32_t)kWaveW);
         if (step < 1) {
             step = 1;
         }
@@ -1275,7 +1317,7 @@ void EditorPreenSamp::encoderTurned(int encoder, int ticks) {
         if (marker >= 0) {
             showMovedMarker(marker);
         } else if (slot.id == 4) {
-            drawMarkers(); // shows or hides the loop start
+            requestWave(false); // shows or hides the loop
         }
     }
 }
@@ -1361,7 +1403,7 @@ void EditorPreenSamp::showMovedMarker(int marker) {
     if (followCursor()) {
         afterViewChange();
     } else {
-        drawMarkers();
+        requestWave(false);
     }
 }
 
@@ -1439,15 +1481,16 @@ void EditorPreenSamp::normalizeTask() {
 
 // Shown for 2 seconds in place of the SD load.
 void EditorPreenSamp::showMessage(const char* text) {
-    char buf[23];
-    int n = appendLiteral(buf, 0, text);
-    padStatus(buf, n, 13);
-    tft_->setCursorInPixel(60, getStatusMessagePosY());
-    tft_->setCharBackgroundColor(getTheme().backgroundColor);
-    tft_->setCharColor(COLOR_YELLOW);
-    tft_->printSmallChars(buf);
+    setStatus(text, COLOR_YELLOW);
     messageTicks_ = 8;
     lastStatusValue_ = -1;
+}
+
+void EditorPreenSamp::buttonLongPressed(int instrument, int button) {
+    (void)instrument;
+    if (nameEditor_.buttonLongPressed(button)) {
+        nameEditor_.drawEdit(tft_, this);
+    }
 }
 
 void EditorPreenSamp::buttonPressed(int button) {
@@ -1459,45 +1502,21 @@ void EditorPreenSamp::buttonPressed(int button) {
         return;
     }
 
-    // Name page: a pure action keypad. Save renames and returns to the recorder,
-    // Cancel deletes the take and returns to the recorder.
+    // Name page. Save renames the take and opens Sound, whatever commitRename()
+    // decided (renamed, unchanged, or nothing to rename). Cancel deletes the take
+    // and returns to the recorder.
     if (nameEditor_.isActive() && button <= BUTTON_SWITCH_6) {
-        if (button == BUTTON_SWITCH_2) {
+        switch (nameEditor_.buttonPressed(button)) {
+        case NameEditorResult::Saved:
+            commitRename();
+            goToSoundPage();
+            break;
+        case NameEditorResult::Cancelled:
             cancelNamedTake(mainPage);
-            return;
-        }
-
-        int mapped = -1;
-        switch (button) {
-        case BUTTON_SWITCH_1:
-            mapped = 0; // Save
-            break;
-        case BUTTON_SWITCH_3:
-            mapped = 1; // space
-            break;
-        case BUTTON_SWITCH_4:
-            mapped = 2; // '0'
-            break;
-        case BUTTON_SWITCH_5:
-            mapped = 3; // 'A'
-            break;
-        case BUTTON_SWITCH_6:
-            mapped = 5; // next character
             break;
         default:
+            nameEditor_.drawEdit(tft_, this);
             break;
-        }
-
-        if (mapped >= 0) {
-            const NameEditorResult result = nameEditor_.buttonPressed(mapped);
-            if (result == NameEditorResult::Saved) {
-                // Save leaves the Name page for Sound, whatever commitRename()
-                // decided (renamed, unchanged, or nothing to rename).
-                commitRename();
-                goToSoundPage();
-            } else {
-                nameEditor_.drawName(tft_);
-            }
         }
         return;
     }
@@ -1629,9 +1648,7 @@ bool EditorPreenSamp::onRecordMainPage() const {
 }
 
 // SD read-cost gauge: the worst read of any timbre since the last tick. Only
-// repainted when the value changes, so a steady load costs nothing. It owns both
-// status lines: the second one is blanked so no DROP count survives a visit to
-// the Record page.
+// repainted when the value changes, so a steady load costs nothing. Nothing at 0%.
 void EditorPreenSamp::displaySDLoad() {
     if (peakSearch_.running) {
         char buf[16];
@@ -1663,32 +1680,13 @@ void EditorPreenSamp::displaySDLoad() {
 
         char buf[23];
         int n = 0;
-        buf[n++] = 'S';
-        buf[n++] = 'D';
-        buf[n++] = ' ';
-        buf[n++] = 'L';
-        buf[n++] = 'o';
-        buf[n++] = 'a';
-        buf[n++] = 'd';
-        buf[n++] = ':';
-        buf[n++] = ' ';
-        if (pct >= 100) {
-            buf[n++] = '1';
-            buf[n++] = '0';
-            buf[n++] = '0';
-        } else {
-            if (pct >= 10) {
-                buf[n++] = (char)('0' + pct / 10);
-            }
-            buf[n++] = (char)('0' + pct % 10);
+        if (pct > 0) {
+            n = appendLiteral(buf, n, "SD Load: ");
+            n = appendDec(buf, n, pct >= 100 ? 100u : (uint32_t)pct);
+            buf[n++] = '%';
         }
-        buf[n++] = '%';
-        padStatus(buf, n, 13); // "SD Load: 100%"
-
-        tft_->setCursorInPixel(60, getStatusMessagePosY());
-        tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(color);
-        tft_->printSmallChars(buf);
+        buf[n] = 0;
+        setStatus(buf, color);
     }
 
     // Reset the peak after it has been read (next tick starts a fresh window).
@@ -1724,14 +1722,11 @@ void EditorPreenSamp::preparePage() {
     reconcilePageState();
     const struct EditorMenu* editMenu = currentEditMenu();
 
-    // A page switch does not clear the screen: refresh step 20 only wipes the
-    // param block, the label band and the button row, so the status lines would
-    // keep the previous page's text until the next slow tick. Repaint them here.
+    // The status line belongs to the page: do not wait for the next slow tick.
     lastStatusValue_ = -1;
     if (onRecordMainPage()) {
         drawRecordStatus();
         if (editPage_ == 0) {
-            drawRecordFile();
             prepareRecordMonitor();
         }
     } else {
@@ -1748,7 +1743,8 @@ void EditorPreenSamp::preparePage() {
             enterNamePage();
         }
         if (nameEditor_.isActive()) {
-            nameEditor_.drawName(tft_);
+            nameEditor_.drawPage(tft_, this);
+            tft_->drawCanvas(this, ZONE_RECORD_STATUS, NameEditor::STATUS_Y, kStatusH);
         } else {
             tft_->setCharBackgroundColor(getTheme().backgroundColor);
             tft_->setCharColor(COLOR_WHITE);
@@ -1820,6 +1816,9 @@ void EditorPreenSamp::mainLoopTask() {
             displayParamValue(0);
         }
         refreshSlot(EditorSlotKind::Param, PREENSAMP_PARAM_STEREO);
+        if (synthState_->fullState_.mainPage >= 0 && synthState_->fullState_.mainPage != PREENSAMP_PAGE_ARP_FX) {
+            drawPageInfo();
+        }
     }
     const uint8_t voices = synthState_->mixerState_.instrumentState_[currentTimbre()].numberOfVoices;
     if (voices != lastVoices_) {
@@ -1839,44 +1838,27 @@ void EditorPreenSamp::mainLoopTask() {
         return;
     }
 
+    // The keyboard is at the place of the waveform.
+    if (nameEditor_.isActive()) {
+        waveformDirty_ = true;
+        return;
+    }
+
     if (waveformDirty_) {
         if (recordScopeShown_) {
-            // It is wider than the waveform and covers the level meter.
+            // The Record and Name pages have erased the level meter.
             recordScopeShown_ = false;
-            tft_->fillArea(REC_SCOPE_X, theme_.oscilloY, REC_SCOPE_W, theme_.oscilloH, theme_.backgroundColor);
+            tft_->fillArea(0, PICTURE_AREA_Y, TFT_WIDTH, NameEditor::BOTTOM - PICTURE_AREA_Y, theme_.backgroundColor);
             tft_->forgetMeters();
             forceCompRedraw(currentTimbre());
         }
-        clearWaveArea();
         waveformDirty_ = false;
-        forgetMarkers();
-        if (sampOverviewValid(currentTimbre())) {
-            drawWaveform();
-            drawMarkers();
-            return;
-        }
+        requestWave(true);
     }
 
     if (!sampOverviewValid(currentTimbre())) {
-        const int w = theme_.oscilloW;
-        int before = sampData(currentTimbre()).overviewNextCol;
         sampOverviewTask(currentTimbre());
-        int after = sampData(currentTimbre()).overviewNextCol;
-        int xs = before * w / PREENSAMP_OVERVIEW_COLS;
-        int xe = after * w / PREENSAMP_OVERVIEW_COLS;
-        for (int x = xs; x < xe; x++) {
-            drawWaveColumn(x);
-        }
-        // Keep the markers on screen while the envelope rebuilds: the columns
-        // drawn above overwrite them.
-        drawMarkers();
-        if (sampOverviewValid(currentTimbre())) {
-            // The scale is only known now: remove what was drawn with the previous one.
-            clearWaveArea();
-            forgetMarkers();
-            drawWaveform();
-            drawMarkers();
-        }
+        requestWave(false);
     }
 }
 
@@ -1939,15 +1921,12 @@ void EditorPreenSamp::enterNamePage() {
 
     NameEditorTheme theme;
     theme.background = getTheme().backgroundColor;
-    theme.text = COLOR_WHITE;
-    theme.selectedText = COLOR_YELLOW;
-    theme.selectedBackground = COLOR_BLACK;
-    theme.x = NAME_FIELD_X;
-    theme.y = NAME_FIELD_Y;
-    theme.pixelCursor = true;
+    theme.accent = theme_.buttonColor;
 
     nameEditor_.begin(nameBuffer_, 8, NameEditorMode::File, theme);
     namePageActive_ = true;
+    // The keyboard covers the waveform and the level meter.
+    recordScopeShown_ = true;
 }
 
 // From the Record page, after a take.
@@ -1971,8 +1950,9 @@ void EditorPreenSamp::enterRecordPage() {
     sampRecorderMonitor(true);
     recordScopeShown_ = true;
     recordScopeX_ = 0;
-    tft_->fillArea(REC_SCOPE_X, theme_.oscilloY, REC_SCOPE_W, theme_.oscilloH, COLOR_BLACK);
-    forgetMarkers();
+    messageTicks_ = 0;
+    tft_->fillArea(0, PICTURE_AREA_Y, TFT_WIDTH, NameEditor::BOTTOM - PICTURE_AREA_Y, theme_.backgroundColor);
+    tft_->drawCanvas(this, ZONE_RECORD_BOX, theme_.oscilloY, theme_.oscilloH);
 }
 
 void EditorPreenSamp::leaveSamplerPages() {
@@ -2111,15 +2091,6 @@ static int appendDec(char* buf, int n, uint32_t value) {
     return n;
 }
 
-// Fixed-width field so a shorter status never leaves a stale tail from the
-// previous one (e.g. the "SD Load: 12%" gauge that used to share this spot).
-static void padStatus(char* buf, int& n, int width) {
-    while (n < width) {
-        buf[n++] = ' ';
-    }
-    buf[n] = 0;
-}
-
 // An instrument that uses PreenSamp makes no sound while the page is open.
 bool EditorPreenSamp::isRecordSource(int source) const {
     return source == RECORD_INPUT_SOURCE_USB || source == RECORD_INPUT_SOURCE_MIX ||
@@ -2128,27 +2099,10 @@ bool EditorPreenSamp::isRecordSource(int source) const {
 
 bool EditorPreenSamp::getMeterGeometry(int timbre, Rect& rect) {
     // The Record page has its own meter, of the source.
-    if (onRecordMainPage() && editPage_ == 0) {
+    if ((onRecordMainPage() && editPage_ == 0) || nameEditor_.isActive()) {
         return false;
     }
     return EditorEngine::getMeterGeometry(timbre, rect);
-}
-
-// Name of the take, or of the next one, without its extension: right of the page name.
-void EditorPreenSamp::drawRecordFile() {
-    char base[9];
-    const char* name = sampRecorderNextName();
-    int k = 0;
-    while (k < 8 && name[k] != 0 && name[k] != '.') {
-        base[k] = name[k];
-        k++;
-    }
-    base[k] = 0;
-    const EditorTheme& theme = getTheme();
-    tft_->setCursorInPixel(REC_FILE_X, theme.paramY);
-    tft_->setCharBackgroundColor(theme.pageLabelBackground != COLOR_NONE ? theme.pageLabelBackground : theme.backgroundColor);
-    tft_->setCharColor(theme.pageLabelColor);
-    tft_->print(base);
 }
 
 // Fixed parts of the meter, after the page was cleared.
@@ -2187,7 +2141,7 @@ void EditorPreenSamp::updateRecordMonitor() {
     const int text = heldPeak_ >= 1.0f ? PEAK_TEXT_CLIP : (heldPeak_ > 0.001f ? (int)lrintf(20.0f * log10f(heldPeak_)) : PEAK_TEXT_SILENCE);
     if (text != lastPeakText_) {
         lastPeakText_ = text;
-        char buf[8];
+        char buf[16];
         int n = 0;
         if (text == PEAK_TEXT_CLIP) {
             n = appendLiteral(buf, n, "CLIP");
@@ -2211,19 +2165,25 @@ void EditorPreenSamp::updateRecordMonitor() {
         tft_->print(buf);
     }
 
-    // One column, then a red line that shows where the drawing is. Square root:
-    // the quiet sounds stay visible.
-    const int half = theme_.oscilloH / 2 - 1;
-    const int height = (int)(sqrtf(peak) * (float)half);
-    const uint8_t x = (uint8_t)(REC_SCOPE_X + recordScopeX_);
-    tft_->fillArea(x, theme_.oscilloY, 1, theme_.oscilloH, COLOR_BLACK);
-    tft_->fillArea(x, theme_.oscilloY + half - height, 1, 2 * height + 1,
-                   sampRecorderState() == PREENSAMP_REC_RECORDING ? COLOR_RED : COLOR_GRAY);
-    recordScopeX_ = (uint8_t)((recordScopeX_ + 1) % REC_SCOPE_W);
+    // One more column. Square root: the quiet sounds stay visible.
+    recordScopeLevel_ = sqrtf(peak);
+    tft_->drawCanvas(this, ZONE_RECORD_SCOPE, theme_.oscilloY + 4, theme_.oscilloH - kStatusH - 8);
+}
+
+// The new column, then a red line that shows where the drawing is.
+void EditorPreenSamp::paintRecordScope(Canvas& canvas) {
+    const int top = theme_.oscilloY + 4, h = theme_.oscilloH - kStatusH - 8;
+    const int left = theme_.oscilloX + kWaveInset;
+    const int half = h / 2 - 1;
+    const int height = (int)(recordScopeLevel_ * (float)half);
+    canvas.setClip(left, top, left + kWaveW, top + h);
+    canvas.fill(left + recordScopeX_, top, 1, h, panelColor());
+    canvas.fill(left + recordScopeX_, top + half - height, 1, 2 * height + 1,
+                canvasShade(sampRecorderState() == PREENSAMP_REC_RECORDING ? COLOR_RED : COLOR_GRAY, 100));
+    recordScopeX_ = (uint8_t)((recordScopeX_ + 1) % kWaveW);
     // The next column erases the first pixel of the line, the next line covers the
     // second one.
-    tft_->fillArea((uint8_t)(REC_SCOPE_X + recordScopeX_), theme_.oscilloY, recordScopeX_ + 1 < REC_SCOPE_W ? 2 : 1,
-                   theme_.oscilloH, COLOR_RED);
+    canvas.fill(left + recordScopeX_, top, 2, h, canvasShade(COLOR_RED, 100));
 }
 
 void EditorPreenSamp::drawRecordStatus() {
@@ -2243,9 +2203,7 @@ void EditorPreenSamp::drawRecordStatus() {
     if (statusKey != lastStatusValue_) {
         lastStatusValue_ = statusKey;
 
-        // One status line: the state, then the drop count right after it in red.
-        // The tail is always printed (padded with spaces) so a count falling back
-        // to 0 erases the previous one.
+        // The state, then the drop count in red.
         char line[32];
         int n = 0;
         if (st == PREENSAMP_REC_ERROR) {
@@ -2259,28 +2217,19 @@ void EditorPreenSamp::drawRecordStatus() {
             const uint32_t ss = secs % 60u;
             line[n++] = (char)('0' + ss / 10u);
             line[n++] = (char)('0' + ss % 10u);
-        }  else  {
+        } else if (editPage_ == 0) {
             n = appendLiteral(line, n, "Press Record");
         }
 
-        // Pad the state to 9 columns ("REC 10:23"): the drop segment is printed
-        // at a fixed column after it, so it can never leave a tail behind.
-        padStatus(line, n, 9);
-        tft_->setCursorInPixel(60, getStatusMessagePosY());
-        tft_->setCharBackgroundColor(getTheme().backgroundColor);
-        tft_->setCharColor(COLOR_GREEN);
-        tft_->printSmallChars(line);
-        // Fixed column for the drop count: the state is padded to 9 ("REC
-        // 10:23"), so the red segment always starts at the same x and can erase
-        // the previous count when it falls back to 0.
-        n = 0;
+        char warning[16];
+        int w = 0;
+        line[n] = 0;
         if (drops > 0) {
-            n = appendLiteral(line, n, "  DROP ");
-            n = appendDec(line, n, drops);
+            w = appendLiteral(warning, w, "DROP ");
+            w = appendDec(warning, w, drops);
         }
-        padStatus(line, n, 12);
-        tft_->setCharColor(COLOR_RED);
-        tft_->printSmallChars(line);
+        warning[w] = 0;
+        setStatus(line, COLOR_GREEN, warning);
     }
 }
 

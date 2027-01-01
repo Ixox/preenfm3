@@ -102,9 +102,6 @@ EditorByos::EditorByos() {
     theme_.titleBackgroundColor = COLOR_PURPLE_DARK;;
     theme_.titleTextColor = COLOR_YELLOW;
 
-    theme_.pageLabelBackground = COLOR_MAGENTA;
-    theme_.pageLabelColor = COLOR_BLACK;
-
     theme_.buttonColor = COLOR_MAGENTA;
 
 

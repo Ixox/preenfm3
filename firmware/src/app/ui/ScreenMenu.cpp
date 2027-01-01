@@ -16,6 +16,7 @@
 
 #include <string.h>
 #include "ScreenMenu.h"
+#include "FirmwareTftDisplay.h"
 #include "PersistenceMagic.h"
 #include "PreenFMFileType.h"
 #include "PresetNames.h"
@@ -36,6 +37,7 @@ struct TimbreBackup {
     uint32_t magic;
     uint32_t size;
     uint8_t blob[ALIGNED_PATCH_SIZE - 5];
+    uint8_t voices;
 };
 
 static TimbreBackup backupTimbre_ __attribute__((section(".ram_d3"), aligned(4)));
@@ -212,9 +214,11 @@ static const char* statusErrorMessage(MenuState state) {
 #define SELECT_NAME_X          48
 #define SELECT_NAME_CHARS      18
 
-// Name entry page: the slot being written, then the name in an editable box.
-#define NAME_SLOT_Y            84
-#define NAME_LABEL_Y           108
+// Name entry page: the slot being written, above the keyboard of NameEditor.
+#define NAME_SLOT_Y            51
+// Under it with the presets: the name of the instrument takes one more line.
+#define NAME_PRESET_SLOT_Y     248
+// Random > Name: the name in a box.
 #define NAME_BOX_Y             124
 #define NAME_TEXT_Y            132
 #define NAME_HELP_Y            180
@@ -256,8 +260,6 @@ struct MenuTheme {
 
     // Text entry
     TFT_COLOR nameChar = COLOR_WHITE;
-    TFT_COLOR nameCharSelected = COLOR_BLACK;
-    TFT_COLOR nameCursor = COLOR_YELLOW;
     TFT_COLOR nameBox = COLOR_BLUE_VERY_DARK;
 
     // Confirm box
@@ -559,12 +561,13 @@ static void drawConfirmBox(TftDisplay* tft, const char* question, const char* na
     drawCentred(tft, CONFIRM_BOX_Y + 96, note2, menuTheme.confirmNote, false);
 }
 
-// Name entry page around the name itself, which NameEditor draws in the box.
+// The line around the keyboard, which NameEditor draws.
 // `slot` is the number inside the file, or -1 when the page is about a file.
-static void drawNamePage(TftDisplay* tft, const char* title, const char* file, const char* slotName, int slot) {
+static void drawNamePage(TftDisplay* tft, const char* title, const char* file, const char* slotName, int slot,
+                         int y = NAME_SLOT_Y) {
     tft->setCharBackgroundColor(menuTheme.screenBackground);
     tft->setCharColor(menuTheme.selectorItemTitle);
-    tft->setCursorInPixel(8, NAME_SLOT_Y);
+    tft->setCursorInPixel(8, y);
     tft->printSmallChars(title);
     if (file != nullptr) {
         tft->printSmallChar(' ');
@@ -579,11 +582,6 @@ static void drawNamePage(TftDisplay* tft, const char* title, const char* file, c
         tft->printSmallChar(' ');
         tft->printSmallChar(slot + 1);
     }
-    tft->setCursorInPixel(8, NAME_LABEL_Y);
-    tft->printSmallChars("Name");
-    fillBoxBottom(tft, 8, NAME_BOX_Y, 224, 32, menuTheme.nameBox);
-    drawCentred(tft, NAME_HELP_Y, "E1: move cursor", menuTheme.menuHint, false);
-    drawCentred(tft, NAME_HELP_Y + 18, "E4: change character", menuTheme.menuHint, false);
 }
 
 // A numbered name inside its box. Every pixel is written once, so turning an
@@ -651,6 +649,7 @@ void ScreenMenu::backupTimbre(int timbre) {
     backupTimbre_.engine = t->getEngine();
     backupTimbre_.magic = t->getStorageMagic();
     backupTimbre_.size = t->getStorageBlob(backupTimbre_.blob, sizeof(backupTimbre_.blob));
+    backupTimbre_.voices = synthState_->mixerState_.instrumentState_[timbre].numberOfVoices;
 }
 
 bool ScreenMenu::restoreTimbre(int timbre) {
@@ -661,7 +660,10 @@ bool ScreenMenu::restoreTimbre(int timbre) {
     if (!t->loadStorageBlob(backupTimbre_.blob, backupTimbre_.size, backupTimbre_.engine, backupTimbre_.magic)) {
         return false;
     }
-    synthState_->mixerState_.instrumentState_[timbre].engine = (uint8_t)t->getEngine();
+    MixerInstrumentState& instrument = synthState_->mixerState_.instrumentState_[timbre];
+    instrument.engine = (uint8_t)t->getEngine();
+    synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_NUMBER_OF_VOICES, (float)instrument.numberOfVoices,
+                                                    (float)backupTimbre_.voices);
     return true;
 }
 
@@ -929,10 +931,14 @@ void ScreenMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
     case MENU_MIXER_SAVE_ENTER_NAME:
     case MENU_PRESET_SAVE_ENTER_NAME:
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
-        if (encoder == 0 || encoder == 3) {
-            nameEditor_.encoderTurned(encoder, ticks);
-            fullState->menuSelect = nameEditor_.cursor();
+    {
+        const bool blank = nameEditor_.isBlank();
+        nameEditor_.encoderTurned(encoder, ticks);
+        if (blank != nameEditor_.isBlank()) {
+            nameEditor_.drawButton(tft_, 0, menuTheme.buttonColor);
         }
+        fullState->menuSelect = nameEditor_.cursor();
+    }
         break;
     case MENU_PRESET_RANDOMIZER:
         if (synthState_->newRandomizerValue(encoder, ticks)) {
@@ -1058,6 +1064,15 @@ void ScreenMenu::changeInstrument(int value) {
     synthState_->propagateNewMenuSelect();
 }
 
+void ScreenMenu::buttonLongPressed(int button) {
+    FullState* fullState = &synthState_->fullState_;
+    if (fullState->currentMenuItem->menuType == MENUTYPE_ENTERNAME && nameEditor_.buttonLongPressed(button)) {
+        nameEditor_.drawButton(tft_, 0, menuTheme.buttonColor);
+        fullState->menuSelect = nameEditor_.cursor();
+        synthState_->propagateNewMenuSelect();
+    }
+}
+
 void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     struct FullState* fullState = &synthState_->fullState_;
     int32_t length;
@@ -1156,9 +1171,15 @@ void ScreenMenu::buttonPressed(int currentTimbre, int button) {
     // commit switch below.
     if (fullState->currentMenuItem->menuType == MENUTYPE_ENTERNAME && button <= BUTTON_SWITCH_6) {
         if (button == 0) {
+            // A file or a slot needs a name.
+            if (nameEditor_.isBlank()) {
+                return;
+            }
             nameEditor_.cancel();
         } else {
             nameEditor_.buttonPressed(button);
+            // No Save without a name.
+            nameEditor_.drawButton(tft_, 0, menuTheme.buttonColor);
             fullState->menuSelect = nameEditor_.cursor();
             synthState_->propagateNewMenuSelect();
             return;
@@ -1568,14 +1589,8 @@ void ScreenMenu::beginNameEditor(FullState* fullState, const MenuItem* item) {
     }
 
     NameEditorTheme theme;
-    theme.background = menuTheme.nameBox;
-    theme.text = menuTheme.nameChar;
-    theme.selectedText = menuTheme.nameCharSelected;
-    theme.selectedBackground = menuTheme.nameCursor;
-    // Centred in the box, 10 pixels per character.
-    theme.x = (uint8_t)(120 - visible * 5);
-    theme.y = NAME_TEXT_Y;
-    theme.pixelCursor = true;
+    theme.background = menuTheme.screenBackground;
+    theme.accent = menuTheme.buttonColor;
 
     nameEditor_.begin(fullState->name, editable, NameEditorMode::Text, theme);
     nameEditor_.setVisibleLength(visible);
@@ -1732,46 +1747,49 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
 
     tft_->setCharBackgroundColor(menuTheme.screenBackground);
     tft_->setCharColor(menuTheme.menuHint);
+    if (fullState->currentMenuItem->menuType == MENUTYPE_ENTERNAME) {
+        nameEditor_.drawPage(static_cast<FirmwareTftDisplay*>(tft_));
+    }
     switch (synthState_->fullState_.currentMenuItem->menuState) {
     case MENU_PRESET_LOAD_SELECT:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: Bank");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Preset");
-        drawSelectHint(tft_, "E4 to listen, BACK cancels", menuTheme.menuHint);
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: Bank");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Preset");
+        drawSelectHint(tft_, "Enc 4: listen, BACK: cancel", menuTheme.menuHint);
         break;
     case MENU_PRESET_SAVE_SELECT:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: Bank");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Save over");
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: Bank");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Save over");
         drawSelectHint(tft_, "This preset will be replaced", menuTheme.replaceWarning);
         break;
     case MENU_SEQUENCER_SAVE_SELECT:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: File");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Save over");
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: File");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Save over");
         drawSelectHint(tft_, "This sequence will be replaced", menuTheme.replaceWarning);
         break;
     case MENU_SEQUENCER_LOAD_SELECT:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: File");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Sequence");
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: File");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Sequence");
         drawCentred(tft_, SELECT_HINT_Y, "Changes not saved in", menuTheme.replaceWarning, false);
         drawCentred(tft_, SELECT_HINT_Y + 16, "the current seq are lost.", menuTheme.replaceWarning, false);
         break;
     case MENU_MIXER_LOAD_SELECT:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: File");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Mixer");
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: File");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Mixer");
         drawCentred(tft_, SELECT_HINT_Y, "Changes not saved in", menuTheme.replaceWarning, false);
         drawCentred(tft_, SELECT_HINT_Y + 16, "the current mix are lost.", menuTheme.replaceWarning, false);
         break;
     case MENU_MIXER_SAVE_SELECT:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: File");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Save over");
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: File");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Save over");
         drawSelectHint(tft_, "This mixer will be replaced", menuTheme.replaceWarning);
         break;
     case MENU_PRESET_LOAD_SELECT_DX7_BANK:
-        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "E1: Sysex file");
-        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "E4: Preset");
-        drawSelectHint(tft_, "E4 to listen, BACK cancels", menuTheme.menuHint);
+        drawSelectLabel(tft_, PRESET_LOAD_BANK_Y, "Enc 1: Sysex file");
+        drawSelectLabel(tft_, PRESET_LOAD_PRESET_Y, "Enc 4: Preset");
+        drawSelectHint(tft_, "Enc 4: listen, BACK: cancel", menuTheme.menuHint);
         break;
     case MENU_PRESET_SAVE_ENTER_NAME:
-        drawNamePage(tft_, "Save in", fullState->preenFMBank->name, "preset", fullState->preenFMPresetNumber);
+        drawNamePage(tft_, "Save in", fullState->preenFMBank->name, "preset", fullState->preenFMPresetNumber, NAME_PRESET_SLOT_Y);
         break;
     case MENU_MIXER_SAVE_ENTER_NAME:
         drawNamePage(tft_, "Save in", fullState->preenFMMixer->name, "mix", fullState->preenFMMixerPresetNumber);
@@ -1824,7 +1842,7 @@ void ScreenMenu::displayMenuState(FullState* fullState) {
         break;
     case MENU_PRESET_RANDOM_NAME:
         fillBoxBottom(tft_, 8, NAME_BOX_Y, 224, 32, menuTheme.nameBox);
-        drawCentred(tft_, NAME_HELP_Y, "E1: previous, next", menuTheme.menuHint, false);
+        drawCentred(tft_, NAME_HELP_Y, "Enc 1: previous, next", menuTheme.menuHint, false);
         break;
     case MENU_PRESET_RANDOMIZER: {
         const char* const* names = synthState_->getTimbre(synthState_->getCurrentTimbre())->getRandomizerNames();
@@ -1973,7 +1991,7 @@ void ScreenMenu::newMenuSelect(FullState* fullState) {
     case MENU_MIXER_SAVE_ENTER_NAME:
     case MENU_PRESET_SAVE_ENTER_NAME:
     case MENU_SEQUENCER_SAVE_ENTER_NAME:
-        nameEditor_.drawName(tft_);
+        nameEditor_.drawEdit(static_cast<FirmwareTftDisplay*>(tft_));
         break;
     case MENU_PRESET_RANDOM_NAME:
         drawRandomName();
@@ -2326,9 +2344,9 @@ void ScreenMenu::drawConfigEncoderHints() {
     tft_->setCharColor(menuTheme.configEncoderHint);
 
     tft_->setCursorInPixel(4, y);
-    tft_->printSmallChars("enc 1");
+    tft_->printSmallChars("Enc 1");
 
-    const char* encValue = "enc 2/4";
+    const char* encValue = "Enc 2/4";
     int x = 236 - getLength(encValue) * Font_Small.stepX;
     tft_->setCursorInPixel(x, y);
     tft_->printSmallChars(encValue);

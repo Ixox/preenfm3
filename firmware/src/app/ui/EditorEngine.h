@@ -31,12 +31,8 @@ class ScreenEditor;
 
 // Per-engine UI colours. Defaults reproduce the historic PFM3 look.
 struct EditorTheme {
-    TFT_COLOR pageLabelColor = COLOR_CYAN_LIGHT;
-    TFT_COLOR pageLabelBackground = COLOR_NONE;
-    // Editor layout (pixels), tuned for the 10x16 font.
-    int16_t paramX = 8;  // header left edge
-    int16_t paramY = 32; // header title top
-    TFT_COLOR buttonColor = COLOR_CYAN; // Buttons and header. The darker shades are made from it
+    // Buttons, header, page title and parameters. The darker shades are made from it
+    TFT_COLOR buttonColor = COLOR_CYAN;
     TFT_COLOR titleTextColor = COLOR_BLUE_LIGHT;
     TFT_COLOR titleBackgroundColor = COLOR_BLUE_VERY_DARK;
 
@@ -123,6 +119,12 @@ public:
     virtual const TftLogo* getLogo() const {
         return nullptr;
     }
+    // Reduced version of the engine: the Mixer writes LITE over its logo.
+    virtual bool isLite() const {
+        return false;
+    }
+    // At the bottom right of a logo. `bottom` is the first row under the tag.
+    static void drawLiteTag(TftDisplay* tft, int bottom);
     // Engine UI colours.
     virtual const EditorTheme& getTheme() const {
         return theme_;
@@ -193,6 +195,13 @@ public:
     // Page header prefix ("Op N" on operator pages, ...).
     virtual void printPageHeader() {
     }
+    // Small text at the right of the page title, 15 characters at most. False without text.
+    virtual bool getPageInfo(char* text) const {
+        (void)text;
+        return false;
+    }
+    // Line under the page title, and the text at its right.
+    void drawPageInfo();
     // Draw one page button.
     virtual void drawEditorButton(int button, const struct EditorMenu* editMenu, const struct EditorPageButton* page) = 0;
     // Fill `cell` with the name, the value and the bar of encoder `encoder`.
@@ -243,12 +252,6 @@ public:
     }
     bool getMeterVertical() const {
         return theme_.meterVertical;
-    }
-    // Y of the status line drawn under the oscillo area (SD Load gauge,
-    // recording state). The small font is 12 px high and the button row starts
-    // at 270, so one line at oscilloY + oscilloH + 8 clears both.
-    int getStatusMessagePosY() const {
-        return theme_.oscilloY + theme_.oscilloH + 8;
     }
     // Encoder `encoder` moved by `ticks`.
     virtual void encoderTurned(int encoder, int ticks) = 0;
@@ -347,7 +350,13 @@ public:
     // Linked list of registered editors (owned by ScreenEditor).
     EditorEngine* nextEditor_ = nullptr;
 
+    // Title of a page: a mark at the left, and a line down to the right border.
+    static const int PAGE_TITLE_X = 13, PAGE_TITLE_Y = 30, PAGE_MARK_X = 4, PAGE_MARK_Y = 27, PAGE_MARK_W = 4, PAGE_MARK_H = 23;
+
 protected:
+    // Zones of paintCanvas(). The first ones are the parameters.
+    enum { ZONE_PAGE_INFO = NUMBER_OF_ENCODERS, ZONE_EDITOR };
+
     // Draw the cell of `encoder` again, with the same colour.
     void requestParamCell(int encoder);
     virtual void paintParamCell(Canvas& canvas, int encoder, const ParamCell& cell);

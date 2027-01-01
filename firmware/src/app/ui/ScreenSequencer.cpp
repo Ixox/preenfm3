@@ -1284,12 +1284,12 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                  "Hold Play   Rewind",
                                                  "",
                                                  kEncoders,
-                                                 "E1     Tempo",
-                                                 "E2     Swing",
-                                                 "E3     Pattern",
-                                                 "E4     Sequence",
-                                                 "E5     Solo",
-                                                 "E6     Mute"};
+                                                 "Enc 1  Tempo",
+                                                 "Enc 2  Swing",
+                                                 "Enc 3  Pattern",
+                                                 "Enc 4  Sequence",
+                                                 "Enc 5  Solo",
+                                                 "Enc 6  Mute"};
     static const char* const trackSoloLines[] = {kButtons,
                                                 "Pattern     Next state",
                                                 "- / +       Instrument",
@@ -1298,8 +1298,8 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                 "Hold Play   Rewind",
                                                 "",
                                                 kEncoders,
-                                                "E1-E6  Solo Inst 1-6",
-                                                "Pattern+E3  Pattern"};
+                                                "Enc 1-6  Solo Inst 1-6",
+                                                "Pattern+Enc 3  Pattern"};
     static const char* const trackMuteLines[] = {kButtons,
                                                  "Pattern     Next state",
                                                  "- / +       Instrument",
@@ -1308,8 +1308,8 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                  "Hold Play   Rewind",
                                                  "",
                                                  kEncoders,
-                                                 "E1-E6  Mute Inst 1-6",
-                                                 "Pattern+E3  Pattern"};
+                                                 "Enc 1-6  Mute Inst 1-6",
+                                                 "Pattern+Enc 3  Pattern"};
     static const char* const seqNoteLines[] = {kButtons,
                                                "Steps       Next state",
                                                "Del         Clear/Next step",
@@ -1317,9 +1317,12 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                "Hold - / +  Copy/Paste notes",
                                                "",
                                                kEncoders,
-                                               "E1 Position     E2 Size",
-                                               "E3 Sequence     E4 Note",
-                                               "E5 Velocity     E6 Ratchet"};
+                                               "Enc 1  Position",
+                                               "Enc 2  Size",
+                                               "Enc 3  Sequence",
+                                               "Enc 4  Note",
+                                               "Enc 5  Velocity",
+                                               "Enc 6  Ratchet"};
     static const char* const seqGateLines[] = {kButtons,
                                                "Steps       Next state",
                                                "Del         Clear/Next step",
@@ -1327,9 +1330,12 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                "Hold - / +  Copy/Paste notes",
                                                "",
                                                kEncoders,
-                                               "E1 Position     E2 Size",
-                                               "E3 Sequence     E4 Start",
-                                               "E5 End          E6 Proba"};
+                                               "Enc 1  Position",
+                                               "Enc 2  Size",
+                                               "Enc 3  Sequence",
+                                               "Enc 4  Start",
+                                               "Enc 5  End",
+                                               "Enc 6  Proba"};
     // Not static: the last line follows the state of the page.
     const char* const seqDrumLines[] = {kButtons,
                                         "Steps       Next state",
@@ -1338,32 +1344,35 @@ void ScreenSequencer::drawHelpPage(int step) {
                                         "Hold - / +  Copy/Paste steps",
                                         "",
                                         kEncoders,
-                                        "E1 Position     E2 Size",
-                                        "E3 Sequence     E4 Drum",
-                                        stepState_ == 0 ? "E5 Level        E6 Proba" : "E5 Level        E6 Ratchet"};
+                                        "Enc 1  Position",
+                                        "Enc 2  Size",
+                                        "Enc 3  Sequence",
+                                        "Enc 4  Drum",
+                                        "Enc 5  Level",
+                                        stepState_ == 0 ? "Enc 6  Proba" : "Enc 6  Ratchet"};
     static const char* const stepsNoteLines2[] = {kHoldSteps,
                                                   "Pattern/Edit  Bar -/+",
                                                   "Play          Rec on/off",
                                                   "Del           Undo/Redo",
-                                                  "E1 / E2       Scrub",
-                                                  "E3 Vary       E4 Shift",
-                                                  "E5 Human      E6 Fill",
+                                                  "Enc 1/2       Scrub",
+                                                  "Enc 3 Vary    Enc 4 Shift",
+                                                  "Enc 5 Human   Enc 6 Fill",
                                                   "",
                                                   kHoldEdit,
-                                                  "E1            Length x2",
-                                                  "E3 to E6      Same as Steps"};
+                                                  "Enc 1         Length x2",
+                                                  "Enc 3 to 6    Same as Steps"};
     static const char* const stepsDrumLines2[] = {kHoldSteps,
                                                   "Pattern/Edit  Bar -/+",
                                                   "Play          Rec on/off",
                                                   "Del           Undo/Redo",
-                                                  "E1 / E2       Scrub",
-                                                  "E3 Vary       E4 Shift",
-                                                  "E5 Human      E6 Fill",
+                                                  "Enc 1/2       Scrub",
+                                                  "Enc 3 Vary    Enc 4 Shift",
+                                                  "Enc 5 Human   Enc 6 Fill",
                                                   "",
                                                   kHoldEdit,
-                                                  "E1            Length x2",
-                                                  "E3 to E5      All drums",
-                                                  "E6            Fill a beat"};
+                                                  "Enc 1         Length x2",
+                                                  "Enc 3 to 5    All drums",
+                                                  "Enc 6         Fill a beat"};
     // Name on one line, sentence below. No room for blank lines: 14 lines max.
     static const char* const clockLines[] = {"Clock",      "  Internal or external MIDI",
                                              "Tempo",      "  Speed in BPM (Int only)",
@@ -1398,7 +1407,7 @@ void ScreenSequencer::drawHelpPage(int step) {
                                                "Proba",   "  Chance the note plays",
                                                kSwitch};
     static const char* const helpLines[] = {"Btn1 Pattern", "Btn2 Steps",        "Btn3 Edit",     "Btn4 Play/Stop",
-                                            "Btn6 Help",  "Steps+Pattern/Edit Bar", "Steps+Play Rec", "Steps+E1/E2 Scr", "Prev/Next Track"};
+                                            "Btn6 Help",  "Steps+Pattern/Edit Bar", "Steps+Play Rec", "Steps+Enc 1/2 Scr", "Prev/Next Track"};
 
 #define HELP_PAGE(t, l)                                                                                                                    \
     title = t;                                                                                                                             \

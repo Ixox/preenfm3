@@ -130,6 +130,9 @@ private:
     float bendFactor_ = 1.0f;
     // The sample is stereo, the setting is on and there were two places. Main loop.
     volatile bool stereo_ = false;
+    // Voices before a stereo sample lowered them, and the number it left (0 = not lowered).
+    uint8_t voicesBefore_ = 0;
+    uint8_t loweredTo_ = 0;
 
     // The start actually used for playback. Latched (Option A): while a start
     // edit is debounced/pending, notes keep using this value (which matches the

@@ -741,11 +741,12 @@ void drawHeaderStatus(TftDisplay* tft) {
     tft->setCursorInPixel(right - n * Font_Small.stepX, 2);
     tft->printSmallChars(buf);
 
-    // The CPU load again, as LEDs with the limits of the level meters.
-    const int leds = 16;
-    const int lit = (tenths * leds + 500) / 1000;
-    for (int i = 0; i < leds; i++) {
-        const TFT_COLOR color = i < leds * 7 / 10 ? COLOR_GREEN : (i < leds * 9 / 10 ? COLOR_YELLOW : COLOR_RED);
-        tft->fillArea(right - leds * 4 + i * 4, 15, 3, 2, i < lit ? color : COLOR_BUTTON_SELECTED);
+    // The CPU load again, as a bar of one color.
+    const int barW = 64;
+    const int filled = tenths >= 1000 ? barW : (tenths * barW + 500) / 1000;
+    const TFT_COLOR color = tenths <= 600 ? COLOR_GREEN : tenths <= 700 ? COLOR_YELLOW : tenths <= 800 ? COLOR_ORANGE : COLOR_RED;
+    tft->fillArea(right - barW, 15, barW, 3, COLOR_BUTTON_SELECTED);
+    if (filled > 0) {
+        tft->fillArea(right - barW, 15, filled, 3, color);
     }
 }

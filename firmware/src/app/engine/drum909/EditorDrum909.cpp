@@ -376,7 +376,6 @@ EditorDrum909::EditorDrum909() {
 
     theme_.infoPopupTitle = COLOR_ORANGE;
 
-    theme_.pageLabelColor = COLOR_ORANGE;
     theme_.buttonColor = COLOR_ORANGE;
 
 

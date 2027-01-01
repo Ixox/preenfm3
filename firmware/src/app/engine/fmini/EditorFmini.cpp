@@ -94,9 +94,6 @@ EditorFmini::EditorFmini() {
     theme_.titleBackgroundColor = COLOR_BROWN_DARK;
     theme_.titleTextColor = COLOR_WHITE;
 
-    theme_.pageLabelBackground = COLOR_BROWN;
-    theme_.pageLabelColor = COLOR_BLACK;
-
     theme_.buttonColor = COLOR_BROWN_LIGHT;
 
 

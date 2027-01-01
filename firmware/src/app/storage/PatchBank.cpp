@@ -79,7 +79,7 @@ void PatchBank::createPatchBank(const char* name) {
     for (uint32_t s = 0; s < ALIGNED_PATCH_SIZE; s++) {
         storageBuffer[s] = 0;
     }
-    convertParamsToFlash(&preenMainPreset, (struct FlashSynthParams*)storageBuffer);
+    convertParamsToFlash(&newPresetParams, (struct FlashSynthParams*)storageBuffer);
     *(uint32_t*)(&storageBuffer[ALIGNED_PATCH_SIZE - 5]) = PRESET_CURRENT_VERSION;
 
     for (int k = 0; k < 128; k++) {

@@ -357,7 +357,6 @@ EditorPreenWave::EditorPreenWave()
         changed_[e] = false;
     }
     // Header
-    theme_.pageLabelColor = COLOR_MAGENTA_LIGHT;
     theme_.buttonColor = COLOR_STEEL_BLUE_LIGHT;
 }
 
@@ -1635,7 +1634,7 @@ void EditorPreenWave::paintHeld(Canvas& canvas) {
     canvas.fill(x, kPictureY + h, kW, 1, kLine);
     canvas.text(sourceName(shown_.heldSource), x + 10, kPictureY + 4, color);
     if (hint) {
-        canvas.text("Turn knobs to", x + 10, kPictureY + 19, kText);
+        canvas.text("Turn an Enc to", x + 10, kPictureY + 19, kText);
         canvas.text("add modulation", x + 10, kPictureY + 34, kText);
         return;
     }

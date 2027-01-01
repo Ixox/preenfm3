@@ -160,6 +160,8 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_LOGO_BLUE_DARK] = reducedColor(0x103052);
     tftPalette[COLOR_LOGO_BLUE_VERY_DARK] = reducedColor(0x082042);
 
+    tftPalette[COLOR_SAMP_BLUE] = reducedColor(0x5f92f2);
+
     tftPalette[COLOR_PURPLE_DARK] = reducedColor(0x400080);
     tftPalette[COLOR_PURPLE] = reducedColor(0x9040ff);
     tftPalette[COLOR_PURPLE_LIGHT] = reducedColor(0xc0a0ff);
