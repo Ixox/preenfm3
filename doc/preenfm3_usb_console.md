@@ -401,8 +401,8 @@ Examples:
   `ERR line too long, 128 max`.
 - Responses are lines. A command response ends with `OK` or an `ERR ...` line.
 - Unsolicited events are lines starting with `E `.
-- Only `d`/`dump` (targets that carry records), `wave`, `push`, `pull`, `ps` and
-  `pc` switch to a binary body.
+- Only `d`/`dump` (targets that carry records), `wave`, `push`, `pull`, `rblock`,
+  `ps` and `pc` switch to a binary body.
 - There is no watch/subscription state: events are broadcast while the CDC port
   is open.
 
@@ -421,7 +421,7 @@ A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 | Command | Shortcut | Meaning |
 |---|---|---|
 | `help` | - | help |
-| `status` | - | firmware, mode, timbre, preset, USB audio |
+| `status` | - | firmware, engines, mode, timbre, preset, USB audio |
 | `stats` | - | audio CPU, voices |
 | `ps` | `shot` | screenshot, raw RGB565 |
 | `pc` | - | screenshot, compressed RLE |
@@ -442,6 +442,7 @@ A cancelled transfer is terminated by `ERR cancelled` instead of `OK`; see
 | `rmdir <path>` | - | remove an empty directory |
 | `push <remote> <bytes>` | - | upload a file to SD, then send `bytes` raw bytes |
 | `pull <path>` | - | download a file from SD (`PULL <bytes>` then raw bytes) |
+| `rblock <offset> <length> <target>` | - | read one block of a file, of the firmware, of the screen, of a `dump` or of a folder list, see [Block read](#block-read) |
 | `sdprof [on\|off\|reset]` | - | worst FatFs call durations (latency, since reset) |
 | `sdbench [mb] [chunk_kb] [keep]` | - | SD write+read throughput test |
 | `sdsize` | - | card capacity, filesystem size, used and free space |
@@ -653,6 +654,102 @@ The host reads the `PULL <bytes>` header, then consumes exactly that many raw
 bytes, then expects `OK`. On a missing file it returns `ERR open`; a read error
 mid-stream returns `ERR read`. `push` and `pull` are mutually exclusive and
 return `ERR busy` while the other is active.
+
+### Block read
+
+`rblock` (read block, console version 13) reads one small piece. The host asks for
+each block, so there is never more than one reply on its way:
+
+```text
+rblock <offset> <length> <target>\n
+```
+
+| Field | Meaning |
+|---|---|
+| `offset` | first byte to read, decimal, from 0 |
+| `length` | number of bytes, **1 to 960** |
+| `target` | what to read, see below. It goes up to the end of the line |
+
+| Target | Bytes |
+|---|---|
+| a path starting with `0:/` | the file, as `pull` sends it |
+| `ls <path>`, with a path starting with `0:/` | the text that `ls <path>` sends, without the final `OK` line |
+| `firmware` | the body of `firmware dump` |
+| `shot` | the raw screenshot: the 153,600 bytes that `ps` sends after its `SHOT` line |
+| `dump <n>`, with `n` from 1 to 6 | the parameters of an instrument: the 4-byte records that `dump <n>` sends after its `D` line. Ignore a record with the ordinal 65535 |
+| `dump <n>`, with `n` from 21 to 26, 31 to 34 or 41 to 46 | what `dump <n>` sends after its `D` line: 4 characters for the name, then the samples as little-endian floats |
+
+Reply:
+
+```text
+B <offset> <count> <total> <crc>\n
+<count raw bytes>OK\n
+```
+
+- `count` is `min(length, total - offset)` and `total` the full size of the target.
+- `crc` is the CRC-32 of the `count` bytes, in 8 uppercase hex digits. Same CRC as
+  `firmware dump`.
+- At the end of the target or after it, and for an empty file, `count` is 0 and `crc`
+  is `00000000`. This is not an error.
+- Nothing can be inserted between `B` and the end of `OK\n`: the reply, 1008 bytes at
+  most, is written in one go in the TX FIFO (1024 bytes). This is why `length` stops
+  at 960.
+
+| Error | When |
+|---|---|
+| `ERR args` | bad number, `length` outside 1 to 960, unknown target |
+| `ERR path too long` | 128 characters at most |
+| `ERR open fr=<n>` | the file cannot be opened |
+| `ERR read fr=<n>` | the card could not be read |
+| `ERR opendir fr=<n>`, `ERR readdir fr=<n>` | `ls` only: the folder cannot be opened or read |
+| `ERR dump target` | the table does not exist (firmware without PFM3) |
+| `ERR busy` | `shot` only: the screen was being drawn for more than 500 ms |
+
+Examples. `0:/hi.txt` has 6 bytes, `hello` and a newline:
+
+```text
+> rblock 0 448 0:/hi.txt
+< B 0 6 6 363A3020
+< hello
+< OK
+> rblock 6 448 0:/hi.txt
+< B 6 0 6 00000000
+< OK
+```
+
+There is no open, close or cancel: any offset can be asked, in any order, again if
+needed, with other commands in between. To stop, stop asking.
+
+`E` and `N` lines are held until no `rblock` has been received for 200 ms, then sent
+with the latest values. One that was already on its way can still come before the first
+`B`.
+
+**Screenshot.** The screen of the synth stays still from the first `shot` block, so that
+all the blocks show the same image. It moves again after the last block, after another
+`rblock` target, or after 1 second without `rblock`: start again from 0 if a transfer
+stopped longer than that.
+
+**Parameters.** The values of `dump 1` to `dump 6` are read when each block is asked. A
+value that changes meanwhile also comes as an `E` line, and a new preset or engine as an
+`N` line. `total` can change with the engine.
+
+**Folder list.** The synth keeps 4 KB of text, about 200 files. For more, it reads the
+folder again: if a file is added or deleted meanwhile, the list can be wrong. Start again
+if `total` changes.
+
+`processBlock()` in [usb_console.cpp](../firmware/src/platform/usb/usb_console.cpp)
+does not keep the file open: `loadFileBlock()` reads 4 KB in `sdIoBuf` and closes it. `loadListBlock()` does the same for a folder.
+These 4 KB are used for 1 second at most, and forgotten when any other command arrives.
+
+**For the host.** `pull`, `firmware dump` and `dump` are faster: prefer them where they
+work. `rblock` is for the hosts that lose data when about 1 KB is waiting to be read,
+such as Chrome on macOS. There:
+
+- ask for 448 bytes: macOS stores each `0xFF` byte twice;
+- wait for the whole reply, and check `offset`, `count` and `crc` before the next one;
+- on a bad CRC or a timeout of 1 second, drop what was received and ask for the same
+  block again;
+- stop if `total` changes during the transfer.
 
 ### SD benchmark
 
@@ -1071,7 +1168,8 @@ Example:
 
 ```text
 firmware v1.99
-console version 12
+console version 13
+engines PFM3 SAMP YDX7 R909 B303 JP8K
 mode mixer
 timbre 1
 preset Lead Unison
@@ -1081,6 +1179,24 @@ OK
 
 `console version` is the console protocol version, the same number as the
 header of `help`. A host can handshake on a single `status`.
+
+`engines` lists the engines compiled in this firmware, separated by spaces, in the
+order of `EngineList.def`. The first one is the default engine. The names are those of
+`dump 10`:
+
+| Name | Engine |
+|---|---|
+| `PFM3` | preenfm3 |
+| `SAMP` | PreenSamp |
+| `YDX7` | DX7 |
+| `R909` | 909 |
+| `B303` | 303 |
+| `JP8K` | JT8000 |
+| `WAVE` | PreenWave |
+| `BYOS` | BYOS |
+| `MINI` | FMini |
+
+Before console version 13, there is no `engines` line.
 
 ### Stats
 
@@ -1151,7 +1267,7 @@ h\n
 The output is:
 
 ```text
-preenfm3 console 12
+preenfm3 console 13
 - help
 - status
 - stats
@@ -1180,6 +1296,7 @@ preenfm3 console 12
 - rmdir <path>  remove an empty directory
 - push <remote> <bytes>  upload a file, then raw bytes
 - pull <path>  send a file to the host
+- rblock <offset> <length> <target>  read one block of a file, firmware, shot, dump <n> or ls <path>
 - sdprof [on|off|reset]  worst FatFs call durations
 - sdbench [mb] [chunk_kb] [keep]  write+read throughput test
 - sdsize  card size, used and free space
@@ -1515,6 +1632,7 @@ Files under ([scripts/](../scripts/), [doc/](.)):
 | File | Purpose |
 |---|---|
 | `scripts/preenfm3-console.html` | Web Serial page: connect, command input, parameter dump, IM sliders, status/stats, raw and RLE screenshot, PNG export. |
+| `scripts/rblock_test.py` | Checks `rblock` against `pull`, `firmware dump` and `dump` on a real synth, and measures the time per block. |
 | `scripts/read_state.sh` | ST-Link RAM state probe used for UI/debug checks; it does not use the USB console. |
 | `doc/preenfm3_usb_console.md` | This document. |
 | `doc/preenfm3_usb.md` | USB descriptors, settings, interfaces, endpoints and bootloader USB. |

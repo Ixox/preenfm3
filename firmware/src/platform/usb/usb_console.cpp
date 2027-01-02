@@ -5,6 +5,7 @@
 #include "FirmwareUpdate.h"
 #include "Sequencer.h"
 #include "TftDisplay.h"
+#include "engine/EngineDescriptor.h"
 #include "engine/common/CommonParam.h"
 #include "fatfs.h"
 #include "preenfm3.h"
@@ -323,6 +324,35 @@ uint32_t filePullLastMs;
 bool discardInput;
 uint32_t discardInputSince;
 
+// --- Block read (rblock) -----------------------------------------------------
+// Header, data and OK must fit in the TX FIFO (CFG_TUD_CDC_TX_BUFSIZE): the
+// reply goes out in one write, so no other line can get inside.
+constexpr uint32_t kBlockMax = 960;
+constexpr uint32_t kBlockReplyMax = kBlockMax + 48;
+static_assert(kBlockReplyMax <= CFG_TUD_CDC_TX_BUFSIZE, "rblock reply does not fit in the TX FIFO");
+// The file is not kept open: sdIoBuf holds a part of it, for this long at most.
+constexpr uint32_t kBlockCacheMs = 1000;
+// E and N lines wait until no block has been asked for this long.
+constexpr uint32_t kBlockQuietMs = 200;
+// The screen does not change between the blocks of a screenshot, or for this long.
+constexpr uint32_t kBlockHoldMs = 1000;
+
+enum BlockSource : uint8_t { BLOCK_FILE, BLOCK_FIRMWARE, BLOCK_TABLE, BLOCK_PARAMS, BLOCK_SHOT, BLOCK_LIST };
+bool blockPending;
+bool blockHoldScreen;
+BlockSource blockSource;
+uint8_t blockTarget; // of `dump <n>`
+uint32_t blockOffset;
+uint32_t blockLength;
+uint32_t blockLastMs;
+bool blockQuiet;
+char blockPath[kPathMax];
+bool blockCacheValid;
+uint32_t blockCacheStart;
+uint32_t blockCacheFill;
+uint32_t blockCacheSize; // of the whole file or list
+uint32_t blockCacheMs;
+
 // --- SD benchmark (sdbench) -------------------------------------------------
 // Writes a file of PRNG bytes, reads it back and compares the CRCs. Progress
 // goes out every kBenchProgressBytes through the normal Writer/output path.
@@ -526,6 +556,10 @@ void cancelTransfer(const char* err) {
     filePushActive = false;
     pushActive = false;
     dumpActive = false;
+    blockPending = false;
+    blockHoldScreen = false;
+    blockQuiet = false;
+    blockCacheValid = false;
     shotPending = false;
     shotPendingRle = false;
     shotRle = false;
@@ -747,7 +781,7 @@ __attribute__((unused)) DumpTargetParse parseDumpTarget(const char* arg, DumpTar
 
 // Console protocol version, reported by both `help` and `status`. A macro
 // rather than a constant so it can be concatenated into the literal below.
-#define PFM3_CONSOLE_VERSION "12"
+#define PFM3_CONSOLE_VERSION "13"
 
 // Sent directly (not via Writer) so sendStr/drainOutput can stream it across
 // several USB task passes; the text lives in flash, no RAM cost.
@@ -780,6 +814,7 @@ static const char kHelp[] = "preenfm3 console " PFM3_CONSOLE_VERSION "\n"
                             "- rmdir <path>  remove an empty directory\n"
                             "- push <remote> <bytes>  upload a file, then raw bytes\n"
                             "- pull <path>  send a file to the host\n"
+                            "- rblock <offset> <length> <target>  read one block of a file, firmware, shot, dump <n> or ls <path>\n"
                             "- sdprof [on|off|reset]  worst FatFs call durations\n"
                             "- sdbench [mb] [chunk_kb] [keep]  write+read throughput test\n"
                             "- sdsize  card size, used and free space\n"
@@ -824,6 +859,12 @@ void cmdStatus() {
     writer.ch('\n');
     writer.str("console version ");
     writer.str(PFM3_CONSOLE_VERSION);
+    writer.ch('\n');
+    writer.str("engines");
+    for (int i = 0; i < SynthEngineFactory::count(); ++i) {
+        writer.ch(' ');
+        writer.str(SynthEngineFactory::at(i)->displayName);
+    }
     writer.ch('\n');
     writer.str("mode ");
     writer.str(modeName(synthState.getSynthMode()));
@@ -990,6 +1031,21 @@ void startLs(const char* arg) {
     lsFirst = true;
 }
 
+// One line of `ls`, from lsInfo.
+void writeLsEntry() {
+    if (lsInfo.fattrib & AM_DIR) {
+        writer.str("d ");
+        writer.str(lsInfo.fname);
+        writer.str("/\n");
+    } else {
+        writer.str("f ");
+        writer.str(lsInfo.fname);
+        writer.ch(' ');
+        writer.u32((uint32_t)lsInfo.fsize);
+        writer.ch('\n');
+    }
+}
+
 void buildLsBatch() {
     writer.reset();
     if (lsFirst) {
@@ -1014,17 +1070,7 @@ void buildLsBatch() {
             writer.str("OK\n");
             break;
         }
-        if (lsInfo.fattrib & AM_DIR) {
-            writer.str("d ");
-            writer.str(lsInfo.fname);
-            writer.str("/\n");
-        } else {
-            writer.str("f ");
-            writer.str(lsInfo.fname);
-            writer.ch(' ');
-            writer.u32((uint32_t)lsInfo.fsize);
-            writer.ch('\n');
-        }
+        writeLsEntry();
     }
     sendWriter();
 }
@@ -1955,6 +2001,17 @@ void finishUsbBench() {
     sendWriter();
 }
 
+// The 4 characters in front of a user table, not terminated.
+void userTableName(uint8_t target, char out[4]) {
+    const char* name = target >= 41   ? oscShapeNames[target - 41]
+                       : target >= 31 ? envCurveNames[3 + target - 31]
+                                      : oscShapeNames[8 + target - 21];
+    for (int i = 0; i < 4; ++i) {
+        const char c = name != nullptr ? name[i] : ' ';
+        out[i] = c == 0 ? ' ' : c;
+    }
+}
+
 // Reject a run when another long console job owns the main loop or the link.
 bool usbBenchBusy() {
     return usbBenchActive || benchActive || filePushActive || filePullActive || lsActive || dumpActive;
@@ -2219,8 +2276,33 @@ void cmdSdSize(const char* arg) {
     sendWriter();
 }
 
+uint16_t presetRecordCount(SynthEngine* engine) {
+    return (uint16_t)(engineParamCount(engine) + commonParamCount());
+}
+
+// One record of `dump 1..6`. False when there is no parameter at this index.
+bool presetRecord(int timbre, SynthEngine* engine, uint16_t index, uint16_t* ordinal, uint16_t* wireValue) {
+    const uint16_t engineCount = engineParamCount(engine);
+    if (index < engineCount) {
+        ConsoleParamDesc d;
+        if (!engine->consoleParamDesc(index, d)) {
+            return false;
+        }
+        *wireValue = encodeWire(d, engine->consoleParamValue(index));
+        *ordinal = index;
+        return true;
+    }
+    const CommonParamId cid = commonParamByIndex((uint16_t)(index - engineCount));
+    if (cid == COMMON_PARAM_NONE) {
+        return false;
+    }
+    *wireValue = encodeWire(commonAsConsoleDesc(cid), commonGetParam(synthState.getTimbre(timbre)->sharedParams(), cid));
+    *ordinal = commonParamOrdinal(cid);
+    return true;
+}
+
 void startPresetDump(int timbre) {
-    uint16_t count = (uint16_t)(engineParamCount(engineForTimbre(timbre)) + commonParamCount());
+    uint16_t count = presetRecordCount(engineForTimbre(timbre));
     dumpActive = true;
     dumpKind = DUMP_PARAM;
     dumpTimbre = (int8_t)timbre;
@@ -3019,6 +3101,248 @@ void sendShotRleBatch() {
     }
 }
 
+// True when sdIoBuf already holds the wanted block, or the end of the target.
+bool isBlockCached(uint32_t now) {
+    return blockCacheValid && now - blockCacheMs < kBlockCacheMs && blockOffset >= blockCacheStart &&
+           (blockOffset + blockLength <= blockCacheStart + blockCacheFill || blockCacheStart + blockCacheFill >= blockCacheSize);
+}
+
+// Makes sdIoBuf hold the wanted block of the file, or its end.
+bool loadFileBlock(uint32_t now) {
+    if (isBlockCached(now)) {
+        return true;
+    }
+    blockCacheValid = false;
+    FRESULT fr = f_open(&fileXferFile, blockPath, FA_READ);
+    if (fr != FR_OK) {
+        sendFrError("open", fr);
+        return false;
+    }
+    blockCacheSize = (uint32_t)f_size(&fileXferFile);
+    // From the start of a sector: the SD driver then reads all in one burst.
+    blockCacheStart = blockOffset & ~511u;
+    blockCacheFill = 0;
+    if (blockOffset < blockCacheSize) {
+        UINT done = 0;
+        fr = f_lseek(&fileXferFile, blockCacheStart);
+        if (fr == FR_OK) {
+            fr = f_read(&fileXferFile, sdIoBuf, sizeof(sdIoBuf), &done);
+        }
+        blockCacheFill = done;
+    }
+    f_close(&fileXferFile);
+    if (fr != FR_OK) {
+        sendFrError("read", fr);
+        return false;
+    }
+    blockCacheMs = now;
+    blockCacheValid = true;
+    return true;
+}
+
+// Adds the text of `writer` to the list, and keeps what is from blockCacheStart.
+void addListText() {
+    for (uint16_t i = 0; i < writer.size(); ++i, ++blockCacheSize) {
+        if (blockCacheSize >= blockCacheStart && blockCacheFill < sizeof(sdIoBuf)) {
+            sdIoBuf[blockCacheFill++] = (uint8_t)writer.data()[i];
+        }
+    }
+}
+
+// Same for the text of `ls`. The whole folder is read each time, for the total.
+bool loadListBlock(uint32_t now) {
+    if (isBlockCached(now)) {
+        return true;
+    }
+    blockCacheValid = false;
+    FRESULT fr = f_opendir(&navDir, blockPath);
+    if (fr != FR_OK) {
+        sendFrError("opendir", fr);
+        return false;
+    }
+    blockCacheStart = blockOffset;
+    blockCacheFill = 0;
+    blockCacheSize = 0;
+    writer.reset();
+    writer.str("dir ");
+    writer.str(blockPath);
+    writer.ch('\n');
+    addListText();
+    while ((fr = f_readdir(&navDir, &lsInfo)) == FR_OK && lsInfo.fname[0] != 0) {
+        writer.reset();
+        writeLsEntry();
+        addListText();
+    }
+    f_closedir(&navDir);
+    if (fr != FR_OK) {
+        sendFrError("readdir", fr);
+        return false;
+    }
+    blockCacheMs = now;
+    blockCacheValid = true;
+    return true;
+}
+
+// The bytes that `dump <n>` sends after its header: for 1..6 the records, for a
+// user table the name, then floats.
+void readDumpBlock(uint8_t* out, uint32_t offset, uint32_t count) {
+    SynthEngine* engine = blockSource == BLOCK_PARAMS ? engineForTimbre(blockTarget - 1) : nullptr;
+    uint8_t item[4];
+    uint32_t loaded = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t n = (offset + i) / 4;
+        if (n != loaded) {
+            loaded = n;
+            if (blockSource == BLOCK_PARAMS) {
+                // 0xFFFF is no parameter: the host ignores it.
+                uint16_t record[2] = {0xFFFF, 0};
+                presetRecord(blockTarget - 1, engine, (uint16_t)n, &record[0], &record[1]);
+                memcpy(item, record, sizeof(item));
+            } else if (n == 0) {
+                userTableName(blockTarget, (char*)item);
+            } else {
+                float value = 0.0f;
+                pfm3DumpSample(blockTarget, (uint16_t)(n - 1), &value);
+                memcpy(item, &value, sizeof(item));
+            }
+        }
+        out[i] = item[(offset + i) % 4];
+    }
+}
+
+void processBlock() {
+    const uint32_t now = HAL_GetTick();
+    if (tud_cdc_write_available() < kBlockReplyMax) {
+        if (now - blockLastMs > kIdleMs) {
+            cancelTransfer(kErrCancelled);
+        }
+        return;
+    }
+    if (blockSource == BLOCK_SHOT && !PFM_IS_DMA2D_READY()) {
+        if (now - blockLastMs > kPendingMs) {
+            blockPending = false;
+            blockHoldScreen = false;
+            sendStr("ERR busy\n");
+        }
+        return;
+    }
+    blockPending = false;
+    blockLastMs = now;
+
+    uint32_t total = 0;
+    uint16_t samples = 0;
+    if (blockSource == BLOCK_FILE || blockSource == BLOCK_LIST) {
+        if (!(blockSource == BLOCK_FILE ? loadFileBlock(now) : loadListBlock(now))) {
+            return;
+        }
+        total = blockCacheSize;
+    } else if (blockSource == BLOCK_FIRMWARE) {
+        total = firmwareImageSize();
+    } else if (blockSource == BLOCK_SHOT) {
+        __DSB();
+        total = kShotBytes;
+    } else if (blockSource == BLOCK_PARAMS) {
+        total = presetRecordCount(engineForTimbre(blockTarget - 1)) * 4u;
+    } else {
+        if (!pfm3DumpSize(blockTarget, &samples)) {
+            sendStr(kErrDumpTarget);
+            return;
+        }
+        total = 4 + samples * 4u;
+    }
+
+    uint32_t count = blockOffset < total ? total - blockOffset : 0;
+    if (count > blockLength) {
+        count = blockLength;
+    }
+    const uint8_t* data = sdIoBuf;
+    if (count > 0) {
+        if (blockSource == BLOCK_FILE || blockSource == BLOCK_LIST) {
+            if (blockOffset + count > blockCacheStart + blockCacheFill) {
+                blockCacheValid = false;
+                sendFrError("read", FR_INT_ERR);
+                return;
+            }
+            data = sdIoBuf + (blockOffset - blockCacheStart);
+        } else if (blockSource == BLOCK_FIRMWARE) {
+            data = reinterpret_cast<const uint8_t*>(kFirmwareBase) + blockOffset;
+        } else if (blockSource == BLOCK_SHOT) {
+            data = reinterpret_cast<const uint8_t*>(tftMemory) + blockOffset;
+        } else {
+            blockCacheValid = false;
+            readDumpBlock(sdIoBuf, blockOffset, count);
+        }
+    }
+
+    const uint32_t crc = pfm3Crc32Update(0xFFFFFFFFu, data, count) ^ 0xFFFFFFFFu;
+    writer.reset();
+    writer.str("B ");
+    writer.u32(blockOffset);
+    writer.ch(' ');
+    writer.u32(count);
+    writer.ch(' ');
+    writer.u32(total);
+    writer.ch(' ');
+    writer.hex16((uint16_t)(crc >> 16));
+    writer.hex16((uint16_t)crc);
+    writer.ch('\n');
+    tud_cdc_write(writer.data(), writer.size());
+    if (count > 0) {
+        tud_cdc_write(data, count);
+    }
+    tud_cdc_write("OK\n", 3);
+    tud_cdc_write_flush();
+    if (blockSource == BLOCK_SHOT && blockOffset + count >= total) {
+        blockHoldScreen = false;
+    }
+}
+
+void cmdReadBlock(const char* arg) {
+    static const char kErrArgs[] = "ERR args\n";
+    const char* p = arg;
+    uint32_t offset = 0;
+    uint32_t length = 0;
+    if (!parseUintToken(p, &offset) || !parseUintToken(p, &length) || length < 1 || length > kBlockMax) {
+        sendStr(kErrArgs);
+        return;
+    }
+    if (equalIgnoreCase(p, "firmware")) {
+        blockSource = BLOCK_FIRMWARE;
+    } else if (equalIgnoreCase(p, "shot")) {
+        blockSource = BLOCK_SHOT;
+    } else if (strncmp(p, "dump ", 5) == 0) {
+        DumpTarget target;
+        if (parseDumpTarget(p + 5, &target) != DumpTargetParse::OK ||
+            (target.kind != DUMP_PARAM && target.kind != DUMP_WAVE && target.kind != DUMP_ENV && target.kind != DUMP_BUILTIN)) {
+            sendStr(kErrArgs);
+            return;
+        }
+        blockSource = target.kind == DUMP_PARAM ? BLOCK_PARAMS : BLOCK_TABLE;
+        blockTarget = target.target;
+    } else if (strncmp(p, "0:/", 3) == 0 || strncmp(p, "ls 0:/", 6) == 0) {
+        const BlockSource source = *p == 'l' ? BLOCK_LIST : BLOCK_FILE;
+        if (!resolvePath(source == BLOCK_LIST ? p + 3 : p, consolePath)) {
+            sendStr("ERR path too long\n");
+            return;
+        }
+        if (source != blockSource || strcmp(consolePath, blockPath) != 0) {
+            blockCacheValid = false;
+            memcpy(blockPath, consolePath, sizeof(blockPath));
+        }
+        blockSource = source;
+    } else {
+        sendStr(kErrArgs);
+        return;
+    }
+    blockOffset = offset;
+    blockLength = length;
+    blockLastMs = HAL_GetTick();
+    blockQuiet = true;
+    blockPending = true;
+    blockHoldScreen = blockSource == BLOCK_SHOT;
+    processBlock();
+}
+
 void executeLine() {
     char* cmd = line;
     while (*cmd == ' ' || *cmd == '\t') {
@@ -3043,6 +3367,13 @@ void executeLine() {
             *p = (char)(*p + ('a' - 'A'));
         }
     }
+
+    if (strcmp(cmd, "rblock") == 0) {
+        cmdReadBlock(arg);
+        return;
+    }
+    // Any other command may use sdIoBuf, or change the file.
+    blockCacheValid = false;
 
     if (strcmp(cmd, "ps") == 0) {
         if (*arg != 0) {
@@ -3638,17 +3969,12 @@ void buildUserDumpBatch() {
     if (!dumpActive) {
         return;
     }
-    int index = (dumpKind == DUMP_WAVE) ? (dumpTarget - 21) : ((dumpKind == DUMP_ENV) ? (dumpTarget - 31) : (dumpTarget - 41));
     writer.reset();
     bool queued = false;
     if (dumpStage == DUMP_STAGE_USER_NAME) {
-        const char* name = (dumpKind == DUMP_WAVE)  ? oscShapeNames[8 + index]
-                           : (dumpKind == DUMP_ENV) ? envCurveNames[3 + index]
-                                                    : oscShapeNames[index];
-        for (int i = 0; i < 4; ++i) {
-            char c = (name != nullptr) ? name[i] : ' ';
-            writer.ch(c == 0 ? ' ' : c);
-        }
+        char name[4];
+        userTableName(dumpTarget, name);
+        writer.raw((const uint8_t*)name, sizeof(name));
         dumpStage = DUMP_STAGE_USER_BODY;
         queued = true;
     }
@@ -3753,27 +4079,12 @@ void buildDumpBatch() {
     writer.reset();
     bool queued = false;
     if (dumpStage == DUMP_STAGE_PARAMS) {
-        const uint16_t engineCount = engineParamCount(engine);
         while (dumpOrdinal < dumpCount && writer.remaining() > 8) {
             uint16_t ordinal;
             uint16_t wireValue;
-            if (dumpOrdinal < engineCount) {
-                ConsoleParamDesc d;
-                if (engine == nullptr || !engine->consoleParamDesc(dumpOrdinal, d)) {
-                    ++dumpOrdinal;
-                    continue;
-                }
-                wireValue = encodeWire(d, engine->consoleParamValue(dumpOrdinal));
-                ordinal = dumpOrdinal;
-            } else {
-                CommonParamId cid = commonParamByIndex((uint16_t)(dumpOrdinal - engineCount));
-                if (cid == COMMON_PARAM_NONE) {
-                    ++dumpOrdinal;
-                    continue;
-                }
-                const TimbreSharedParams& shared = synthState.getTimbre(dumpTimbre)->sharedParams();
-                wireValue = encodeWire(commonAsConsoleDesc(cid), commonGetParam(shared, cid));
-                ordinal = commonParamOrdinal(cid);
+            if (!presetRecord(dumpTimbre, engine, dumpOrdinal, &ordinal, &wireValue)) {
+                ++dumpOrdinal;
+                continue;
             }
             writer.u16le(ordinal);
             writer.u16le(wireValue);
@@ -4144,13 +4455,25 @@ extern "C" void usbConsoleTask(void) {
         buildDumpBatch();
         return;
     }
-    if (notifyLoadMask != 0 || notifyEngineMask != 0 || notifyNameMask != 0) {
-        buildNotifyBatch();
+    if (blockPending) {
+        processBlock();
         return;
     }
-    if (paramsDirty) {
-        buildEventBatch();
-        return;
+    if (blockHoldScreen && now - blockLastMs > kBlockHoldMs) {
+        blockHoldScreen = false;
+    }
+    if (blockQuiet && now - blockLastMs > kBlockQuietMs) {
+        blockQuiet = false;
+    }
+    if (!blockQuiet) {
+        if (notifyLoadMask != 0 || notifyEngineMask != 0 || notifyNameMask != 0) {
+            buildNotifyBatch();
+            return;
+        }
+        if (paramsDirty) {
+            buildEventBatch();
+            return;
+        }
     }
 
     // Leftover push payload: drop it instead of parsing it as a command. Runs
@@ -4203,5 +4526,5 @@ extern "C" void usbConsoleTask(void) {
 }
 
 extern "C" bool usbConsoleHoldScreen(void) {
-    return holdScreen;
+    return holdScreen || blockHoldScreen;
 }
